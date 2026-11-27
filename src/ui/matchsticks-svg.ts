@@ -9,6 +9,8 @@ interface StickSegment {
   readonly hy: number;
 }
 
+const ORGANIC_ANGLES_DEG = [-1.8, 1.4, -1.2, 1.9, -1.5] as const;
+
 function renderMatchBox(
   boxX: number,
   boxY: number,
@@ -25,7 +27,7 @@ function renderMatchBox(
     { x1: boxX + 3, y1: boxY + s - 3, x2: boxX + s - 3, y2: boxY + 3, hx: boxX + s - 3, hy: boxY + 3 },
   ];
 
-  const guideRect = `<rect x="${boxX}" y="${boxY}" width="${s}" height="${s}" rx="2" fill="none" stroke="var(--matchstick-guide, rgba(255,255,255,0.12))" stroke-width="1.2" stroke-dasharray="3 3" />`;
+  const guideRect = `<rect x="${boxX}" y="${boxY}" width="${s}" height="${s}" rx="2.5" fill="rgba(0,0,0,0.18)" stroke="var(--matchstick-guide, rgba(242,201,92,0.22))" stroke-width="1.1" stroke-dasharray="3 3" />`;
 
   const sticks: string[] = [];
   const limit = Math.max(0, Math.min(5, count));
@@ -33,10 +35,15 @@ function renderMatchBox(
     const seg = segments[i]!;
     const globalIndex = boxOffset + i;
     const isNew = prevClamped !== undefined && globalIndex >= prevClamped;
+    const cx = (seg.x1 + seg.x2) / 2;
+    const cy = (seg.y1 + seg.y2) / 2;
+    const angle = ORGANIC_ANGLES_DEG[(globalIndex + i) % ORGANIC_ANGLES_DEG.length]!;
     sticks.push(
-      `<g class="matchstick ${isNew ? 'matchstick-new' : ''}">` +
-        `<line x1="${seg.x1}" y1="${seg.y1}" x2="${seg.x2}" y2="${seg.y2}" stroke="var(--matchstick-wood, #E8CA8C)" stroke-width="3.2" stroke-linecap="round" />` +
-        `<circle cx="${seg.hx}" cy="${seg.hy}" r="2.6" fill="var(--matchstick-tip, #D9383A)" />` +
+      `<g class="matchstick ${isNew ? 'matchstick-new' : ''}" transform="rotate(${angle} ${cx} ${cy})">` +
+        `<line x1="${seg.x1 + 0.8}" y1="${seg.y1 + 1.1}" x2="${seg.x2 + 0.8}" y2="${seg.y2 + 1.1}" stroke="rgba(0,0,0,0.55)" stroke-width="3.4" stroke-linecap="round" />` +
+        `<line x1="${seg.x1}" y1="${seg.y1}" x2="${seg.x2}" y2="${seg.y2}" stroke="url(#truco-match-wood)" stroke-width="3.2" stroke-linecap="round" />` +
+        `<circle cx="${seg.hx}" cy="${seg.hy}" r="2.9" fill="var(--matchstick-tip, #d63038)" stroke="#7d1218" stroke-width="0.6" />` +
+        `<circle cx="${seg.hx - 0.8}" cy="${seg.hy - 0.8}" r="0.9" fill="#ffffff" fill-opacity="0.72" />` +
         `</g>`,
     );
   }
@@ -76,9 +83,9 @@ export function renderMatchsticksColumnSvg(
 
   const dividerY = 128;
   const divider = [
-    `<line x1="4" y1="${dividerY}" x2="58" y2="${dividerY}" stroke="var(--accent-gold, #F0C04E)" stroke-width="1.8" />`,
-    `<text x="31" y="${dividerY - 4}" text-anchor="middle" font-size="7" font-weight="700" fill="var(--text-muted, #BDD0C9)">MALAS</text>`,
-    `<text x="31" y="${dividerY + 9}" text-anchor="middle" font-size="7" font-weight="700" fill="var(--accent-gold, #F0C04E)">BUENAS</text>`,
+    `<line x1="4" y1="${dividerY}" x2="58" y2="${dividerY}" stroke="var(--accent-gold, #f0c351)" stroke-width="1.8" />`,
+    `<text x="31" y="${dividerY - 4}" text-anchor="middle" font-size="6.8" font-weight="800" letter-spacing="0.8" fill="var(--text-muted, #d0c7b4)">MALAS</text>`,
+    `<text x="31" y="${dividerY + 9}" text-anchor="middle" font-size="6.8" font-weight="800" letter-spacing="0.8" fill="var(--accent-gold, #f0c351)">BUENAS</text>`,
   ].join('');
 
   const buenasBoxes: string[] = [];

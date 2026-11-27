@@ -64,6 +64,29 @@ export interface TableAnimationHints {
   readonly prevScores: readonly [number, number];
 }
 
+export type CalloutTone = 'envido' | 'flor' | 'truco' | 'accept' | 'reject' | 'neutral';
+
+export interface CalloutCue {
+  readonly text: string;
+  readonly tone: CalloutTone;
+  readonly heavy: boolean;
+  readonly seq: number;
+}
+
+export interface AnimationCue {
+  readonly dealTriggered: boolean;
+  readonly playedCard: {
+    readonly key: string;
+    readonly seatId: SeatId;
+    readonly cardId: string;
+  } | null;
+  readonly resolvedTrick: {
+    readonly trickIndex: 0 | 1 | 2;
+    readonly outcome: 'you' | 'ia' | 'parda';
+  } | null;
+  readonly callout: CalloutCue | null;
+}
+
 export type BackupFeedback = {
   readonly kind: 'success' | 'error';
   readonly message: string;

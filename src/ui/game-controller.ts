@@ -42,6 +42,12 @@ import {
   TrucoStorageAdapter,
   UserPreferences,
 } from '../storage/index.js';
+import {
+  cancelActiveAnimations,
+  capturePreRenderRects,
+  runPostRenderAnimations,
+} from './animations.js';
+import { renderSharedSvgDefs } from './card-svg.js';
 import { formatDomainEvents } from './event-formatter.js';
 import { renderMatchOverView } from './match-over-view.js';
 import { renderModal } from './modals.js';
@@ -50,7 +56,9 @@ import { renderSetupView } from './setup-view.js';
 import { renderTableView } from './table-view.js';
 import {
   ActiveModal,
+  AnimationCue,
   BackupFeedback,
+  CalloutCue,
   EventLogEntry,
   HandScoreBreakdown,
   MatchScoreBreakdown,
@@ -168,6 +176,13 @@ export class GameController {
     freshPlayerBubbleSeq: null,
     prevScores: [0, 0],
   };
+  private pendingAnimationCue: AnimationCue = {
+    dealTriggered: false,
+    playedCard: null,
+    resolvedTrick: null,
+    callout: null,
+  };
+  private calloutSeq = 0;
 
   public constructor(root: HTMLElement, options: ControllerOptions) {
     this.root = root;
@@ -196,6 +211,7 @@ export class GameController {
 
     this.root.innerHTML = `
       <div class="app-shell">
+        ${renderSharedSvgDefs()}
         <div id="screen-root" class="screen-root"></div>
         <div id="modal-root" class="modal-root"></div>
         <div id="pwa-root" class="pwa-root"></div>
@@ -714,9 +730,94 @@ export class GameController {
     }
 
     let lastPlayedCardKey: string | null = null;
+    let playedCard: AnimationCue['playedCard'] = null;
+    let dealTriggered = false;
+    let resolvedTrick: AnimationCue['resolvedTrick'] = null;
+    let callout: CalloutCue | null = null;
+
     for (const event of events) {
-      if (event.type === 'CARD_PLAYED') {
-        lastPlayedCardKey = `${event.trickIndex}:${event.seatId}:${event.card.id}`;
+      switch (event.type) {
+        case 'HAND_STARTED':
+          dealTriggered = true;
+          break;
+        case 'CARD_PLAYED':
+          lastPlayedCardKey = `${event.trickIndex}:${event.seatId}:${event.card.id}`;
+          playedCard = {
+            key: lastPlayedCardKey,
+            seatId: event.seatId,
+            cardId: event.card.id,
+          };
+          break;
+        case 'TRICK_RESOLVED':
+          resolvedTrick = {
+            trickIndex: event.trickIndex,
+            outcome:
+              event.winnerTeam === 'TIE' ? 'parda' : event.winnerTeam === 0 ? 'you' : 'ia',
+          };
+          break;
+        case 'ENVIDO_CALLED': {
+          this.calloutSeq += 1;
+          const label =
+            event.call === 'ENVIDO'
+              ? '¡Envido!'
+              : event.call === 'REAL_ENVIDO'
+                ? '¡Real Envido!'
+                : '¡Falta Envido!';
+          callout = {
+            text: label,
+            tone: 'envido',
+            heavy: event.call === 'FALTA_ENVIDO',
+            seq: this.calloutSeq,
+          };
+          break;
+        }
+        case 'FLOR_DECLARED':
+          this.calloutSeq += 1;
+          callout = { text: '¡Flor!', tone: 'flor', heavy: false, seq: this.calloutSeq };
+          break;
+        case 'FLOR_ESCALATED':
+          this.calloutSeq += 1;
+          callout = {
+            text: event.level === 'CONTRAFLOR_RESTO' ? '¡Contraflor al Resto!' : '¡Contraflor!',
+            tone: 'flor',
+            heavy: event.level === 'CONTRAFLOR_RESTO',
+            seq: this.calloutSeq,
+          };
+          break;
+        case 'TRUCO_CALLED':
+          this.calloutSeq += 1;
+          callout = {
+            text:
+              event.level === 1
+                ? '¡Truco!'
+                : event.level === 2
+                  ? '¡Quiero Retruco!'
+                  : '¡Quiero Vale Cuatro!',
+            tone: 'truco',
+            heavy: event.level === 3,
+            seq: this.calloutSeq,
+          };
+          break;
+        case 'TRUCO_ACCEPTED':
+          this.calloutSeq += 1;
+          callout = { text: '¡Quiero!', tone: 'accept', heavy: false, seq: this.calloutSeq };
+          break;
+        case 'ENVIDO_REJECTED':
+        case 'TRUCO_REJECTED':
+          this.calloutSeq += 1;
+          callout = { text: 'No quiero', tone: 'reject', heavy: false, seq: this.calloutSeq };
+          break;
+        case 'ENVIDO_SON_BUENAS':
+        case 'FLOR_SON_BUENAS':
+          this.calloutSeq += 1;
+          callout = { text: 'Son buenas', tone: 'neutral', heavy: false, seq: this.calloutSeq };
+          break;
+        case 'WENT_TO_MAZO':
+          this.calloutSeq += 1;
+          callout = { text: 'Al mazo', tone: 'reject', heavy: false, seq: this.calloutSeq };
+          break;
+        default:
+          break;
       }
     }
 
@@ -725,6 +826,12 @@ export class GameController {
       freshOppBubbleSeq: freshOppSeq,
       freshPlayerBubbleSeq: freshPlayerSeq,
       prevScores,
+    };
+    this.pendingAnimationCue = {
+      dealTriggered,
+      playedCard,
+      resolvedTrick,
+      callout,
     };
 
     if (formatted.bubbles.length > 0) {
@@ -1200,6 +1307,7 @@ export class GameController {
   }
 
   private render(): void {
+    cancelActiveAnimations();
     const pwaState = this.pwa.getState();
     if (this.screen === 'setup') {
       renderSetupView(this.screenRoot, this.config, this.settings, this.pausedMatch, pwaState, {
@@ -1240,6 +1348,8 @@ export class GameController {
         onStartMatch: () => this.startNewMatch(),
       });
     } else if (this.screen === 'table' && this.matchState) {
+      const preRects = capturePreRenderRects(this.screenRoot);
+      const cue = this.pendingAnimationCue;
       const obs = toPlayerObservation(this.matchState, 0);
       renderTableView(
         this.screenRoot,
@@ -1263,12 +1373,19 @@ export class GameController {
           onOpenScoreboard: () => this.openModal('scoreboard'),
         },
       );
+      runPostRenderAnimations(this.screenRoot, preRects, cue);
       // Clear transient one-shot animation hints after applying them once
       this.pendingAnimHints = {
         lastPlayedCardKey: null,
         freshOppBubbleSeq: null,
         freshPlayerBubbleSeq: null,
         prevScores: [this.matchState.teams[0].score, this.matchState.teams[1].score],
+      };
+      this.pendingAnimationCue = {
+        dealTriggered: false,
+        playedCard: null,
+        resolvedTrick: null,
+        callout: null,
       };
     } else if (this.screen === 'match_over' && this.matchState) {
       const obs = toPlayerObservation(this.matchState, 0);
@@ -1284,6 +1401,7 @@ export class GameController {
   }
 
   public dispose(): void {
+    cancelActiveAnimations();
     this.clearTimers();
     if (this.offlineToastTimerId !== null) {
       window.clearTimeout(this.offlineToastTimerId);

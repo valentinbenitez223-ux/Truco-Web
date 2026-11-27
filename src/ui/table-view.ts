@@ -1,6 +1,7 @@
 import { Action, PlayerObservation, TrickState } from '../engine/index.js';
 import { AiRuntimeMode } from '../ai/types.js';
-import { getCardAriaLabel, renderCardBackSvg, renderCardSvg } from './card-svg.js';
+import { getCardLandingTilt } from './animations.js';
+import { getCardAriaLabel, isBravoCard, renderCardBackSvg, renderCardSvg } from './card-svg.js';
 import { formatPendingBanner, getVisibleActionButtons } from './event-formatter.js';
 import {
   formatCompactScoreText,
@@ -65,25 +66,33 @@ function renderTrickColumn(
   const oppPlay = trick?.plays.find((p) => p.seatId === 1);
   const playerPlay = trick?.plays.find((p) => p.seatId === 0);
 
+  const isResolved = trick?.winnerTeam !== null && trick?.winnerTeam !== undefined;
   const oppWinner = trick?.winnerSeatId === 1 && trick.winnerTeam !== 'TIE';
   const playerWinner = trick?.winnerSeatId === 0 && trick.winnerTeam !== 'TIE';
+  const oppLoser = isResolved && trick?.winnerTeam === 0;
+  const playerLoser = isResolved && trick?.winnerTeam === 1;
 
-  const oppJustPlayed =
-    oppPlay !== undefined && lastPlayedCardKey === `${index}:1:${oppPlay.card.id}`;
-  const playerJustPlayed =
-    playerPlay !== undefined && lastPlayedCardKey === `${index}:0:${playerPlay.card.id}`;
+  const oppPlayKey = oppPlay ? `${index}:1:${oppPlay.card.id}` : '';
+  const playerPlayKey = playerPlay ? `${index}:0:${playerPlay.card.id}` : '';
+  const oppJustPlayed = oppPlay !== undefined && lastPlayedCardKey === oppPlayKey;
+  const playerJustPlayed = playerPlay !== undefined && lastPlayedCardKey === playerPlayKey;
+
+  const oppTilt = oppPlay ? getCardLandingTilt(oppPlay.card.id, index) : 0;
+  const playerTilt = playerPlay ? getCardLandingTilt(playerPlay.card.id, index + 3) : 0;
 
   const oppSlot = oppPlay
-    ? `<div class="trick-card opp-card ${oppWinner ? 'is-winner' : ''} ${oppJustPlayed ? 'is-just-played' : ''}" data-card-id="${oppPlay.card.id}" aria-label="IA jugó ${getCardAriaLabel(oppPlay.card)}">${renderCardSvg(oppPlay.card)}</div>`
+    ? `<div class="trick-card opp-card ${oppWinner ? 'is-winner' : ''} ${oppLoser ? 'is-loser' : ''} ${isBravoCard(oppPlay.card.id) ? 'is-bravo' : ''} ${oppJustPlayed ? 'is-just-played' : ''}" data-card-id="${oppPlay.card.id}" data-card-play-key="${oppPlayKey}" style="--card-tilt:${oppTilt}deg" aria-label="IA jugó ${getCardAriaLabel(oppPlay.card)}">${renderCardSvg(oppPlay.card)}</div>`
     : '<div class="trick-slot-empty" aria-hidden="true"></div>';
 
   const playerSlot = playerPlay
-    ? `<div class="trick-card player-card ${playerWinner ? 'is-winner' : ''} ${playerJustPlayed ? 'is-just-played' : ''}" data-card-id="${playerPlay.card.id}" aria-label="Jugaste ${getCardAriaLabel(playerPlay.card)}">${renderCardSvg(playerPlay.card)}</div>`
+    ? `<div class="trick-card player-card ${playerWinner ? 'is-winner' : ''} ${playerLoser ? 'is-loser' : ''} ${isBravoCard(playerPlay.card.id) ? 'is-bravo' : ''} ${playerJustPlayed ? 'is-just-played' : ''}" data-card-id="${playerPlay.card.id}" data-card-play-key="${playerPlayKey}" style="--card-tilt:${playerTilt}deg" aria-label="Jugaste ${getCardAriaLabel(playerPlay.card)}">${renderCardSvg(playerPlay.card)}</div>`
     : '<div class="trick-slot-empty" aria-hidden="true"></div>';
 
   let outcomeBadge = '';
+  let colStateClass = isCurrent ? 'is-current-trick' : '';
   if (trick?.winnerTeam === 'TIE') {
     outcomeBadge = '<span class="trick-badge is-parda">Parda</span>';
+    colStateClass += ' is-parda-col';
   } else if (trick?.winnerTeam === 0) {
     outcomeBadge = '<span class="trick-badge is-you">Vos</span>';
   } else if (trick?.winnerTeam === 1) {
@@ -91,7 +100,7 @@ function renderTrickColumn(
   }
 
   return `
-    <div class="trick-col ${isCurrent ? 'is-current-trick' : ''}" data-testid="trick-col-${index}">
+    <div class="trick-col ${colStateClass.trim()}" data-testid="trick-col-${index}">
       <div class="trick-col-header">
         <span class="trick-title">Baza ${index + 1}</span>
         ${outcomeBadge}
@@ -122,6 +131,16 @@ function renderHandOverCard(obs: PlayerObservation, breakdown: HandScoreBreakdow
   `;
 }
 
+function getActionToneClass(actionType: Action['type'], variant: string): string {
+  if (actionType === 'CALL_RETRUCO') {
+    return 'variant-retruco';
+  }
+  if (actionType === 'CALL_VALE_CUATRO') {
+    return 'variant-vale4';
+  }
+  return `variant-${variant}`;
+}
+
 function renderActionBar(obs: PlayerObservation): string {
   if (obs.phase === 'HAND_OVER' || obs.phase === 'MATCH_OVER') {
     return '';
@@ -145,7 +164,7 @@ function renderActionBar(obs: PlayerObservation): string {
       (btn) => `
         <button
           type="button"
-          class="action-btn variant-${btn.variant}"
+          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)}"
           data-action-type="${btn.action.type}"
           data-testid="action-${btn.action.type}"
           aria-label="${btn.ariaLabel}"
@@ -160,6 +179,17 @@ function renderActionBar(obs: PlayerObservation): string {
   return `
     <div class="action-bar" data-testid="action-bar" role="group" aria-label="Cantos y acciones">
       ${buttonsHtml}
+    </div>
+  `;
+}
+
+function renderPhysicalDeck(): string {
+  const back = renderCardBackSvg();
+  return `
+    <div class="table-deck" data-testid="table-deck" aria-hidden="true">
+      <div class="deck-layer deck-layer-3">${back}</div>
+      <div class="deck-layer deck-layer-2">${back}</div>
+      <div class="deck-layer deck-layer-1">${back}</div>
     </div>
   `;
 }
@@ -197,14 +227,17 @@ export function renderTableView(
       .map((a) => a.cardId),
   );
 
+  const totalHand = obs.myHand.length;
   const playerCardsHtml = obs.myHand
     .map((card, index) => {
       const canPlay = playableCardIds.has(card.id);
       const label = getCardAriaLabel(card);
+      const bravo = isBravoCard(card.id);
+      const fanClass = `fan-count-${totalHand} fan-pos-${index}`;
       return `
         <button
           type="button"
-          class="hand-card-btn"
+          class="hand-card-btn ${fanClass} ${bravo ? 'is-bravo' : ''}"
           data-testid="hand-card"
           data-card-id="${card.id}"
           data-card-index="${index}"
@@ -306,6 +339,8 @@ export function renderTableView(
 
         <main class="table-felt" data-testid="table-felt">
           ${renderOfflineBadge(isOffline)}
+          ${renderPhysicalDeck()}
+          <div class="kinetic-callout-layer" data-testid="kinetic-callout-layer" aria-hidden="true"></div>
           ${
             bannerText
               ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`

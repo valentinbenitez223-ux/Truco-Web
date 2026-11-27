@@ -9,6 +9,17 @@ export interface MatchOverCallbacks {
   readonly onBackToMenu: () => void;
 }
 
+function renderVictoryConfetti(): string {
+  const pieces = Array.from({ length: 24 }, (_, idx) => {
+    const left = 4 + ((idx * 17) % 92);
+    const delay = ((idx % 6) * 0.08).toFixed(2);
+    const drift = ((idx % 5) - 2) * 14;
+    const hue = idx % 3 === 0 ? 'is-gold' : idx % 3 === 1 ? 'is-emerald' : 'is-cream';
+    return `<span class="confetti-piece ${hue}" style="--left:${left}%;--delay:${delay}s;--drift:${drift}px"></span>`;
+  }).join('');
+  return `<div class="victory-confetti" aria-hidden="true">${pieces}</div>`;
+}
+
 export function renderMatchOverView(
   container: HTMLElement,
   obs: PlayerObservation,
@@ -23,6 +34,7 @@ export function renderMatchOverView(
 
   container.innerHTML = `
     <main class="match-over-screen" data-testid="match-over-screen">
+      ${playerWon ? renderVictoryConfetti() : ''}
       <div class="match-over-card ${playerWon ? 'is-win' : 'is-loss'}">
         <header class="match-over-header">
           <div class="match-over-kicker">Partida a ${obs.config.targetScore} puntos · ${breakdown.handsPlayed} manos</div>

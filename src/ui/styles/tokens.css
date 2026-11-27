@@ -1,95 +1,135 @@
 :root {
-  --bg-outer: #081012;
-  --chrome-bg: #0c171a;
-  --chrome-elevated: #132227;
-  --chrome-border: rgba(214, 232, 224, 0.16);
+  --font-display: 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', serif;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 
-  --felt-bg: #0f3829;
-  --felt-bg-edge: #082018;
-  --felt-border: rgba(242, 201, 92, 0.28);
+  --bg-outer: #0c0705;
+  --wood-dark: #180d08;
+  --wood-mid: #2f1a10;
+  --wood-highlight: #4b2b1a;
+  --brass-trim: rgba(242, 201, 92, 0.44);
+  --brass-soft: rgba(242, 201, 92, 0.18);
 
-  --text-primary: #f4f7f5;
-  --text-muted: #c2d4cd;
-  --text-dark: #0a1412;
+  --chrome-bg: #130e0c;
+  --chrome-elevated: #1e1613;
+  --chrome-border: rgba(242, 201, 92, 0.24);
 
-  --accent-gold: #f2c95c;
-  --accent-gold-strong: #ffd95a;
-  --accent-accept: #186f48;
-  --accent-decline: #b22b3a;
-  --accent-envido: #1e629c;
-  --accent-flor: #63449b;
-  --accent-truco: #8f5612;
-  --accent-mazo: #37474f;
+  --felt-center: #16593f;
+  --felt-mid: #0d3a28;
+  --felt-edge: #051911;
+  --felt-bg: #0f422e;
+  --felt-bg-edge: #061c14;
+  --felt-border: rgba(242, 201, 92, 0.34);
 
-  --focus-ring: #ffd95a;
+  --text-primary: #f7f4ec;
+  --text-muted: #d0c7b4;
+  --text-dark: #140d07;
 
-  --card-bg: #fcfbf7;
-  --card-border: #c9c3b4;
-  --card-inner-frame: rgba(22, 36, 29, 0.13);
-  --card-bravo-stroke: #c9941a;
-  --card-bravo-glow: rgba(212, 163, 40, 0.14);
-  --card-back-rim: #efead8;
-  --card-back-bg: #13382c;
-  --card-back-pattern: #d7b45a;
+  --accent-gold: #f0c351;
+  --accent-gold-strong: #ffdc73;
+  --accent-accept: #187549;
+  --accent-decline: #9e2332;
+  --accent-envido: #166a73;
+  --accent-flor: #633c94;
+  --accent-truco: #9b5510;
+  --accent-retruco: #b94414;
+  --accent-vale4: #a81c2b;
+  --accent-mazo: #2d3b43;
 
-  --suit-espada: #1d5b9b;
-  --suit-basto: #1e7a3c;
-  --suit-basto-accent: #8b5e34;
-  --suit-oro: #b87906;
-  --suit-copa: #b82032;
+  --focus-ring: #ffdc73;
 
-  --matchstick-wood: #e8ca8c;
-  --matchstick-tip: #d9383a;
-  --matchstick-guide: rgba(255, 255, 255, 0.15);
+  --card-paper-top: #fdf8ec;
+  --card-paper-bottom: #efe2c6;
+  --card-bg: #fbf6ea;
+  --card-border: #bfa982;
+  --card-inner-frame: rgba(58, 42, 20, 0.26);
+  --card-bravo-stroke: #c79018;
+  --card-bravo-glow: rgba(240, 195, 81, 0.16);
+  --card-back-rim: #efe6d0;
+  --card-back-bg: #103a2c;
+  --card-back-pattern: #d9b55c;
 
-  --bubble-bg: #f8faf8;
-  --bubble-text: #0d1915;
-  --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --suit-espada: #1a548f;
+  --suit-espada-light: #4e8fcf;
+  --suit-basto: #3d6b2c;
+  --suit-basto-accent: #7a4c23;
+  --suit-basto-leaf: #4d8c37;
+  --suit-oro: #c68408;
+  --suit-oro-bright: #f6ce52;
+  --suit-copa: #b01e31;
+  --suit-copa-bright: #df4d60;
+
+  --matchstick-wood: #ebd094;
+  --matchstick-wood-dark: #bd9550;
+  --matchstick-tip: #d63038;
+  --matchstick-guide: rgba(242, 201, 92, 0.22);
+
+  --bubble-bg: #fdf8ec;
+  --bubble-text: #1a120b;
+  --shadow-soft: 0 12px 32px rgba(0, 0, 0, 0.52);
+  --shadow-card: 0 6px 14px rgba(0, 0, 0, 0.44), 0 2px 4px rgba(0, 0, 0, 0.3);
 }
 
 :root[data-contrast='high'] {
   --bg-outer: #000000;
+  --wood-dark: #000000;
+  --wood-mid: #080a0c;
+  --wood-highlight: #14191f;
+  --brass-trim: #ffe14d;
+  --brass-soft: rgba(255, 225, 77, 0.4);
+
   --chrome-bg: #050709;
   --chrome-elevated: #0e1318;
   --chrome-border: #ffe14d;
 
+  --felt-center: #0c231a;
+  --felt-mid: #071710;
+  --felt-edge: #020805;
   --felt-bg: #0a1c15;
   --felt-bg-edge: #030a07;
   --felt-border: #ffe14d;
 
   --text-primary: #ffffff;
-  --text-muted: #e6f2ed;
+  --text-muted: #eef5f2;
   --text-dark: #000000;
 
   --accent-gold: #ffe14d;
   --accent-gold-strong: #ffe14d;
-  --accent-accept: #0f5f3b;
-  --accent-decline: #a31627;
-  --accent-envido: #114b80;
+  --accent-accept: #0f683f;
+  --accent-decline: #ad1426;
+  --accent-envido: #0e5866;
   --accent-flor: #4d2e85;
-  --accent-truco: #7a4406;
+  --accent-truco: #874704;
+  --accent-retruco: #a63408;
+  --accent-vale4: #9c1120;
   --accent-mazo: #243138;
 
   --focus-ring: #ffe14d;
 
+  --card-paper-top: #ffffff;
+  --card-paper-bottom: #ffffff;
   --card-bg: #ffffff;
   --card-border: #000000;
-  --card-inner-frame: rgba(0, 0, 0, 0.28);
+  --card-inner-frame: rgba(0, 0, 0, 0.34);
   --card-bravo-stroke: #a16800;
-  --card-bravo-glow: rgba(255, 215, 0, 0.2);
+  --card-bravo-glow: rgba(255, 215, 0, 0.22);
   --card-back-rim: #ffffff;
   --card-back-bg: #072219;
   --card-back-pattern: #ffe14d;
 
-  --suit-espada: #0e4682;
+  --suit-espada: #0d4580;
+  --suit-espada-light: #2b6eb5;
   --suit-basto: #0e6129;
-  --suit-basto-accent: #5e3b18;
+  --suit-basto-accent: #5a3817;
+  --suit-basto-leaf: #147a34;
   --suit-oro: #8c5700;
+  --suit-oro-bright: #c48400;
   --suit-copa: #a30f22;
+  --suit-copa-bright: #c91e34;
 
   --matchstick-wood: #ffe7a8;
+  --matchstick-wood-dark: #d4ad5a;
   --matchstick-tip: #ff3b3f;
-  --matchstick-guide: rgba(255, 255, 255, 0.32);
+  --matchstick-guide: rgba(255, 255, 255, 0.38);
 
   --bubble-bg: #ffffff;
   --bubble-text: #000000;
