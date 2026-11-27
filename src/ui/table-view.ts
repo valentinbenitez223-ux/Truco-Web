@@ -1,4 +1,5 @@
 import { Action, PlayerObservation, TrickState } from '../engine/index.js';
+import { AiRuntimeMode } from '../ai/types.js';
 import { getCardAriaLabel, renderCardBackSvg, renderCardSvg } from './card-svg.js';
 import { formatPendingBanner, getVisibleActionButtons } from './event-formatter.js';
 import { formatCompactScoreText, renderScoreboardPanel } from './matchsticks-svg.js';
@@ -130,6 +131,8 @@ export function renderTableView(
   handBreakdown: HandScoreBreakdown,
   oppBubble: SpeechBubble | null,
   playerBubble: SpeechBubble | null,
+  rivalLabel: string,
+  aiRuntime: AiRuntimeMode,
   callbacks: TableCallbacks,
 ): void {
   const seatOpp = obs.seats[1];
@@ -184,7 +187,7 @@ export function renderTableView(
   const compactScore = formatCompactScoreText(obs.teams, obs.config.targetScore);
 
   container.innerHTML = `
-    <div class="table-layout" data-testid="table-screen">
+    <div class="table-layout" data-testid="table-screen" data-ai-runtime="${aiRuntime}">
       <div class="table-main">
         <header class="top-bar" data-testid="top-bar">
           <button
@@ -223,7 +226,7 @@ export function renderTableView(
           aria-label="Zona del rival"
         >
           <div class="player-tag">
-            <span class="seat-name">IA</span>
+            <span class="seat-name" data-testid="opponent-label">${rivalLabel}</span>
             ${obs.manoSeatId === 1 ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
           </div>
           <div class="opp-cards" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">

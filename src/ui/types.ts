@@ -1,14 +1,20 @@
 import { SeatId } from '../engine/index.js';
-import { BotSpeed } from '../ai/stub-bot.js';
+import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 
 export type ScreenId = 'setup' | 'table' | 'match_over';
 
-export type ActiveModal = 'none' | 'help' | 'settings' | 'scoreboard' | 'mazo_confirm';
+export type ActiveModal = 'none' | 'help' | 'settings' | 'scoreboard' | 'mazo_confirm' | 'stats';
 
 export interface UiSettings {
   readonly highContrast: boolean;
   readonly speed: BotSpeed;
+  readonly difficulty: DifficultyId;
+  readonly personality: PersonalityId;
+  readonly soundEnabled: boolean;
+  readonly soundVolume: number;
 }
+
+export type { AiRuntimeMode };
 
 export type LogTone = 'neutral' | 'envido' | 'flor' | 'truco' | 'score' | 'winner';
 
@@ -43,3 +49,15 @@ export interface MatchScoreBreakdown {
   readonly hand: [number, number];
   readonly handsPlayed: number;
 }
+
+export interface TableAnimationHints {
+  readonly lastPlayedCardKey: string | null;
+  readonly freshOppBubbleSeq: number | null;
+  readonly freshPlayerBubbleSeq: number | null;
+  readonly prevScores: readonly [number, number];
+}
+
+export type BackupFeedback = {
+  readonly kind: 'success' | 'error';
+  readonly message: string;
+} | null;

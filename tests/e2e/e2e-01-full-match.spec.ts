@@ -24,6 +24,7 @@ test.describe('E2E-01: Partida completa a 15 puntos y revancha', () => {
     await page.getByTestId('start-match-btn').click();
 
     await expect(page.getByTestId('table-screen')).toBeVisible();
+    await expect(page.getByTestId('table-screen')).toHaveAttribute('data-ai-runtime', 'worker');
 
     let iterations = 0;
     const maxIterations = 350;
@@ -81,6 +82,7 @@ test.describe('E2E-01: Partida completa a 15 puntos y revancha', () => {
 
     await page.getByTestId('rematch-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
+    await expect(page.getByTestId('table-screen')).toHaveAttribute('data-ai-runtime', 'worker');
     await expect(page.getByTestId('score-team-0')).toHaveText('0');
     await expect(page.getByTestId('score-team-1')).toHaveText('0');
     await expect(page.getByTestId('hand-number-chip')).toHaveText('Mano 1');

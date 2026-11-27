@@ -2,6 +2,7 @@ import {
   Action,
   applyAction,
   createMatch,
+  createMulberry32,
   DEFAULT_RULES_CONFIG,
   DomainEvent,
   MatchState,
@@ -9,7 +10,18 @@ import {
   RulesConfig,
   toPlayerObservation,
 } from '../engine/index.js';
-import { BotSpeed, StubBot } from '../ai/stub-bot.js';
+import {
+  AiWorkerClient,
+  getDifficultySpec,
+  getPersonalitySpec,
+  toPublicAiEvents,
+} from '../ai/index.js';
+import {
+  BotSpeed,
+  DifficultyId,
+  PersonalityId,
+  PublicAiEvent,
+} from '../ai/types.js';
 import { formatDomainEvents } from './event-formatter.js';
 import { renderMatchOverView } from './match-over-view.js';
 import { renderModal } from './modals.js';
@@ -28,6 +40,8 @@ import {
 export interface ControllerOptions {
   readonly initialSeed: number | null;
   readonly initialSpeed: BotSpeed;
+  readonly initialDifficulty: DifficultyId;
+  readonly initialPersonality: PersonalityId;
 }
 
 function createEmptyHandBreakdown(): HandScoreBreakdown {
@@ -72,7 +86,10 @@ export class GameController {
   private focusBeforeModal: HTMLElement | null = null;
 
   private matchState: MatchState | null = null;
-  private bot: StubBot | null = null;
+  private readonly aiClient: AiWorkerClient;
+  private aiTurnCounter = 0;
+  private aiDelayRng: () => number = createMulberry32(1);
+  private publicMatchEvents: PublicAiEvent[] = [];
   private botTimerId: number | null = null;
   private bubbleTimerId: number | null = null;
   private turnGeneration = 0;
@@ -87,9 +104,12 @@ export class GameController {
   public constructor(root: HTMLElement, options: ControllerOptions) {
     this.root = root;
     this.seedOverride = options.initialSeed;
+    this.aiClient = new AiWorkerClient();
     this.settings = {
       highContrast: false,
       speed: options.initialSpeed,
+      difficulty: options.initialDifficulty,
+      personality: options.initialPersonality,
     };
 
     this.root.innerHTML = `
@@ -121,6 +141,7 @@ export class GameController {
   }
 
   private clearTimers(): void {
+    this.aiClient.cancelPending();
     if (this.botTimerId !== null) {
       window.clearTimeout(this.botTimerId);
       this.botTimerId = null;
@@ -152,7 +173,9 @@ export class GameController {
     const seed = this.nextMatchSeed();
     const { state, events } = createMatch({ ...this.config, playerCount: 2 }, seed);
     this.matchState = state;
-    this.bot = new StubBot((seed ^ 0x9e3779b9) >>> 0);
+    this.aiTurnCounter = 0;
+    this.aiDelayRng = createMulberry32((seed ^ 0x9e3779b9) >>> 0);
+    this.publicMatchEvents = [];
 
     this.screen = 'table';
     this.activeModal = 'none';
@@ -171,7 +194,7 @@ export class GameController {
     this.clearTimers();
     this.turnGeneration += 1;
     this.matchState = null;
-    this.bot = null;
+    this.publicMatchEvents = [];
     this.activeModal = 'none';
     this.screen = 'setup';
     this.render();
@@ -212,6 +235,11 @@ export class GameController {
   }
 
   private ingestEvents(events: readonly DomainEvent[], handNumber: number): void {
+    const sanitized = toPublicAiEvents(events);
+    if (sanitized.length > 0) {
+      this.publicMatchEvents.push(...sanitized);
+    }
+
     const formatted = formatDomainEvents(events, handNumber, this.eventSeq);
     if (formatted.logEntries.length > 0) {
       this.eventLogs = [...this.eventLogs, ...formatted.logEntries];
@@ -302,8 +330,21 @@ export class GameController {
     });
   }
 
+  private nextCosmeticDelayMs(): number {
+    if (this.settings.speed === 'fast') {
+      return 200;
+    }
+    return Math.round(550 + this.aiDelayRng() * 450);
+  }
+
+  private getRivalLabel(): string {
+    const diffName = getDifficultySpec(this.settings.difficulty).shortLabel;
+    const persName = getPersonalitySpec(this.settings.personality).name;
+    return `IA · ${diffName} (${persName})`;
+  }
+
   private scheduleBotIfNeeded(): void {
-    if (!this.matchState || !this.bot) {
+    if (!this.matchState) {
       return;
     }
     if (this.matchState.activeSeatId !== 1) {
@@ -315,24 +356,46 @@ export class GameController {
 
     if (this.botTimerId !== null) {
       window.clearTimeout(this.botTimerId);
+      this.botTimerId = null;
     }
 
     const gen = this.turnGeneration;
-    const delayMs = this.bot.nextDelayMs(this.settings.speed);
-    this.botTimerId = window.setTimeout(() => {
-      this.botTimerId = null;
-      if (gen !== this.turnGeneration || !this.matchState || !this.bot) {
-        return;
-      }
-      if (this.matchState.activeSeatId !== 1) {
-        return;
-      }
-      const botObservation: PlayerObservation = toPlayerObservation(this.matchState, 1);
-      const chosen = this.bot.chooseAction(botObservation);
-      if (chosen) {
-        this.dispatchAction(chosen);
-      }
-    }, delayMs);
+    this.aiTurnCounter += 1;
+    const baseSeed = this.lastUsedSeed ?? 1;
+    const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
+    const targetDelayMs = this.nextCosmeticDelayMs();
+    const botObservation: PlayerObservation = toPlayerObservation(this.matchState, 1);
+    const aiConfig = {
+      difficulty: this.settings.difficulty,
+      personality: this.settings.personality,
+    };
+    const historySnapshot = this.publicMatchEvents.slice();
+
+    void this.aiClient
+      .decide(botObservation, aiConfig, historySnapshot, turnSeed)
+      .then((result) => {
+        if (!result || gen !== this.turnGeneration || !this.matchState) {
+          return;
+        }
+        if (this.matchState.activeSeatId !== 1) {
+          return;
+        }
+        const remainingWait = Math.max(0, Math.round(targetDelayMs - result.elapsedMs));
+        if (remainingWait === 0) {
+          this.dispatchAction(result.action);
+          return;
+        }
+        this.botTimerId = window.setTimeout(() => {
+          this.botTimerId = null;
+          if (gen !== this.turnGeneration || !this.matchState) {
+            return;
+          }
+          if (this.matchState.activeSeatId !== 1) {
+            return;
+          }
+          this.dispatchAction(result.action);
+        }, remainingWait);
+      });
   }
 
   private openModal(modal: ActiveModal): void {
@@ -519,6 +582,14 @@ export class GameController {
           this.settings = { ...this.settings, speed };
           this.render();
         },
+        onChangeDifficulty: (difficulty) => {
+          this.settings = { ...this.settings, difficulty };
+          this.render();
+        },
+        onChangePersonality: (personality) => {
+          this.settings = { ...this.settings, personality };
+          this.render();
+        },
         onToggleHighContrast: () => {
           this.settings = { ...this.settings, highContrast: !this.settings.highContrast };
           this.applyThemeAttribute();
@@ -536,6 +607,8 @@ export class GameController {
         this.handBreakdown,
         this.oppBubble,
         this.playerBubble,
+        this.getRivalLabel(),
+        this.aiClient.getRuntimeMode(),
         {
           onAction: (action) => this.dispatchAction(action),
           onOpenMazoConfirm: () => this.openModal('mazo_confirm'),

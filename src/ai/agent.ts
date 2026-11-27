@@ -1,0 +1,140 @@
+import { Action, createMulberry32, PlayerObservation } from '../engine/index.js';
+import { buildBeliefDistribution } from './belief-tracker.js';
+import { getDifficultySpec } from './difficulties.js';
+import { solveThirdTrickExact } from './endgame-solver.js';
+import { solveEnvidoDecision, solveFlorDecision } from './envido-solver.js';
+import { chooseHeuristicAction, evaluateObservation } from './evaluator.js';
+import { runIsmcts } from './ismcts.js';
+import { buildOpponentModel } from './opponent-model.js';
+import { resolveEffectivePersonality } from './personalities.js';
+import { AiAgent, AiAgentConfig, AiTurnContext } from './types.js';
+
+function isLegalAction(obs: PlayerObservation, candidate: Action): boolean {
+  return obs.legalActions.some((a) => {
+    if (a.type !== candidate.type) return false;
+    if (a.type === 'PLAY_CARD' && candidate.type === 'PLAY_CARD') {
+      return a.seatId === candidate.seatId && a.cardId === candidate.cardId;
+    }
+    if ('seatId' in a && 'seatId' in candidate) {
+      return a.seatId === candidate.seatId;
+    }
+    return true;
+  });
+}
+
+function deriveHandRegimeSeed(contextSeed: number, handNumber: number): number {
+  // Deterministic per-match-block seed derived purely from context seed when handNumber resets
+  // Note: preserves AI-01 determinism for identical context.seed.
+  return ((contextSeed >>> 0) ^ Math.imul(Math.floor((handNumber - 1) / 4) + 1, 0x85ebca6b)) >>> 0;
+}
+
+/**
+ * Creates a pure, deterministic, Zero-Cheating AI agent operating exclusively on
+ * PlayerObservation and whitelisted PublicAiEvents.
+ */
+export function createAiAgent(config: AiAgentConfig): AiAgent {
+  const spec = getDifficultySpec(config.difficulty);
+
+  return {
+    config,
+
+    decide(observation: PlayerObservation, context: AiTurnContext): Action {
+      const legal = observation.legalActions;
+      if (legal.length === 0) {
+        throw new Error('AiAgent.decide called with empty legalActions');
+      }
+      if (legal.length === 1) {
+        return legal[0]!;
+      }
+
+      const rng = createMulberry32(context.seed >>> 0);
+      const regimeSeed = deriveHandRegimeSeed(context.seed, observation.handNumber);
+      const profile = resolveEffectivePersonality(
+        config.personality,
+        observation.handNumber,
+        regimeSeed,
+      );
+      const evalData = evaluateObservation(observation);
+
+      let chosen: Action | null = null;
+
+      if (!spec.usesBeliefTracker) {
+        // Levels 1, 2, 3 (Novato, Aficionado, Parroquiano)
+        chosen = chooseHeuristicAction(observation, evalData, spec.id, profile, rng);
+      } else {
+        // Levels 4 & 5 (Baqueano & Maestro)
+        const oppSeat = observation.seats.find((s) => s.teamId !== observation.viewerTeamId);
+        const oppSeatId = oppSeat?.seatId ?? (observation.viewerSeatId === 0 ? 1 : 0);
+
+        const oppModel = buildOpponentModel(
+          context.matchHistoryEvents,
+          observation.viewerSeatId,
+          observation.viewerTeamId,
+          spec.usesOpponentModel ? profile.adaptationWeight : 0,
+        );
+
+        const belief = buildBeliefDistribution(observation, {
+          oppSeatId,
+          currentHandEvents: context.matchHistoryEvents,
+          estimatedOppBluffRate: oppModel.observedBluffRate,
+          applySoftConstraints: true,
+        });
+
+        const florDecl = legal.find((a) => a.type === 'DECLARE_FLOR');
+        if (florDecl) {
+          chosen = florDecl;
+        } else if (observation.phase === 'AWAITING_FLOR_RESPONSE') {
+          chosen = solveFlorDecision(observation, evalData.myFlorScore, belief, spec.id, profile);
+        } else if (
+          observation.phase === 'AWAITING_ENVIDO_RESPONSE' ||
+          (observation.trickIndex === 0 &&
+            legal.some(
+              (a) =>
+                a.type === 'CALL_ENVIDO' ||
+                a.type === 'CALL_REAL_ENVIDO' ||
+                a.type === 'CALL_FALTA_ENVIDO',
+            ))
+        ) {
+          chosen = solveEnvidoDecision(
+            observation,
+            evalData.myEnvidoScore,
+            belief,
+            oppModel,
+            spec.id,
+            profile,
+            rng,
+          );
+        }
+
+        if (!chosen) {
+          // Adjustment #3b: L5 exact 3rd-trick solver over <= 35 belief hands
+          if (
+            spec.id === 'experto' &&
+            observation.trickIndex === 2 &&
+            belief.count <= 35
+          ) {
+            chosen = solveThirdTrickExact(observation, belief, oppModel, profile);
+          }
+
+          if (!chosen) {
+            chosen = runIsmcts(
+              observation,
+              belief,
+              oppModel,
+              spec,
+              profile,
+              evalData.twoTrickPotential,
+              rng,
+              context.deadlineMs,
+            );
+          }
+        }
+      }
+
+      if (chosen && isLegalAction(observation, chosen)) {
+        return chosen;
+      }
+      return legal[0]!;
+    },
+  };
+}

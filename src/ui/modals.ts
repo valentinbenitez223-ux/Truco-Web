@@ -1,5 +1,6 @@
 import { PlayerObservation, Suit } from '../engine/index.js';
-import { BotSpeed } from '../ai/stub-bot.js';
+import { getDifficultySpec, getPersonalitySpec } from '../ai/index.js';
+import { BotSpeed } from '../ai/types.js';
 import { renderSuitIconSvg } from './card-svg.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { ActiveModal, EventLogEntry, UiSettings } from './types.js';
@@ -94,6 +95,10 @@ function renderHelpBody(): string {
 }
 
 function renderSettingsBody(settings: UiSettings, inMatch: boolean): string {
+  const diffName = getDifficultySpec(settings.difficulty).name;
+  const persName = getPersonalitySpec(settings.personality).name;
+  const rivalSummary = `IA · ${diffName} (${persName})`;
+
   const matchActions = inMatch
     ? `
       <div class="settings-actions">
@@ -105,6 +110,12 @@ function renderSettingsBody(settings: UiSettings, inMatch: boolean): string {
 
   return `
     <div class="settings-sections">
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Rival activo</div>
+          <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
+        </div>
+      </div>
       <div class="setting-row">
         <div>
           <div class="setting-title">Modo Alto Contraste</div>

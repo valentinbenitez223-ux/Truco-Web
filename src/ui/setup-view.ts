@@ -1,11 +1,19 @@
 import { FaltaEnvidoMode, RulesConfig } from '../engine/index.js';
-import { BotSpeed } from '../ai/stub-bot.js';
+import {
+  DIFFICULTY_ORDER,
+  DIFFICULTY_SPECS,
+  PERSONALITY_ORDER,
+  PERSONALITY_SPECS,
+} from '../ai/index.js';
+import { BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 import { renderSuitIconSvg } from './card-svg.js';
 import { UiSettings } from './types.js';
 
 export interface SetupCallbacks {
   readonly onUpdateConfig: (patch: Partial<RulesConfig>) => void;
   readonly onChangeSpeed: (speed: BotSpeed) => void;
+  readonly onChangeDifficulty: (difficulty: DifficultyId) => void;
+  readonly onChangePersonality: (personality: PersonalityId) => void;
   readonly onToggleHighContrast: () => void;
   readonly onOpenHelp: () => void;
   readonly onStartMatch: () => void;
@@ -33,6 +41,18 @@ export function renderSetupView(
   const faltaOptions = FALTA_MODES.map(
     (m) => `<option value="${m.value}" ${config.faltaEnvidoMode === m.value ? 'selected' : ''}>${m.label}</option>`,
   ).join('');
+
+  const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
+    const spec = DIFFICULTY_SPECS[id];
+    return `<option value="${id}" ${settings.difficulty === id ? 'selected' : ''}>${spec.name}</option>`;
+  }).join('');
+  const activeDiffDesc = DIFFICULTY_SPECS[settings.difficulty].description;
+
+  const personalityOptions = PERSONALITY_ORDER.map((id) => {
+    const spec = PERSONALITY_SPECS[id];
+    return `<option value="${id}" ${settings.personality === id ? 'selected' : ''}>${spec.name}</option>`;
+  }).join('');
+  const activePersDesc = PERSONALITY_SPECS[settings.personality].description;
 
   container.innerHTML = `
     <main class="setup-screen" data-testid="setup-screen">
@@ -136,6 +156,32 @@ export function renderSetupView(
             </div>
           </fieldset>
 
+          <div class="setup-ai-grid">
+            <div class="setup-field">
+              <label for="difficulty-select">Dificultad de la IA</label>
+              <select
+                id="difficulty-select"
+                class="setup-select"
+                data-testid="difficulty-select"
+              >
+                ${difficultyOptions}
+              </select>
+              <span class="field-hint" data-testid="difficulty-desc">${activeDiffDesc}</span>
+            </div>
+
+            <div class="setup-field">
+              <label for="personality-select">Personalidad</label>
+              <select
+                id="personality-select"
+                class="setup-select"
+                data-testid="personality-select"
+              >
+                ${personalityOptions}
+              </select>
+              <span class="field-hint" data-testid="personality-desc">${activePersDesc}</span>
+            </div>
+          </div>
+
           <fieldset class="setup-field">
             <legend>Velocidad de la IA</legend>
             <div class="segmented" role="group" aria-label="Velocidad de la IA">
@@ -193,6 +239,16 @@ export function renderSetupView(
   });
   container.querySelector('[data-testid="mazo2-off"]')?.addEventListener('click', () => {
     callbacks.onUpdateConfig({ mazoPrimeraValeDos: false });
+  });
+
+  container.querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')?.addEventListener('change', (e) => {
+    const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
+    callbacks.onChangeDifficulty(val);
+  });
+
+  container.querySelector<HTMLSelectElement>('[data-testid="personality-select"]')?.addEventListener('change', (e) => {
+    const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
+    callbacks.onChangePersonality(val);
   });
 
   container.querySelector('[data-testid="speed-normal"]')?.addEventListener('click', () => {

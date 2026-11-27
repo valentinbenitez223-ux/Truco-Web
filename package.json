@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
+    "test:ai-ladder": "node scripts/run-ai-ladder.mjs",
     "check:purity": "node scripts/check-engine-purity.mjs"
   },
   "devDependencies": {

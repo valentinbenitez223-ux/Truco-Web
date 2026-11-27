@@ -1,6 +1,7 @@
 import { Action, createMulberry32, PlayerObservation } from '../engine/index.js';
+import { BotSpeed } from './types.js';
 
-export type BotSpeed = 'normal' | 'fast';
+export type { BotSpeed };
 
 const ACTION_WEIGHTS: Record<Action['type'], number> = {
   DECLARE_FLOR: 1000,
@@ -24,7 +25,7 @@ const ACTION_WEIGHTS: Record<Action['type'], number> = {
 };
 
 /**
- * Minimal legal stub bot for Phase 2.
+ * Minimal legal stub bot retained for Phase 2 unit test compatibility (U-13).
  * Zero-Cheating compliant: consumes exclusively PlayerObservation and uses Mulberry32.
  */
 export class StubBot {
