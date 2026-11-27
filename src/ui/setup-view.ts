@@ -1,0 +1,209 @@
+import { FaltaEnvidoMode, RulesConfig } from '../engine/index.js';
+import { BotSpeed } from '../ai/stub-bot.js';
+import { renderSuitIconSvg } from './card-svg.js';
+import { UiSettings } from './types.js';
+
+export interface SetupCallbacks {
+  readonly onUpdateConfig: (patch: Partial<RulesConfig>) => void;
+  readonly onChangeSpeed: (speed: BotSpeed) => void;
+  readonly onToggleHighContrast: () => void;
+  readonly onOpenHelp: () => void;
+  readonly onStartMatch: () => void;
+}
+
+const FALTA_MODES: readonly { readonly value: FaltaEnvidoMode; readonly label: string }[] = [
+  { value: 'estandar_malas_partido', label: 'Estándar (Malas = partido)' },
+  { value: 'siempre_al_puntero', label: 'Siempre al puntero' },
+  { value: 'dos_faltas_litoral', label: 'Dos faltas (Litoral)' },
+];
+
+export function renderSetupView(
+  container: HTMLElement,
+  config: RulesConfig,
+  settings: UiSettings,
+  callbacks: SetupCallbacks,
+): void {
+  const crest = [
+    renderSuitIconSvg('espada', 20),
+    renderSuitIconSvg('basto', 20),
+    renderSuitIconSvg('oro', 20),
+    renderSuitIconSvg('copa', 20),
+  ].join('');
+
+  const faltaOptions = FALTA_MODES.map(
+    (m) => `<option value="${m.value}" ${config.faltaEnvidoMode === m.value ? 'selected' : ''}>${m.label}</option>`,
+  ).join('');
+
+  container.innerHTML = `
+    <main class="setup-screen" data-testid="setup-screen">
+      <div class="setup-card">
+        <header class="setup-header">
+          <div class="setup-brand">
+            <div class="setup-crest" aria-hidden="true">${crest}</div>
+            <div>
+              <h1>Truco Argentino</h1>
+              <p class="setup-subtitle">Mano a mano · Reglamento ASART</p>
+            </div>
+          </div>
+          <div class="setup-header-actions">
+            <button
+              type="button"
+              class="icon-btn ${settings.highContrast ? 'is-active' : ''}"
+              aria-label="Alternar alto contraste"
+              aria-pressed="${settings.highContrast ? 'true' : 'false'}"
+              data-testid="setup-contrast-btn"
+              title="Alto contraste"
+            >◐</button>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Ayuda y reglamento"
+              data-testid="help-btn"
+              title="Ayuda (H)"
+            >?</button>
+          </div>
+        </header>
+
+        <form class="setup-form" data-testid="setup-form">
+          <fieldset class="setup-field">
+            <legend>Puntaje objetivo</legend>
+            <div class="segmented" role="group" aria-label="Puntaje objetivo">
+              <button
+                type="button"
+                class="seg-btn ${config.targetScore === 15 ? 'is-selected' : ''}"
+                data-testid="target-15"
+                aria-pressed="${config.targetScore === 15 ? 'true' : 'false'}"
+              >15 puntos</button>
+              <button
+                type="button"
+                class="seg-btn ${config.targetScore === 30 ? 'is-selected' : ''}"
+                data-testid="target-30"
+                aria-pressed="${config.targetScore === 30 ? 'true' : 'false'}"
+              >30 puntos</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="setup-field">
+            <legend>Modalidad de Flor</legend>
+            <div class="segmented" role="group" aria-label="Modalidad de Flor">
+              <button
+                type="button"
+                class="seg-btn ${!config.withFlor ? 'is-selected' : ''}"
+                data-testid="flor-off"
+                aria-pressed="${!config.withFlor ? 'true' : 'false'}"
+              >Sin Flor</button>
+              <button
+                type="button"
+                class="seg-btn ${config.withFlor ? 'is-selected' : ''}"
+                data-testid="flor-on"
+                aria-pressed="${config.withFlor ? 'true' : 'false'}"
+              >Con Flor</button>
+            </div>
+          </fieldset>
+
+          <div class="setup-field">
+            <label for="falta-envido-select">Falta Envido</label>
+            <select
+              id="falta-envido-select"
+              class="setup-select"
+              data-testid="falta-mode-select"
+              ${config.targetScore === 15 ? 'disabled' : ''}
+            >
+              ${faltaOptions}
+            </select>
+            ${
+              config.targetScore === 15
+                ? '<span class="field-hint">A 15 puntos la Falta siempre vale lo que le falta al puntero.</span>'
+                : ''
+            }
+          </div>
+
+          <fieldset class="setup-field">
+            <legend>Mazo en 1.ª vale 2</legend>
+            <div class="segmented" role="group" aria-label="Mazo en primera vale 2">
+              <button
+                type="button"
+                class="seg-btn ${config.mazoPrimeraValeDos ? 'is-selected' : ''}"
+                data-testid="mazo2-on"
+                aria-pressed="${config.mazoPrimeraValeDos ? 'true' : 'false'}"
+              >Sí (2 pts)</button>
+              <button
+                type="button"
+                class="seg-btn ${!config.mazoPrimeraValeDos ? 'is-selected' : ''}"
+                data-testid="mazo2-off"
+                aria-pressed="${!config.mazoPrimeraValeDos ? 'true' : 'false'}"
+              >No (1 pt)</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="setup-field">
+            <legend>Velocidad de la IA</legend>
+            <div class="segmented" role="group" aria-label="Velocidad de la IA">
+              <button
+                type="button"
+                class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
+                data-testid="speed-normal"
+                aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
+              >Normal</button>
+              <button
+                type="button"
+                class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
+                data-testid="speed-fast"
+                aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
+              >Rápida</button>
+            </div>
+          </fieldset>
+
+          <button type="submit" class="btn btn-cta" data-testid="start-match-btn">
+            Jugar ahora
+          </button>
+        </form>
+      </div>
+    </main>
+  `;
+
+  container.querySelector('[data-testid="setup-contrast-btn"]')?.addEventListener('click', () => {
+    callbacks.onToggleHighContrast();
+  });
+  container.querySelector('[data-testid="help-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenHelp();
+  });
+
+  container.querySelector('[data-testid="target-15"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ targetScore: 15 });
+  });
+  container.querySelector('[data-testid="target-30"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ targetScore: 30 });
+  });
+
+  container.querySelector('[data-testid="flor-off"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ withFlor: false });
+  });
+  container.querySelector('[data-testid="flor-on"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ withFlor: true });
+  });
+
+  container.querySelector<HTMLSelectElement>('[data-testid="falta-mode-select"]')?.addEventListener('change', (e) => {
+    const val = (e.currentTarget as HTMLSelectElement).value as FaltaEnvidoMode;
+    callbacks.onUpdateConfig({ faltaEnvidoMode: val });
+  });
+
+  container.querySelector('[data-testid="mazo2-on"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ mazoPrimeraValeDos: true });
+  });
+  container.querySelector('[data-testid="mazo2-off"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ mazoPrimeraValeDos: false });
+  });
+
+  container.querySelector('[data-testid="speed-normal"]')?.addEventListener('click', () => {
+    callbacks.onChangeSpeed('normal');
+  });
+  container.querySelector('[data-testid="speed-fast"]')?.addEventListener('click', () => {
+    callbacks.onChangeSpeed('fast');
+  });
+
+  container.querySelector('[data-testid="setup-form"]')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    callbacks.onStartMatch();
+  });
+}

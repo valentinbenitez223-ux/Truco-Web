@@ -1,0 +1,96 @@
+:root {
+  --bg-outer: #081012;
+  --chrome-bg: #0c171a;
+  --chrome-elevated: #132227;
+  --chrome-border: rgba(214, 232, 224, 0.16);
+
+  --felt-bg: #0f3829;
+  --felt-bg-edge: #082018;
+  --felt-border: rgba(242, 201, 92, 0.28);
+
+  --text-primary: #f4f7f5;
+  --text-muted: #c2d4cd;
+  --text-dark: #0a1412;
+
+  --accent-gold: #f2c95c;
+  --accent-gold-strong: #ffd95a;
+  --accent-accept: #186f48;
+  --accent-decline: #b22b3a;
+  --accent-envido: #1e629c;
+  --accent-flor: #63449b;
+  --accent-truco: #8f5612;
+  --accent-mazo: #37474f;
+
+  --focus-ring: #ffd95a;
+
+  --card-bg: #fcfbf7;
+  --card-border: #c9c3b4;
+  --card-inner-frame: rgba(22, 36, 29, 0.13);
+  --card-bravo-stroke: #c9941a;
+  --card-bravo-glow: rgba(212, 163, 40, 0.14);
+  --card-back-rim: #efead8;
+  --card-back-bg: #13382c;
+  --card-back-pattern: #d7b45a;
+
+  --suit-espada: #1d5b9b;
+  --suit-basto: #1e7a3c;
+  --suit-basto-accent: #8b5e34;
+  --suit-oro: #b87906;
+  --suit-copa: #b82032;
+
+  --matchstick-wood: #e8ca8c;
+  --matchstick-tip: #d9383a;
+  --matchstick-guide: rgba(255, 255, 255, 0.15);
+
+  --bubble-bg: #f8faf8;
+  --bubble-text: #0d1915;
+  --shadow-soft: 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+
+:root[data-contrast='high'] {
+  --bg-outer: #000000;
+  --chrome-bg: #050709;
+  --chrome-elevated: #0e1318;
+  --chrome-border: #ffe14d;
+
+  --felt-bg: #0a1c15;
+  --felt-bg-edge: #030a07;
+  --felt-border: #ffe14d;
+
+  --text-primary: #ffffff;
+  --text-muted: #e6f2ed;
+  --text-dark: #000000;
+
+  --accent-gold: #ffe14d;
+  --accent-gold-strong: #ffe14d;
+  --accent-accept: #0f5f3b;
+  --accent-decline: #a31627;
+  --accent-envido: #114b80;
+  --accent-flor: #4d2e85;
+  --accent-truco: #7a4406;
+  --accent-mazo: #243138;
+
+  --focus-ring: #ffe14d;
+
+  --card-bg: #ffffff;
+  --card-border: #000000;
+  --card-inner-frame: rgba(0, 0, 0, 0.28);
+  --card-bravo-stroke: #a16800;
+  --card-bravo-glow: rgba(255, 215, 0, 0.2);
+  --card-back-rim: #ffffff;
+  --card-back-bg: #072219;
+  --card-back-pattern: #ffe14d;
+
+  --suit-espada: #0e4682;
+  --suit-basto: #0e6129;
+  --suit-basto-accent: #5e3b18;
+  --suit-oro: #8c5700;
+  --suit-copa: #a30f22;
+
+  --matchstick-wood: #ffe7a8;
+  --matchstick-tip: #ff3b3f;
+  --matchstick-guide: rgba(255, 255, 255, 0.32);
+
+  --bubble-bg: #ffffff;
+  --bubble-text: #000000;
+}

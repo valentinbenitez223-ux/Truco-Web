@@ -11,9 +11,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
     "check:purity": "node scripts/check-engine-purity.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@vitest/coverage-v8": "^3.1.1",
     "typescript": "^5.8.2",
     "vite": "^6.2.3",
