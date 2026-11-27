@@ -1,9 +1,13 @@
 import { PlayerObservation, Suit } from '../engine/index.js';
 import { getDifficultySpec, getPersonalitySpec } from '../ai/index.js';
 import { BotSpeed } from '../ai/types.js';
+import { PwaUiState } from '../pwa/register-sw.js';
+import { MatchHistoryEntry, StatsSummary } from '../storage/index.js';
 import { renderSuitIconSvg } from './card-svg.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
-import { ActiveModal, EventLogEntry, UiSettings } from './types.js';
+import { renderIosInstallGuideBody } from './pwa-ui.js';
+import { renderStatsBody } from './stats-modal.js';
+import { ActiveModal, BackupFeedback, EventLogEntry, UiSettings } from './types.js';
 
 interface HierarchyRow {
   readonly tier: number;
@@ -31,10 +35,18 @@ const HIERARCHY_ROWS: readonly HierarchyRow[] = [
 export interface ModalCallbacks {
   readonly onClose: () => void;
   readonly onToggleHighContrast: () => void;
+  readonly onToggleSound: () => void;
+  readonly onChangeVolume: (volume: number) => void;
   readonly onChangeSpeed: (speed: BotSpeed) => void;
+  readonly onOpenStats: () => void;
+  readonly onPromptInstall: () => void;
+  readonly onOpenIosInstall: () => void;
+  readonly onPauseToMenu: () => void;
   readonly onRestartMatch: () => void;
-  readonly onBackToMenu: () => void;
+  readonly onAbandonMatch: () => void;
   readonly onConfirmMazo: () => void;
+  readonly onExportBackup: () => void;
+  readonly onImportBackupFile: (file: File) => void;
 }
 
 function renderHelpBody(): string {
@@ -86,6 +98,7 @@ function renderHelpBody(): string {
           <div><kbd>Q</kbd> Quiero</div>
           <div><kbd>N</kbd> No quiero / Me achico</div>
           <div><kbd>M</kbd> Irse al Mazo</div>
+          <div><kbd>S</kbd> Silenciar sonido</div>
           <div><kbd>Enter</kbd> / <kbd>Espacio</kbd> Siguiente mano</div>
           <div><kbd>H</kbd> Ayuda · <kbd>Esc</kbd> Cerrar</div>
         </div>
@@ -94,16 +107,44 @@ function renderHelpBody(): string {
   `;
 }
 
-function renderSettingsBody(settings: UiSettings, inMatch: boolean): string {
+function renderSettingsBody(settings: UiSettings, inMatch: boolean, pwaState: PwaUiState): string {
   const diffName = getDifficultySpec(settings.difficulty).name;
   const persName = getPersonalitySpec(settings.personality).name;
   const rivalSummary = `IA · ${diffName} (${persName})`;
+  const volumePercent = Math.round(settings.soundVolume * 100);
+
+  const installRow = pwaState.canPromptInstall
+    ? `
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Instalar aplicación</div>
+          <div class="setting-desc">Agregala a tu dispositivo para jugar offline.</div>
+        </div>
+        <button type="button" class="btn btn-secondary" data-testid="settings-install-app-btn">
+          Instalar app
+        </button>
+      </div>
+    `
+    : pwaState.platform.canShowIosGuide
+      ? `
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Instalar en iPhone / iPad</div>
+          <div class="setting-desc">Guía rápida para pantalla de inicio en Safari.</div>
+        </div>
+        <button type="button" class="btn btn-secondary" data-testid="settings-ios-install-btn">
+          Ver guía
+        </button>
+      </div>
+    `
+      : '';
 
   const matchActions = inMatch
     ? `
       <div class="settings-actions">
-        <button type="button" class="btn btn-secondary" data-action="restart-match">Reiniciar partida</button>
-        <button type="button" class="btn btn-danger" data-action="back-to-menu">Volver al menú</button>
+        <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
+        <button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>
+        <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">Abandonar partida</button>
       </div>
     `
     : '';
@@ -115,6 +156,36 @@ function renderSettingsBody(settings: UiSettings, inMatch: boolean): string {
           <div class="setting-title">Rival activo</div>
           <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
         </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Sonido</div>
+          <div class="setting-desc">Efectos sutiles de cartas, cantos y fósforos.</div>
+        </div>
+        <button
+          type="button"
+          class="btn toggle-btn ${settings.soundEnabled ? 'is-on' : ''}"
+          role="switch"
+          aria-checked="${settings.soundEnabled ? 'true' : 'false'}"
+          data-testid="toggle-sound"
+        >${settings.soundEnabled ? 'Activado' : 'Silenciado'}</button>
+      </div>
+      <div class="setting-row volume-row">
+        <div>
+          <div class="setting-title">Volumen</div>
+          <div class="setting-desc" data-testid="volume-value-label">${volumePercent}%</div>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="5"
+          value="${volumePercent}"
+          class="volume-slider"
+          data-testid="volume-slider"
+          aria-label="Volumen de sonido"
+          ${settings.soundEnabled ? '' : 'disabled'}
+        />
       </div>
       <div class="setting-row">
         <div>
@@ -147,6 +218,16 @@ function renderSettingsBody(settings: UiSettings, inMatch: boolean): string {
           >Rápida</button>
         </div>
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Estadísticas y respaldo</div>
+          <div class="setting-desc">Historial local, rachas y copias JSON.</div>
+        </div>
+        <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
+          Ver estadísticas
+        </button>
+      </div>
+      ${installRow}
       ${matchActions}
     </div>
   `;
@@ -197,6 +278,10 @@ export function renderModal(
   settings: UiSettings,
   obs: PlayerObservation | null,
   logs: readonly EventLogEntry[],
+  stats: StatsSummary,
+  matchHistory: readonly MatchHistoryEntry[],
+  backupFeedback: BackupFeedback,
+  pwaState: PwaUiState,
   callbacks: ModalCallbacks,
 ): void {
   if (modal === 'none') {
@@ -216,7 +301,7 @@ export function renderModal(
       break;
     case 'settings':
       title = 'Ajustes';
-      body = renderSettingsBody(settings, obs !== null);
+      body = renderSettingsBody(settings, obs !== null, pwaState);
       break;
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
@@ -225,6 +310,16 @@ export function renderModal(
     case 'mazo_confirm':
       title = '¿Irte al mazo?';
       body = obs ? renderMazoConfirmBody(obs) : '';
+      sizeClass = 'modal-sm';
+      break;
+    case 'stats':
+      title = 'Estadísticas y respaldo';
+      body = renderStatsBody(stats, matchHistory, backupFeedback);
+      sizeClass = 'modal-lg';
+      break;
+    case 'ios_install':
+      title = 'Instalar en iPhone / iPad';
+      body = renderIosInstallGuideBody();
       sizeClass = 'modal-sm';
       break;
   }
@@ -264,6 +359,23 @@ export function renderModal(
     callbacks.onToggleHighContrast();
   });
 
+  container.querySelector('[data-testid="toggle-sound"]')?.addEventListener('click', () => {
+    callbacks.onToggleSound();
+  });
+
+  container
+    .querySelector<HTMLInputElement>('[data-testid="volume-slider"]')
+    ?.addEventListener('input', (event) => {
+      const val = Number.parseInt((event.currentTarget as HTMLInputElement).value, 10);
+      if (Number.isFinite(val)) {
+        const label = container.querySelector('[data-testid="volume-value-label"]');
+        if (label) {
+          label.textContent = `${val}%`;
+        }
+        callbacks.onChangeVolume(Math.max(0, Math.min(1, val / 100)));
+      }
+    });
+
   container.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const speed = btn.dataset.speed === 'fast' ? 'fast' : 'normal';
@@ -271,12 +383,32 @@ export function renderModal(
     });
   });
 
+  container.querySelector('[data-testid="settings-open-stats-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenStats();
+  });
+
+  container
+    .querySelector('[data-testid="settings-install-app-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.onPromptInstall();
+    });
+
+  container
+    .querySelector('[data-testid="settings-ios-install-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.onOpenIosInstall();
+    });
+
+  container.querySelector('[data-action="pause-to-menu"]')?.addEventListener('click', () => {
+    callbacks.onPauseToMenu();
+  });
+
   container.querySelector('[data-action="restart-match"]')?.addEventListener('click', () => {
     callbacks.onRestartMatch();
   });
 
-  container.querySelector('[data-action="back-to-menu"]')?.addEventListener('click', () => {
-    callbacks.onBackToMenu();
+  container.querySelector('[data-action="abandon-match"]')?.addEventListener('click', () => {
+    callbacks.onAbandonMatch();
   });
 
   container.querySelector('[data-testid="cancel-mazo-btn"]')?.addEventListener('click', () => {
@@ -285,6 +417,23 @@ export function renderModal(
 
   container.querySelector('[data-testid="confirm-mazo-btn"]')?.addEventListener('click', () => {
     callbacks.onConfirmMazo();
+  });
+
+  container.querySelector('[data-testid="export-backup-btn"]')?.addEventListener('click', () => {
+    callbacks.onExportBackup();
+  });
+
+  const importInput = container.querySelector<HTMLInputElement>('[data-testid="import-backup-input"]');
+  container.querySelector('[data-testid="import-backup-btn"]')?.addEventListener('click', () => {
+    importInput?.click();
+  });
+
+  importInput?.addEventListener('change', () => {
+    const file = importInput.files?.[0];
+    if (file) {
+      callbacks.onImportBackupFile(file);
+    }
+    importInput.value = '';
   });
 
   if (dialog) {

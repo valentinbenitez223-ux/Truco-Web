@@ -12,11 +12,11 @@
   color: var(--text-primary);
   font-weight: 700;
   cursor: pointer;
-  transition: transform 0.14s ease, filter 0.14s ease, background-color 0.14s ease;
+  transition: transform 0.14s ease, opacity 0.14s ease, background-color 0.14s ease;
 }
 
 .btn:hover:not(:disabled) {
-  filter: brightness(1.1);
+  opacity: 0.92;
 }
 
 .btn:active:not(:disabled) {
@@ -182,8 +182,10 @@
 
 /* Top Bar */
 .score-pill-btn {
-  min-height: 36px;
-  max-width: 58vw;
+  min-height: 38px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: calc(100% - 148px);
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--felt-border);
@@ -197,13 +199,31 @@
   cursor: pointer;
 }
 
+.score-pill-full {
+  display: none;
+}
+
+.score-pill-short {
+  display: inline;
+}
+
+@media (min-width: 400px) {
+  .score-pill-full {
+    display: inline;
+  }
+
+  .score-pill-short {
+    display: none;
+  }
+}
+
 .top-bar-meta {
   display: none;
   align-items: center;
   gap: 6px;
 }
 
-@media (min-width: 480px) {
+@media (min-width: 540px) {
   .top-bar-meta {
     display: flex;
   }
@@ -226,14 +246,20 @@
 .top-bar-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .top-bar .icon-btn {
-  min-width: 40px;
-  min-height: 40px;
-  width: 40px;
-  height: 40px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+}
+
+.icon-btn.is-muted {
+  color: var(--text-muted);
+  opacity: 0.78;
 }
 
 /* Opponent & Player Tags + Active Turn Halo */
@@ -319,7 +345,11 @@
   border: 2px solid var(--accent-gold);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   white-space: nowrap;
-  animation: popIn 0.18s ease-out;
+}
+
+.speech-bubble.is-fresh-bubble {
+  animation: popIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 .player-bubble-wrap {
@@ -408,7 +438,11 @@
   border-radius: 7px;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
   transition: transform 0.16s ease;
-  animation: cardDrop 0.18s ease-out;
+}
+
+.trick-card.is-just-played {
+  animation: cardDrop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 .trick-card.player-card {
@@ -472,11 +506,11 @@
   justify-content: center;
   gap: 5px;
   cursor: pointer;
-  transition: transform 0.12s ease, filter 0.12s ease;
+  transition: transform 0.12s ease, opacity 0.12s ease;
 }
 
 .action-btn:hover {
-  filter: brightness(1.12);
+  opacity: 0.92;
 }
 
 .action-btn:active {
@@ -810,6 +844,7 @@
 }
 
 .modal-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -825,6 +860,8 @@
 }
 
 .modal-content {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 14px 16px;
   overflow-y: auto;
 }
@@ -928,6 +965,246 @@
   padding-top: 6px;
 }
 
+.matchstick-new {
+  animation: matchstickIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Resume Banner, Stats Modal & Volume Controls */
+.resume-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: rgba(15, 56, 41, 0.55);
+  border: 1px solid var(--accent-gold);
+}
+
+.resume-banner-meta {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--accent-gold);
+  text-align: center;
+}
+
+.setup-footer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.btn-new-match {
+  width: 100%;
+  min-height: 46px;
+}
+
+.match-over-stats-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.match-over-stats-summary strong {
+  color: var(--accent-gold);
+}
+
+.volume-slider {
+  width: 140px;
+  accent-color: var(--accent-gold);
+  cursor: pointer;
+}
+
+.volume-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stats-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.kpi-card {
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  text-align: center;
+}
+
+.kpi-value {
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--accent-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.stats-block h3 {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  color: var(--accent-gold);
+}
+
+.stats-categories-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cat-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 6px;
+  border-radius: 9px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.cat-chip strong {
+  font-size: 1rem;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.stats-table th,
+.stats-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--chrome-border);
+  text-align: left;
+}
+
+.stats-table th:not(:first-child),
+.stats-table td:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stats-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  font-size: 0.8rem;
+}
+
+.history-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.history-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.history-badge {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.history-badge.is-win {
+  background: var(--accent-accept);
+  color: #ffffff;
+}
+
+.history-badge.is-loss {
+  background: var(--accent-decline);
+  color: #ffffff;
+}
+
+.stats-empty {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.backup-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.backup-feedback {
+  font-size: 0.82rem;
+  font-weight: 700;
+  border-radius: 8px;
+}
+
+.backup-feedback.is-empty {
+  display: none;
+}
+
+.backup-feedback.is-success {
+  padding: 8px 10px;
+  background: rgba(24, 111, 72, 0.28);
+  border: 1px solid var(--accent-accept);
+  color: #d6f5e5;
+}
+
+.backup-feedback.is-error {
+  padding: 8px 10px;
+  background: rgba(178, 43, 58, 0.28);
+  border: 1px solid var(--accent-decline);
+  color: #ffdce0;
+}
+
 @keyframes cardDrop {
   from {
     opacity: 0;
@@ -950,12 +1227,178 @@
   }
 }
 
+@keyframes matchstickIn {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes subtleFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* PWA Overlays, Offline Badge & iOS Install Guide */
+.pwa-root {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 120;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.pwa-update-banner,
+.pwa-toast {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 520px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--chrome-bg);
+  border: 1px solid var(--accent-gold);
+  box-shadow: var(--shadow-soft);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.pwa-update-banner {
+  flex-wrap: wrap;
+}
+
+.pwa-banner-text {
+  flex: 1 1 200px;
+}
+
+.pwa-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.pwa-banner-btn {
+  width: auto;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+}
+
+.pwa-toast {
+  border-color: var(--accent-accept);
+}
+
+.pwa-toast-close {
+  min-width: 34px;
+  min-height: 34px;
+  width: 34px;
+  height: 34px;
+  font-size: 0.85rem;
+}
+
+.offline-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(10, 20, 22, 0.88);
+  border: 1px solid var(--accent-gold);
+  color: var(--accent-gold);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.table-felt .offline-badge {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.ios-install-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 0.88rem;
+}
+
+.ios-install-lead {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.ios-install-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ios-install-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+}
+
+.ios-step-num {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--accent-gold);
+  color: var(--text-dark);
+  font-weight: 800;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ios-share-icon {
+  vertical-align: -3px;
+  color: var(--accent-gold);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .btn,
+  .action-btn,
+  .hand-card-btn,
+  .trick-card,
+  .player-hand {
+    transition-property: opacity !important;
+    transition-duration: 0.08s !important;
+  }
+
+  .trick-card.is-just-played,
+  .speech-bubble.is-fresh-bubble,
+  .matchstick-new {
+    animation: subtleFade 0.09s linear !important;
   }
 }

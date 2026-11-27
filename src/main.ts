@@ -2,14 +2,21 @@ import './ui/styles/tokens.css';
 import './ui/styles/layout.css';
 import './ui/styles/components.css';
 
-import {
-  DEFAULT_DIFFICULTY,
-  DEFAULT_PERSONALITY,
-  isDifficultyId,
-  isPersonalityId,
-} from './ai/index.js';
+import { isDifficultyId, isPersonalityId } from './ai/index.js';
 import { BotSpeed, DifficultyId, PersonalityId } from './ai/types.js';
-import { GameController } from './ui/game-controller.js';
+import { SoundEngine } from './audio/sound-engine.js';
+import { createPwaController } from './pwa/register-sw.js';
+import {
+  createEmptyStats,
+  createIndexedDbStorageAdapter,
+  DEFAULT_PREFERENCES,
+  loadActiveMatchSnapshot,
+  loadMatchHistory,
+  loadPreferences,
+  loadStats,
+  requestPersistentStorage,
+} from './storage/index.js';
+import { GameController, UrlSetupOverrides } from './ui/game-controller.js';
 
 function parseSeedParam(raw: string | null): number | null {
   if (!raw || !/^-?\d+$/.test(raw.trim())) {
@@ -22,29 +29,61 @@ function parseSeedParam(raw: string | null): number | null {
   return parsed >>> 0;
 }
 
-function parseSpeedParam(raw: string | null): BotSpeed {
-  return raw === 'fast' ? 'fast' : 'normal';
+function parseSpeedParam(raw: string | null): BotSpeed | null {
+  if (raw === 'fast' || raw === 'normal') {
+    return raw;
+  }
+  return null;
 }
 
-function parseDifficultyParam(raw: string | null): DifficultyId {
-  return isDifficultyId(raw) ? raw : DEFAULT_DIFFICULTY;
+function parseDifficultyParam(raw: string | null): DifficultyId | null {
+  return isDifficultyId(raw) ? raw : null;
 }
 
-function parsePersonalityParam(raw: string | null): PersonalityId {
-  return isPersonalityId(raw) ? raw : DEFAULT_PERSONALITY;
+function parsePersonalityParam(raw: string | null): PersonalityId | null {
+  return isPersonalityId(raw) ? raw : null;
+}
+
+async function bootstrap(appRoot: HTMLElement): Promise<void> {
+  requestPersistentStorage();
+  const pwa = createPwaController();
+
+  const params = new URLSearchParams(window.location.search);
+  const urlOverrides: UrlSetupOverrides = {
+    initialSeed: parseSeedParam(params.get('seed')),
+    initialSpeed: parseSpeedParam(params.get('speed')),
+    initialDifficulty: parseDifficultyParam(params.get('difficulty')),
+    initialPersonality: parsePersonalityParam(params.get('personality')),
+  };
+
+  const storage = createIndexedDbStorageAdapter();
+
+  const [initialPreferences, initialStats, initialHistory, initialActiveMatch] =
+    await Promise.all([
+      loadPreferences(storage).catch(() => DEFAULT_PREFERENCES),
+      loadStats(storage).catch(() => createEmptyStats()),
+      loadMatchHistory(storage).catch(() => []),
+      loadActiveMatchSnapshot(storage).catch(() => null),
+    ]);
+
+  const sound = new SoundEngine({
+    enabled: initialPreferences.soundEnabled,
+    volume: initialPreferences.soundVolume,
+  });
+
+  new GameController(appRoot, {
+    storage,
+    sound,
+    pwa,
+    initialPreferences,
+    initialStats,
+    initialHistory,
+    initialActiveMatch,
+    urlOverrides,
+  });
 }
 
 const appRoot = document.getElementById('app');
 if (appRoot) {
-  const params = new URLSearchParams(window.location.search);
-  const initialSeed = parseSeedParam(params.get('seed'));
-  const initialSpeed = parseSpeedParam(params.get('speed'));
-  const initialDifficulty = parseDifficultyParam(params.get('difficulty'));
-  const initialPersonality = parsePersonalityParam(params.get('personality'));
-  new GameController(appRoot, {
-    initialSeed,
-    initialSpeed,
-    initialDifficulty,
-    initialPersonality,
-  });
+  void bootstrap(appRoot);
 }

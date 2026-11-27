@@ -9,7 +9,13 @@ interface StickSegment {
   readonly hy: number;
 }
 
-function renderMatchBox(boxX: number, boxY: number, count: number): string {
+function renderMatchBox(
+  boxX: number,
+  boxY: number,
+  count: number,
+  boxOffset: number,
+  prevClamped: number | undefined,
+): string {
   const s = 30;
   const segments: readonly StickSegment[] = [
     { x1: boxX, y1: boxY + s, x2: boxX, y2: boxY + 2, hx: boxX, hy: boxY + 2 },
@@ -25,9 +31,13 @@ function renderMatchBox(boxX: number, boxY: number, count: number): string {
   const limit = Math.max(0, Math.min(5, count));
   for (let i = 0; i < limit; i += 1) {
     const seg = segments[i]!;
+    const globalIndex = boxOffset + i;
+    const isNew = prevClamped !== undefined && globalIndex >= prevClamped;
     sticks.push(
-      `<line x1="${seg.x1}" y1="${seg.y1}" x2="${seg.x2}" y2="${seg.y2}" stroke="var(--matchstick-wood, #E8CA8C)" stroke-width="3.2" stroke-linecap="round" />`,
-      `<circle cx="${seg.hx}" cy="${seg.hy}" r="2.6" fill="var(--matchstick-tip, #D9383A)" />`,
+      `<g class="matchstick ${isNew ? 'matchstick-new' : ''}">` +
+        `<line x1="${seg.x1}" y1="${seg.y1}" x2="${seg.x2}" y2="${seg.y2}" stroke="var(--matchstick-wood, #E8CA8C)" stroke-width="3.2" stroke-linecap="round" />` +
+        `<circle cx="${seg.hx}" cy="${seg.hy}" r="2.6" fill="var(--matchstick-tip, #D9383A)" />` +
+        `</g>`,
     );
   }
 
@@ -37,23 +47,31 @@ function renderMatchBox(boxX: number, boxY: number, count: number): string {
 /**
  * Renders traditional matchsticks (boxes of 5) for a single team column.
  */
-export function renderMatchsticksColumnSvg(score: number, targetScore: 15 | 30): string {
+export function renderMatchsticksColumnSvg(
+  score: number,
+  targetScore: 15 | 30,
+  prevScore?: number,
+): string {
   const clamped = Math.max(0, Math.min(targetScore, score));
+  const prevClamped =
+    prevScore !== undefined ? Math.max(0, Math.min(targetScore, prevScore)) : undefined;
   const boxX = 16;
 
   if (targetScore === 15) {
     const boxes: string[] = [];
     for (let b = 0; b < 3; b += 1) {
-      const boxScore = Math.max(0, Math.min(5, clamped - b * 5));
-      boxes.push(renderMatchBox(boxX, 8 + b * 40, boxScore));
+      const boxOffset = b * 5;
+      const boxScore = Math.max(0, Math.min(5, clamped - boxOffset));
+      boxes.push(renderMatchBox(boxX, 8 + b * 40, boxScore, boxOffset, prevClamped));
     }
     return `<svg viewBox="0 0 62 132" class="matchsticks-svg" aria-hidden="true">${boxes.join('')}</svg>`;
   }
 
   const malasBoxes: string[] = [];
   for (let b = 0; b < 3; b += 1) {
-    const boxScore = Math.max(0, Math.min(5, clamped - b * 5));
-    malasBoxes.push(renderMatchBox(boxX, 8 + b * 38, boxScore));
+    const boxOffset = b * 5;
+    const boxScore = Math.max(0, Math.min(5, clamped - boxOffset));
+    malasBoxes.push(renderMatchBox(boxX, 8 + b * 38, boxScore, boxOffset, prevClamped));
   }
 
   const dividerY = 128;
@@ -65,8 +83,9 @@ export function renderMatchsticksColumnSvg(score: number, targetScore: 15 | 30):
 
   const buenasBoxes: string[] = [];
   for (let b = 0; b < 3; b += 1) {
-    const boxScore = Math.max(0, Math.min(5, clamped - 15 - b * 5));
-    buenasBoxes.push(renderMatchBox(boxX, 144 + b * 38, boxScore));
+    const boxOffset = 15 + b * 5;
+    const boxScore = Math.max(0, Math.min(5, clamped - boxOffset));
+    buenasBoxes.push(renderMatchBox(boxX, 144 + b * 38, boxScore, boxOffset, prevClamped));
   }
 
   return `<svg viewBox="0 0 62 264" class="matchsticks-svg" aria-hidden="true">${malasBoxes.join('')}${divider}${buenasBoxes.join('')}</svg>`;
@@ -88,6 +107,7 @@ function getZoneCaption(score: number, targetScore: 15 | 30): string {
 export function renderScoreboardPanel(
   teams: readonly [TeamState, TeamState],
   targetScore: 15 | 30,
+  prevScores?: readonly [number, number],
 ): string {
   const you = teams[0].score;
   const bot = teams[1].score;
@@ -98,14 +118,14 @@ export function renderScoreboardPanel(
         <div class="scoreboard-team-name">Vos</div>
         <div class="scoreboard-numeric" data-testid="score-team-0">${you}</div>
         <div class="scoreboard-sub">${getZoneCaption(you, targetScore)}</div>
-        ${renderMatchsticksColumnSvg(you, targetScore)}
+        ${renderMatchsticksColumnSvg(you, targetScore, prevScores?.[0])}
       </div>
       <div class="scoreboard-divider" aria-hidden="true"></div>
       <div class="scoreboard-col">
         <div class="scoreboard-team-name">IA</div>
         <div class="scoreboard-numeric" data-testid="score-team-1">${bot}</div>
         <div class="scoreboard-sub">${getZoneCaption(bot, targetScore)}</div>
-        ${renderMatchsticksColumnSvg(bot, targetScore)}
+        ${renderMatchsticksColumnSvg(bot, targetScore, prevScores?.[1])}
       </div>
     </div>
   `;
@@ -128,4 +148,11 @@ export function formatCompactScoreText(
     return `Vos ${you} · IA ${bot} — ${maxScore - 15} buenas`;
   }
   return `Vos ${you} · IA ${bot} — malas`;
+}
+
+/**
+ * Formats ultra-compact score label for narrow viewports (< 400px).
+ */
+export function formatUltraCompactScoreText(teams: readonly [TeamState, TeamState]): string {
+  return `Vos ${teams[0].score} · IA ${teams[1].score}`;
 }

@@ -3,7 +3,14 @@ import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/type
 
 export type ScreenId = 'setup' | 'table' | 'match_over';
 
-export type ActiveModal = 'none' | 'help' | 'settings' | 'scoreboard' | 'mazo_confirm' | 'stats';
+export type ActiveModal =
+  | 'none'
+  | 'help'
+  | 'settings'
+  | 'scoreboard'
+  | 'mazo_confirm'
+  | 'stats'
+  | 'ios_install';
 
 export interface UiSettings {
   readonly highContrast: boolean;

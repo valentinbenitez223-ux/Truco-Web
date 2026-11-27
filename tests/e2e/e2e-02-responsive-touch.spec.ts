@@ -40,6 +40,15 @@ for (const vp of VIEWPORTS) {
       await page.getByTestId('start-match-btn').click();
       await expect(page.getByTestId('table-screen')).toBeVisible();
 
+      // Top-bar buttons (quick mute, help, settings) must remain >= 44x44px even at 360px
+      for (const topBtnId of ['quick-mute-btn', 'help-btn', 'settings-btn']) {
+        const topBox = await page.getByTestId(topBtnId).boundingBox();
+        expect(topBox).not.toBeNull();
+        expect(topBox!.width).toBeGreaterThanOrEqual(44);
+        expect(topBox!.height).toBeGreaterThanOrEqual(44);
+        expect(topBox!.x + topBox!.width).toBeLessThanOrEqual(vp.width + 1);
+      }
+
       // In trick 1 with Sin Flor and seat 0 Mano, all 5 simultaneous actions are present
       const actionButtons = page.locator('[data-testid="action-bar"] button');
       const actionCount = await actionButtons.count();

@@ -2,15 +2,45 @@ import { Action, PlayerObservation, TrickState } from '../engine/index.js';
 import { AiRuntimeMode } from '../ai/types.js';
 import { getCardAriaLabel, renderCardBackSvg, renderCardSvg } from './card-svg.js';
 import { formatPendingBanner, getVisibleActionButtons } from './event-formatter.js';
-import { formatCompactScoreText, renderScoreboardPanel } from './matchsticks-svg.js';
-import { EventLogEntry, HandScoreBreakdown, SpeechBubble } from './types.js';
+import {
+  formatCompactScoreText,
+  formatUltraCompactScoreText,
+  renderScoreboardPanel,
+} from './matchsticks-svg.js';
+import { renderOfflineBadge } from './pwa-ui.js';
+import {
+  EventLogEntry,
+  HandScoreBreakdown,
+  SpeechBubble,
+  TableAnimationHints,
+} from './types.js';
 
 export interface TableCallbacks {
   readonly onAction: (action: Action) => void;
   readonly onOpenMazoConfirm: () => void;
+  readonly onToggleMute: () => void;
   readonly onOpenHelp: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenScoreboard: () => void;
+}
+
+function renderSpeakerIconSvg(soundEnabled: boolean): string {
+  if (soundEnabled) {
+    return `
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+      </svg>
+    `;
+  }
+  return `
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+      <line x1="23" y1="9" x2="17" y2="15"></line>
+      <line x1="17" y1="9" x2="23" y2="15"></line>
+    </svg>
+  `;
 }
 
 function getTrucoStakeBadge(obs: PlayerObservation): string {
@@ -26,19 +56,29 @@ function getTrucoStakeBadge(obs: PlayerObservation): string {
   }
 }
 
-function renderTrickColumn(trick: TrickState | undefined, index: 0 | 1 | 2, isCurrent: boolean): string {
+function renderTrickColumn(
+  trick: TrickState | undefined,
+  index: 0 | 1 | 2,
+  isCurrent: boolean,
+  lastPlayedCardKey: string | null,
+): string {
   const oppPlay = trick?.plays.find((p) => p.seatId === 1);
   const playerPlay = trick?.plays.find((p) => p.seatId === 0);
 
   const oppWinner = trick?.winnerSeatId === 1 && trick.winnerTeam !== 'TIE';
   const playerWinner = trick?.winnerSeatId === 0 && trick.winnerTeam !== 'TIE';
 
+  const oppJustPlayed =
+    oppPlay !== undefined && lastPlayedCardKey === `${index}:1:${oppPlay.card.id}`;
+  const playerJustPlayed =
+    playerPlay !== undefined && lastPlayedCardKey === `${index}:0:${playerPlay.card.id}`;
+
   const oppSlot = oppPlay
-    ? `<div class="trick-card opp-card ${oppWinner ? 'is-winner' : ''}" aria-label="IA jugó ${getCardAriaLabel(oppPlay.card)}">${renderCardSvg(oppPlay.card)}</div>`
+    ? `<div class="trick-card opp-card ${oppWinner ? 'is-winner' : ''} ${oppJustPlayed ? 'is-just-played' : ''}" data-card-id="${oppPlay.card.id}" aria-label="IA jugó ${getCardAriaLabel(oppPlay.card)}">${renderCardSvg(oppPlay.card)}</div>`
     : '<div class="trick-slot-empty" aria-hidden="true"></div>';
 
   const playerSlot = playerPlay
-    ? `<div class="trick-card player-card ${playerWinner ? 'is-winner' : ''}" aria-label="Jugaste ${getCardAriaLabel(playerPlay.card)}">${renderCardSvg(playerPlay.card)}</div>`
+    ? `<div class="trick-card player-card ${playerWinner ? 'is-winner' : ''} ${playerJustPlayed ? 'is-just-played' : ''}" data-card-id="${playerPlay.card.id}" aria-label="Jugaste ${getCardAriaLabel(playerPlay.card)}">${renderCardSvg(playerPlay.card)}</div>`
     : '<div class="trick-slot-empty" aria-hidden="true"></div>';
 
   let outcomeBadge = '';
@@ -133,6 +173,10 @@ export function renderTableView(
   playerBubble: SpeechBubble | null,
   rivalLabel: string,
   aiRuntime: AiRuntimeMode,
+  soundEnabled: boolean,
+  isOffline: boolean,
+  persistedSeq: number,
+  animHints: TableAnimationHints,
   callbacks: TableCallbacks,
 ): void {
   const seatOpp = obs.seats[1];
@@ -185,9 +229,19 @@ export function renderTableView(
       : '<li class="log-item tone-neutral">Mano iniciada.</li>';
 
   const compactScore = formatCompactScoreText(obs.teams, obs.config.targetScore);
+  const ultraCompactScore = formatUltraCompactScoreText(obs.teams);
+  const isOppBubbleFresh =
+    oppBubble !== null && oppBubble.seq === animHints.freshOppBubbleSeq;
+  const isPlayerBubbleFresh =
+    playerBubble !== null && playerBubble.seq === animHints.freshPlayerBubbleSeq;
 
   container.innerHTML = `
-    <div class="table-layout" data-testid="table-screen" data-ai-runtime="${aiRuntime}">
+    <div
+      class="table-layout"
+      data-testid="table-screen"
+      data-ai-runtime="${aiRuntime}"
+      data-persisted-seq="${persistedSeq}"
+    >
       <div class="table-main">
         <header class="top-bar" data-testid="top-bar">
           <button
@@ -196,13 +250,22 @@ export function renderTableView(
             data-testid="compact-score-btn"
             aria-label="Abrir tanteador de fósforos. ${compactScore}"
           >
-            <span class="score-pill-text">${compactScore}</span>
+            <span class="score-pill-text score-pill-full">${compactScore}</span>
+            <span class="score-pill-text score-pill-short">${ultraCompactScore}</span>
           </button>
           <div class="top-bar-meta">
             <span class="meta-chip" data-testid="hand-number-chip">Mano ${obs.handNumber}</span>
-            <span class="meta-chip stake-chip">${getTrucoStakeBadge(obs)}</span>
+            <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${getTrucoStakeBadge(obs)}</span>
           </div>
           <div class="top-bar-actions">
+            <button
+              type="button"
+              class="icon-btn ${soundEnabled ? '' : 'is-muted'}"
+              data-testid="quick-mute-btn"
+              aria-label="${soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}"
+              aria-pressed="${soundEnabled ? 'false' : 'true'}"
+              title="${soundEnabled ? 'Silenciar (S)' : 'Activar sonido (S)'}"
+            >${renderSpeakerIconSvg(soundEnabled)}</button>
             <button
               type="button"
               class="icon-btn"
@@ -235,26 +298,27 @@ export function renderTableView(
           <div class="bubble-slot">
             ${
               oppBubble
-                ? `<div class="speech-bubble tone-${oppBubble.tone}" data-testid="opponent-bubble">${oppBubble.text}</div>`
+                ? `<div class="speech-bubble tone-${oppBubble.tone} ${isOppBubbleFresh ? 'is-fresh-bubble' : ''}" data-testid="opponent-bubble">${oppBubble.text}</div>`
                 : ''
             }
           </div>
         </section>
 
         <main class="table-felt" data-testid="table-felt">
+          ${renderOfflineBadge(isOffline)}
           ${
             bannerText
               ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`
               : ''
           }
           <div class="tricks-grid" data-testid="tricks-grid">
-            ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER')}
-            ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER')}
-            ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER')}
+            ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+            ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+            ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
           </div>
           ${
             playerBubble
-              ? `<div class="player-bubble-wrap"><div class="speech-bubble is-self tone-${playerBubble.tone}" data-testid="player-bubble">${playerBubble.text}</div></div>`
+              ? `<div class="player-bubble-wrap"><div class="speech-bubble is-self tone-${playerBubble.tone} ${isPlayerBubbleFresh ? 'is-fresh-bubble' : ''}" data-testid="player-bubble">${playerBubble.text}</div></div>`
               : ''
           }
         </main>
@@ -284,7 +348,7 @@ export function renderTableView(
       <aside class="desktop-sidebar" data-testid="desktop-sidebar" aria-label="Tanteador e historial">
         <div class="sidebar-card">
           <h2 class="sidebar-title">Tanteador (${obs.config.targetScore} pts)</h2>
-          ${renderScoreboardPanel(obs.teams, obs.config.targetScore)}
+          ${renderScoreboardPanel(obs.teams, obs.config.targetScore, animHints.prevScores)}
         </div>
         <div class="sidebar-card sidebar-log-card">
           <h2 class="sidebar-title">Mano ${obs.handNumber}</h2>
@@ -296,6 +360,9 @@ export function renderTableView(
 
   container.querySelector('[data-testid="compact-score-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenScoreboard();
+  });
+  container.querySelector('[data-testid="quick-mute-btn"]')?.addEventListener('click', () => {
+    callbacks.onToggleMute();
   });
   container.querySelector('[data-testid="help-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenHelp();

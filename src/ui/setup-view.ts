@@ -6,7 +6,10 @@ import {
   PERSONALITY_SPECS,
 } from '../ai/index.js';
 import { BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
+import { PwaUiState } from '../pwa/register-sw.js';
+import { ActiveMatchSnapshot } from '../storage/index.js';
 import { renderSuitIconSvg } from './card-svg.js';
+import { renderOfflineBadge } from './pwa-ui.js';
 import { UiSettings } from './types.js';
 
 export interface SetupCallbacks {
@@ -15,7 +18,12 @@ export interface SetupCallbacks {
   readonly onChangeDifficulty: (difficulty: DifficultyId) => void;
   readonly onChangePersonality: (personality: PersonalityId) => void;
   readonly onToggleHighContrast: () => void;
+  readonly onToggleSound: (enabled: boolean) => void;
   readonly onOpenHelp: () => void;
+  readonly onOpenStats: () => void;
+  readonly onPromptInstall: () => void;
+  readonly onOpenIosInstall: () => void;
+  readonly onResumeMatch: () => void;
   readonly onStartMatch: () => void;
 }
 
@@ -29,6 +37,8 @@ export function renderSetupView(
   container: HTMLElement,
   config: RulesConfig,
   settings: UiSettings,
+  pausedMatch: ActiveMatchSnapshot | null,
+  pwaState: PwaUiState,
   callbacks: SetupCallbacks,
 ): void {
   const crest = [
@@ -39,7 +49,8 @@ export function renderSetupView(
   ].join('');
 
   const faltaOptions = FALTA_MODES.map(
-    (m) => `<option value="${m.value}" ${config.faltaEnvidoMode === m.value ? 'selected' : ''}>${m.label}</option>`,
+    (m) =>
+      `<option value="${m.value}" ${config.faltaEnvidoMode === m.value ? 'selected' : ''}>${m.label}</option>`,
   ).join('');
 
   const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
@@ -54,6 +65,28 @@ export function renderSetupView(
   }).join('');
   const activePersDesc = PERSONALITY_SPECS[settings.personality].description;
 
+  const resumeBlock = pausedMatch
+    ? `
+      <div class="resume-banner" data-testid="resume-banner">
+        <div class="resume-banner-meta">
+          Partida pausada · Mano ${pausedMatch.matchState.handNumber} · ${DIFFICULTY_SPECS[pausedMatch.rival.difficulty].shortLabel}
+        </div>
+        <button type="button" class="btn btn-cta btn-resume" data-testid="resume-match-btn">
+          Reanudar partida (Vos ${pausedMatch.matchState.teams[0].score} – IA ${pausedMatch.matchState.teams[1].score})
+        </button>
+      </div>
+    `
+    : '';
+
+  const startButtonLabel = pausedMatch ? 'Nueva partida' : 'Jugar ahora';
+  const startButtonClass = pausedMatch ? 'btn btn-secondary btn-new-match' : 'btn btn-cta';
+  const offlineBadgeHtml = renderOfflineBadge(pwaState.isOffline);
+  const installButtonHtml = pwaState.canPromptInstall
+    ? `<button type="button" class="btn btn-secondary" data-testid="install-app-btn">Instalar app</button>`
+    : pwaState.platform.canShowIosGuide
+      ? `<button type="button" class="btn btn-secondary" data-testid="ios-install-btn">Instalar en iPhone / iPad</button>`
+      : '';
+
   container.innerHTML = `
     <main class="setup-screen" data-testid="setup-screen">
       <div class="setup-card">
@@ -62,7 +95,7 @@ export function renderSetupView(
             <div class="setup-crest" aria-hidden="true">${crest}</div>
             <div>
               <h1>Truco Argentino</h1>
-              <p class="setup-subtitle">Mano a mano · Reglamento ASART</p>
+              <p class="setup-subtitle">Mano a mano · Reglamento ASART ${offlineBadgeHtml}</p>
             </div>
           </div>
           <div class="setup-header-actions">
@@ -83,6 +116,8 @@ export function renderSetupView(
             >?</button>
           </div>
         </header>
+
+        ${resumeBlock}
 
         <form class="setup-form" data-testid="setup-form">
           <fieldset class="setup-field">
@@ -182,27 +217,53 @@ export function renderSetupView(
             </div>
           </div>
 
-          <fieldset class="setup-field">
-            <legend>Velocidad de la IA</legend>
-            <div class="segmented" role="group" aria-label="Velocidad de la IA">
-              <button
-                type="button"
-                class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
-                data-testid="speed-normal"
-                aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
-              >Normal</button>
-              <button
-                type="button"
-                class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
-                data-testid="speed-fast"
-                aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
-              >Rápida</button>
-            </div>
-          </fieldset>
+          <div class="setup-ai-grid">
+            <fieldset class="setup-field">
+              <legend>Velocidad de la IA</legend>
+              <div class="segmented" role="group" aria-label="Velocidad de la IA">
+                <button
+                  type="button"
+                  class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
+                  data-testid="speed-normal"
+                  aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
+                >Normal</button>
+                <button
+                  type="button"
+                  class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
+                  data-testid="speed-fast"
+                  aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
+                >Rápida</button>
+              </div>
+            </fieldset>
 
-          <button type="submit" class="btn btn-cta" data-testid="start-match-btn">
-            Jugar ahora
-          </button>
+            <fieldset class="setup-field">
+              <legend>Sonido</legend>
+              <div class="segmented" role="group" aria-label="Sonido del juego">
+                <button
+                  type="button"
+                  class="seg-btn ${settings.soundEnabled ? 'is-selected' : ''}"
+                  data-testid="setup-sound-on"
+                  aria-pressed="${settings.soundEnabled ? 'true' : 'false'}"
+                >Activado</button>
+                <button
+                  type="button"
+                  class="seg-btn ${!settings.soundEnabled ? 'is-selected' : ''}"
+                  data-testid="setup-sound-off"
+                  aria-pressed="${!settings.soundEnabled ? 'true' : 'false'}"
+                >Silenciado</button>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="setup-footer-actions">
+            <button type="submit" class="${startButtonClass}" data-testid="start-match-btn">
+              ${startButtonLabel}
+            </button>
+            ${installButtonHtml}
+            <button type="button" class="btn btn-secondary" data-testid="open-stats-btn">
+              Estadísticas y respaldo
+            </button>
+          </div>
         </form>
       </div>
     </main>
@@ -213,6 +274,18 @@ export function renderSetupView(
   });
   container.querySelector('[data-testid="help-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenHelp();
+  });
+  container.querySelector('[data-testid="resume-match-btn"]')?.addEventListener('click', () => {
+    callbacks.onResumeMatch();
+  });
+  container.querySelector('[data-testid="install-app-btn"]')?.addEventListener('click', () => {
+    callbacks.onPromptInstall();
+  });
+  container.querySelector('[data-testid="ios-install-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenIosInstall();
+  });
+  container.querySelector('[data-testid="open-stats-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenStats();
   });
 
   container.querySelector('[data-testid="target-15"]')?.addEventListener('click', () => {
@@ -229,10 +302,12 @@ export function renderSetupView(
     callbacks.onUpdateConfig({ withFlor: true });
   });
 
-  container.querySelector<HTMLSelectElement>('[data-testid="falta-mode-select"]')?.addEventListener('change', (e) => {
-    const val = (e.currentTarget as HTMLSelectElement).value as FaltaEnvidoMode;
-    callbacks.onUpdateConfig({ faltaEnvidoMode: val });
-  });
+  container
+    .querySelector<HTMLSelectElement>('[data-testid="falta-mode-select"]')
+    ?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as FaltaEnvidoMode;
+      callbacks.onUpdateConfig({ faltaEnvidoMode: val });
+    });
 
   container.querySelector('[data-testid="mazo2-on"]')?.addEventListener('click', () => {
     callbacks.onUpdateConfig({ mazoPrimeraValeDos: true });
@@ -241,21 +316,32 @@ export function renderSetupView(
     callbacks.onUpdateConfig({ mazoPrimeraValeDos: false });
   });
 
-  container.querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')?.addEventListener('change', (e) => {
-    const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
-    callbacks.onChangeDifficulty(val);
-  });
+  container
+    .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
+    ?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
+      callbacks.onChangeDifficulty(val);
+    });
 
-  container.querySelector<HTMLSelectElement>('[data-testid="personality-select"]')?.addEventListener('change', (e) => {
-    const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
-    callbacks.onChangePersonality(val);
-  });
+  container
+    .querySelector<HTMLSelectElement>('[data-testid="personality-select"]')
+    ?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
+      callbacks.onChangePersonality(val);
+    });
 
   container.querySelector('[data-testid="speed-normal"]')?.addEventListener('click', () => {
     callbacks.onChangeSpeed('normal');
   });
   container.querySelector('[data-testid="speed-fast"]')?.addEventListener('click', () => {
     callbacks.onChangeSpeed('fast');
+  });
+
+  container.querySelector('[data-testid="setup-sound-on"]')?.addEventListener('click', () => {
+    callbacks.onToggleSound(true);
+  });
+  container.querySelector('[data-testid="setup-sound-off"]')?.addEventListener('click', () => {
+    callbacks.onToggleSound(false);
   });
 
   container.querySelector('[data-testid="setup-form"]')?.addEventListener('submit', (e) => {

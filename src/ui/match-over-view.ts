@@ -1,9 +1,11 @@
 import { PlayerObservation } from '../engine/index.js';
+import { StatsSummary } from '../storage/index.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { MatchScoreBreakdown } from './types.js';
 
 export interface MatchOverCallbacks {
   readonly onRematch: () => void;
+  readonly onOpenStats: () => void;
   readonly onBackToMenu: () => void;
 }
 
@@ -11,6 +13,7 @@ export function renderMatchOverView(
   container: HTMLElement,
   obs: PlayerObservation,
   breakdown: MatchScoreBreakdown,
+  stats: StatsSummary,
   callbacks: MatchOverCallbacks,
 ): void {
   const playerWon = obs.matchWinner === 0;
@@ -68,9 +71,18 @@ export function renderMatchOverView(
           </table>
         </section>
 
+        <div class="match-over-stats-summary" data-testid="match-over-stats-summary">
+          <span>Racha actual: <strong>${stats.currentStreak}</strong></span>
+          <span>Mejor racha: <strong>${stats.bestStreak}</strong></span>
+          <span>Historial: <strong>${stats.wins}G – ${stats.losses}P</strong></span>
+        </div>
+
         <div class="match-over-actions">
           <button type="button" class="btn btn-cta" data-testid="rematch-btn">
             Revancha inmediata
+          </button>
+          <button type="button" class="btn btn-secondary" data-testid="match-over-stats-btn">
+            Ver estadísticas
           </button>
           <button type="button" class="btn btn-secondary" data-testid="back-to-menu-btn">
             Volver al menú
@@ -82,6 +94,9 @@ export function renderMatchOverView(
 
   container.querySelector('[data-testid="rematch-btn"]')?.addEventListener('click', () => {
     callbacks.onRematch();
+  });
+  container.querySelector('[data-testid="match-over-stats-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenStats();
   });
   container.querySelector('[data-testid="back-to-menu-btn"]')?.addEventListener('click', () => {
     callbacks.onBackToMenu();
