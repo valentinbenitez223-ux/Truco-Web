@@ -14,8 +14,10 @@ import {
   EventLogEntry,
   HandScoreBreakdown,
   OpponentThinkingState,
+  ShowdownBannerState,
   SpeechBubble,
   TableAnimationHints,
+  TutorialCoachPrompt,
 } from './types.js';
 
 export interface TableCompetitiveInfo {
@@ -31,6 +33,8 @@ export interface TableCallbacks {
   readonly onOpenHelp: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenScoreboard: () => void;
+  readonly onSkipShowdown?: () => void;
+  readonly onExitTutorial?: () => void;
 }
 
 function escapeHtml(text: string): string {
@@ -129,10 +133,16 @@ function renderTrickColumn(
   `;
 }
 
-function renderHandOverCard(obs: PlayerObservation, breakdown: HandScoreBreakdown): string {
+function renderHandOverCard(
+  obs: PlayerObservation,
+  breakdown: HandScoreBreakdown,
+  tutorialCoach: TutorialCoachPrompt | null,
+): string {
   const winnerLabel = obs.handWinner === 0 ? '¡Ganaste la mano!' : 'Ganó la IA';
   const lines = breakdown.details.length > 0 ? breakdown.details : ['Mano finalizada.'];
   const detailsHtml = lines.map((line) => `<li>${line}</li>`).join('');
+  const nextLabel = tutorialCoach?.isFinalHand ? 'Finalizar tutorial' : 'Siguiente mano';
+  const highlightClass = tutorialCoach?.isHandOverStep ? 'is-tutorial-highlight' : '';
 
   return `
     <section class="hand-over-card" data-testid="hand-over-card" aria-label="Resumen de la mano">
@@ -140,8 +150,8 @@ function renderHandOverCard(obs: PlayerObservation, breakdown: HandScoreBreakdow
         <div class="hand-over-title">${winnerLabel}</div>
         <ul class="hand-over-details">${detailsHtml}</ul>
       </div>
-      <button type="button" class="btn btn-cta hand-over-next-btn" data-testid="next-hand-btn">
-        Siguiente mano
+      <button type="button" class="btn btn-cta hand-over-next-btn ${highlightClass}" data-testid="next-hand-btn">
+        ${nextLabel}
       </button>
     </section>
   `;
@@ -157,15 +167,29 @@ function getActionToneClass(actionType: Action['type'], variant: string): string
   return `variant-${variant}`;
 }
 
-function renderActionBar(obs: PlayerObservation): string {
+function renderActionBar(
+  obs: PlayerObservation,
+  tutorialCoach: TutorialCoachPrompt | null,
+  showdownBanner: ShowdownBannerState | null,
+): string {
   if (obs.phase === 'HAND_OVER' || obs.phase === 'MATCH_OVER') {
     return '';
+  }
+
+  if (showdownBanner) {
+    return `
+      <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Resolución de tantos">
+        <button type="button" class="showdown-skip-btn" data-testid="showdown-skip-hint">
+          Tocá la mesa para continuar →
+        </button>
+      </div>
+    `;
   }
 
   if (obs.activeSeatId !== 0) {
     return `
       <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Acciones disponibles">
-        <span class="waiting-turn-pill">Turno de la IA…</span>
+        <span class="waiting-turn-pill">${tutorialCoach ? 'Turno del guía…' : 'Turno de la IA…'}</span>
       </div>
     `;
   }
@@ -176,11 +200,12 @@ function renderActionBar(obs: PlayerObservation): string {
   }
 
   const buttonsHtml = buttons
-    .map(
-      (btn) => `
+    .map((btn) => {
+      const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
+      return `
         <button
           type="button"
-          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)}"
+          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
           data-action-type="${btn.action.type}"
           data-testid="action-${btn.action.type}"
           aria-label="${btn.ariaLabel}"
@@ -188,14 +213,32 @@ function renderActionBar(obs: PlayerObservation): string {
           <span class="action-btn-label">${btn.label}</span>
           <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
         </button>
-      `,
-    )
+      `;
+    })
     .join('');
 
   return `
     <div class="action-bar" data-testid="action-bar" role="group" aria-label="Cantos y acciones">
       ${buttonsHtml}
     </div>
+  `;
+}
+
+function renderTutorialCoachBanner(coach: TutorialCoachPrompt): string {
+  const nudgeHtml = coach.nudge
+    ? `<div class="tutorial-nudge" data-testid="tutorial-nudge">${escapeHtml(coach.nudge)}</div>`
+    : '';
+  return `
+    <aside class="tutorial-coach-banner" data-testid="tutorial-coach-banner" aria-label="Guía del tutorial">
+      <div class="tutorial-coach-top">
+        <span class="tutorial-coach-step">Mano ${coach.handNumber} de ${coach.totalHands} · ${escapeHtml(coach.topic)}</span>
+        <button type="button" class="tutorial-exit-btn" data-testid="tutorial-exit-btn">
+          Salir
+        </button>
+      </div>
+      <p class="tutorial-coach-msg">${escapeHtml(coach.message)}</p>
+      ${nudgeHtml}
+    </aside>
   `;
 }
 
@@ -262,6 +305,8 @@ export function renderTableView(
   callbacks: TableCallbacks,
   competitiveInfo: TableCompetitiveInfo | null = null,
   opponentThinking: OpponentThinkingState = { active: false, text: null },
+  tutorialCoach: TutorialCoachPrompt | null = null,
+  showdownBanner: ShowdownBannerState | null = null,
 ): void {
   const seatOpp = obs.seats[1];
   const oppBacks = Array.from({ length: seatOpp?.cardsRemaining ?? 0 }, () =>
@@ -275,11 +320,14 @@ export function renderTableView(
       obs.phase === 'AWAITING_FLOR_RESPONSE' ||
       obs.phase === 'AWAITING_TRUCO_RESPONSE');
 
-  const playableCardIds = new Set(
-    obs.legalActions
-      .filter((a): a is Extract<Action, { type: 'PLAY_CARD' }> => a.type === 'PLAY_CARD')
-      .map((a) => a.cardId),
-  );
+  const playableCardIds =
+    showdownBanner !== null
+      ? new Set<string>()
+      : new Set(
+          obs.legalActions
+            .filter((a): a is Extract<Action, { type: 'PLAY_CARD' }> => a.type === 'PLAY_CARD')
+            .map((a) => a.cardId),
+        );
 
   const totalHand = obs.myHand.length;
   const playerCardsHtml = obs.myHand
@@ -287,11 +335,12 @@ export function renderTableView(
       const canPlay = playableCardIds.has(card.id);
       const label = getCardAriaLabel(card);
       const bravo = isBravoCard(card.id);
+      const isTutHighlight = tutorialCoach?.highlightCardId === card.id;
       const fanClass = `fan-count-${totalHand} fan-pos-${index}`;
       return `
         <button
           type="button"
-          class="hand-card-btn ${fanClass} ${bravo ? 'is-bravo' : ''}"
+          class="hand-card-btn ${fanClass} ${bravo ? 'is-bravo' : ''} ${isTutHighlight ? 'is-tutorial-highlight' : ''}"
           data-testid="hand-card"
           data-card-id="${card.id}"
           data-card-index="${index}"
@@ -398,14 +447,17 @@ export function renderTableView(
           </div>
         </section>
 
-        <main class="table-felt" data-testid="table-felt">
+        <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''}" data-testid="table-felt">
           ${renderOfflineBadge(isOffline)}
           ${renderPhysicalDeck()}
           <div class="kinetic-callout-layer" data-testid="kinetic-callout-layer" aria-hidden="true"></div>
+          ${tutorialCoach ? renderTutorialCoachBanner(tutorialCoach) : ''}
           ${
-            bannerText
-              ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`
-              : ''
+            showdownBanner?.summaryText
+              ? `<div class="showdown-summary-banner tone-${showdownBanner.tone}" data-testid="showdown-summary-banner">${escapeHtml(showdownBanner.summaryText)}</div>`
+              : bannerText
+                ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`
+                : ''
           }
           <div class="tricks-grid" data-testid="tricks-grid">
             ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
@@ -420,7 +472,11 @@ export function renderTableView(
         </main>
 
         <section class="controls-band" aria-label="Controles de juego">
-          ${obs.phase === 'HAND_OVER' ? renderHandOverCard(obs, handBreakdown) : renderActionBar(obs)}
+          ${
+            obs.phase === 'HAND_OVER' && !showdownBanner
+              ? renderHandOverCard(obs, handBreakdown, tutorialCoach)
+              : renderActionBar(obs, tutorialCoach, showdownBanner)
+          }
         </section>
 
         <section
@@ -470,6 +526,18 @@ export function renderTableView(
   container.querySelector('[data-testid="next-hand-btn"]')?.addEventListener('click', () => {
     callbacks.onAction({ type: 'START_NEXT_HAND' });
   });
+  container.querySelector('[data-testid="tutorial-exit-btn"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onExitTutorial?.();
+  });
+  if (showdownBanner) {
+    container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', () => {
+      callbacks.onSkipShowdown?.();
+    });
+    container.querySelector('[data-testid="showdown-skip-hint"]')?.addEventListener('click', () => {
+      callbacks.onSkipShowdown?.();
+    });
+  }
 
   const visibleButtons = getVisibleActionButtons(obs.legalActions);
   container.querySelectorAll<HTMLButtonElement>('[data-action-type]').forEach((btn) => {

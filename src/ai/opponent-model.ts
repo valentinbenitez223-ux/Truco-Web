@@ -12,6 +12,11 @@ export interface OpponentModelStats {
   readonly envidoCallRate: number;
   readonly trucoCallRate: number;
   readonly sampleHands: number;
+  readonly earlyTrucoBluffRate: number;
+  readonly lateTrucoBluffRate: number;
+  readonly simpleTrucoFoldRate: number;
+  readonly escalatedTrucoFoldRate: number;
+  readonly inducedTrucoRate: number;
 }
 
 const NEUTRAL_MODEL: OpponentModelStats = {
@@ -25,6 +30,11 @@ const NEUTRAL_MODEL: OpponentModelStats = {
   envidoCallRate: 0.3,
   trucoCallRate: 0.38,
   sampleHands: 0,
+  earlyTrucoBluffRate: 0.15,
+  lateTrucoBluffRate: 0.18,
+  simpleTrucoFoldRate: 0.3,
+  escalatedTrucoFoldRate: 0.38,
+  inducedTrucoRate: 0.34,
 };
 
 function clamp(v: number, min: number, max: number): number {
@@ -48,6 +58,16 @@ interface HandRecord {
   oppDeclaredEnvidoWhenCaller: number | null;
   oppSaidSonBuenasWhenCaller: boolean;
   sonBuenasLeaderScore: number;
+  currentTrickIndex: 0 | 1 | 2;
+  lastTrucoLevel: 0 | 1 | 2 | 3;
+  oppCalledTrucoEarly: boolean;
+  oppCalledTrucoLate: boolean;
+  simpleTrucoAccepted: boolean;
+  simpleTrucoRejected: boolean;
+  escalatedTrucoAccepted: boolean;
+  escalatedTrucoRejected: boolean;
+  wePlayedPassiveInT1orT2: boolean;
+  oppInducedTruco: boolean;
 }
 
 function createEmptyHandRecord(wasTrailing: boolean): HandRecord {
@@ -68,6 +88,16 @@ function createEmptyHandRecord(wasTrailing: boolean): HandRecord {
     oppDeclaredEnvidoWhenCaller: null,
     oppSaidSonBuenasWhenCaller: false,
     sonBuenasLeaderScore: -1,
+    currentTrickIndex: 0,
+    lastTrucoLevel: 0,
+    oppCalledTrucoEarly: false,
+    oppCalledTrucoLate: false,
+    simpleTrucoAccepted: false,
+    simpleTrucoRejected: false,
+    escalatedTrucoAccepted: false,
+    escalatedTrucoRejected: false,
+    wePlayedPassiveInT1orT2: false,
+    oppInducedTruco: false,
   };
 }
 
@@ -127,7 +157,13 @@ export function buildOpponentModel(
           if (s > current.oppMaxCardStrength) {
             current.oppMaxCardStrength = s;
           }
+        } else if (ev.trickIndex >= 1 && current.lastTrucoLevel === 0) {
+          current.wePlayedPassiveInT1orT2 = true;
         }
+        break;
+
+      case 'TRICK_RESOLVED':
+        current.currentTrickIndex = Math.min(2, ev.trickIndex + 1) as 0 | 1 | 2;
         break;
 
       case 'ENVIDO_CALLED':
@@ -165,20 +201,39 @@ export function buildOpponentModel(
         break;
 
       case 'TRUCO_CALLED':
+        current.lastTrucoLevel = ev.level;
         if (ev.seatId !== mySeatId) {
           current.oppCalledTruco = true;
+          if (current.currentTrickIndex === 0) {
+            current.oppCalledTrucoEarly = true;
+          } else if (current.currentTrickIndex === 2) {
+            current.oppCalledTrucoLate = true;
+          }
+          if (ev.level === 1 && current.wePlayedPassiveInT1orT2) {
+            current.oppInducedTruco = true;
+          }
         }
         break;
 
       case 'TRUCO_ACCEPTED':
         if (ev.seatId !== mySeatId) {
           current.trucoAccepted = true;
+          if (ev.level === 1) {
+            current.simpleTrucoAccepted = true;
+          } else {
+            current.escalatedTrucoAccepted = true;
+          }
         }
         break;
 
       case 'TRUCO_REJECTED':
         if (ev.seatId !== mySeatId) {
           current.trucoRejected = true;
+          if (current.lastTrucoLevel === 1) {
+            current.simpleTrucoRejected = true;
+          } else if (current.lastTrucoLevel >= 2) {
+            current.escalatedTrucoRejected = true;
+          }
         } else {
           current.weFoldedTruco = true;
         }
@@ -227,6 +282,17 @@ export function buildOpponentModel(
   let evenWeight = 0;
   let evenAggCalls = 0;
 
+  let earlyBluffDenom = 0;
+  let earlyBluffNumer = 0;
+  let lateBluffDenom = 0;
+  let lateBluffNumer = 0;
+  let simpleTrucoAccepts = 0;
+  let simpleTrucoFolds = 0;
+  let escalatedTrucoAccepts = 0;
+  let escalatedTrucoFolds = 0;
+  let inducedOppWeight = 0;
+  let inducedHitWeight = 0;
+
   for (let idx = 0; idx < recentHands.length; idx += 1) {
     const r = recentHands[idx]!;
     const k = recentHands.length - 1 - idx;
@@ -242,17 +308,36 @@ export function buildOpponentModel(
       trucoFolds += hw * 0.85;
     }
 
+    if (r.simpleTrucoAccepted) simpleTrucoAccepts += hw;
+    if (r.simpleTrucoRejected) simpleTrucoFolds += hw;
+    if (r.escalatedTrucoAccepted) escalatedTrucoAccepts += hw;
+    if (r.escalatedTrucoRejected) escalatedTrucoFolds += hw;
+    if (r.wePlayedPassiveInT1orT2) {
+      inducedOppWeight += hw;
+      if (r.oppInducedTruco) inducedHitWeight += hw;
+    }
+
     if (r.oppCalledEnvido) envidoCallHands += hw;
     if (r.oppCalledTruco) trucoCallHands += hw;
 
     if (r.handEnded && r.oppCalledTruco && !r.weFoldedTruco && r.oppCardsShown >= 1) {
       trucoBluffDenom += hw;
+      let bluffSev = 0;
       if (r.oppMaxCardStrength <= 5) {
-        trucoBluffNumer += 1.0 * hw;
+        bluffSev = 1.0;
       } else if (r.oppMaxCardStrength <= 7) {
-        trucoBluffNumer += 0.85 * hw;
+        bluffSev = 0.85;
       } else if (r.oppMaxCardStrength === 8) {
-        trucoBluffNumer += 0.25 * hw;
+        bluffSev = 0.25;
+      }
+      trucoBluffNumer += bluffSev * hw;
+      if (r.oppCalledTrucoEarly) {
+        earlyBluffDenom += hw;
+        earlyBluffNumer += bluffSev * hw;
+      }
+      if (r.oppCalledTrucoLate) {
+        lateBluffDenom += hw;
+        lateBluffNumer += bluffSev * hw;
       }
     }
 
@@ -364,6 +449,36 @@ export function buildOpponentModel(
   const evenRate = (evenAggCalls + 1.0 * 0.45) / (evenWeight + 1.0);
   const trailingAggression = clamp(trailRate / Math.max(0.18, evenRate), 0.75, 1.45);
 
+  const sitPriorK = 3.2 / w;
+  const earlyTrucoBluffRate = clamp(
+    (earlyBluffNumer + sitPriorK * NEUTRAL_MODEL.earlyTrucoBluffRate) / (earlyBluffDenom + sitPriorK),
+    0.04,
+    0.78,
+  );
+  const lateTrucoBluffRate = clamp(
+    (lateBluffNumer + sitPriorK * NEUTRAL_MODEL.lateTrucoBluffRate) / (lateBluffDenom + sitPriorK),
+    0.04,
+    0.78,
+  );
+  const simpleTrucoFoldRate = clamp(
+    (simpleTrucoFolds + sitPriorK * NEUTRAL_MODEL.simpleTrucoFoldRate) /
+      (simpleTrucoFolds + simpleTrucoAccepts + sitPriorK),
+    0.08,
+    0.85,
+  );
+  const escalatedTrucoFoldRate = clamp(
+    (escalatedTrucoFolds + sitPriorK * NEUTRAL_MODEL.escalatedTrucoFoldRate) /
+      (escalatedTrucoFolds + escalatedTrucoAccepts + sitPriorK),
+    0.08,
+    0.88,
+  );
+  const inducedTrucoRate = clamp(
+    (inducedHitWeight + sitPriorK * NEUTRAL_MODEL.inducedTrucoRate) /
+      (inducedOppWeight + sitPriorK),
+    0.12,
+    0.78,
+  );
+
   return {
     envidoFoldRate,
     trucoFoldRate,
@@ -375,5 +490,10 @@ export function buildOpponentModel(
     envidoCallRate,
     trucoCallRate,
     sampleHands: handsCount,
+    earlyTrucoBluffRate,
+    lateTrucoBluffRate,
+    simpleTrucoFoldRate,
+    escalatedTrucoFoldRate,
+    inducedTrucoRate,
   };
 }

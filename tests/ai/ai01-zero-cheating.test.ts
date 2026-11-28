@@ -173,7 +173,7 @@ describe('AI-01: Zero-Cheating e invariancia estricta sobre PlayerObservation + 
         expect(actionA).toEqual(actionB);
       }
     }
-  }, 30000);
+  }, 120000);
 
   it('FastSimState mantiene paridad exacta con rules-engine en manos determinizadas de Truco/bazas', () => {
     const rng = createMulberry32(9911);

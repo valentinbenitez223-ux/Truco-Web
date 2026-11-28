@@ -141,6 +141,10 @@ function validateStats(raw: unknown): StatsSummary | null {
   const byDifficulty = {} as Record<DifficultyId, DifficultyStats>;
   for (const diff of DIFFICULTY_ORDER) {
     const entry = raw.byDifficulty[diff];
+    if ((diff === 'gran_maestro' || diff === 'leyenda') && entry === undefined) {
+      byDifficulty[diff] = { played: 0, wins: 0, losses: 0 };
+      continue;
+    }
     if (
       !isRecord(entry) ||
       !isNonNegSafeInt(entry.played) ||

@@ -268,15 +268,22 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
 
     await page.getByTestId('modal-close-btn').click();
 
-    // Change preferences and verify they survive reload
-    await page.getByTestId('setup-contrast-btn').click();
-    await page.getByTestId('setup-sound-off').click();
+    // Change preferences in Configuración Global and verify they survive reload
+    await page.getByTestId('setup-settings-btn').click();
+    await expect(page.getByTestId('modal-settings')).toBeVisible();
+    await page.getByTestId('toggle-high-contrast').click();
+    await page.getByTestId('toggle-sound').click();
+    await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'false');
+    await page.getByTestId('modal-close-btn').click();
     await page.getByTestId('difficulty-select').selectOption('dificil');
 
     await page.goto('/');
-    await expect(page.getByTestId('setup-contrast-btn')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('setup-sound-off')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('difficulty-select')).toHaveValue('dificil');
+    await page.getByTestId('setup-settings-btn').click();
+    await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'false');
+    await page.getByTestId('modal-close-btn').click();
 
     const themeMirror = await page.evaluate(() => ({
       lsTheme: localStorage.getItem('truco_theme'),
@@ -291,8 +298,10 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
     await expect(page.getByTestId('stats-matches-played')).toHaveText('1');
 
     await page.getByTestId('modal-close-btn').click();
-    await expect(page.getByTestId('setup-contrast-btn')).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.getByTestId('setup-sound-on')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('setup-settings-btn').click();
+    await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('modal-close-btn').click();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

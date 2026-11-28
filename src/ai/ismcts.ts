@@ -1,5 +1,6 @@
 import { Action, getTrucoStrength, PlayerObservation, SeatId, TeamId } from '../engine/index.js';
 import { BeliefDistribution } from './belief-tracker.js';
+import { buildEffectiveStrengthLookup, computeBlockerContext } from './blockers.js';
 import { shouldPreferTacticalPardaInTrick0 } from './evaluator.js';
 import {
   cloneFastSim,
@@ -48,7 +49,11 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-function estimateFastHandPotential(sim: FastSimState, seatId: SeatId): number {
+function estimateFastHandPotential(
+  sim: FastSimState,
+  seatId: SeatId,
+  effLookup?: Float64Array | null,
+): number {
   const hand = sim.hands[seatId]!;
   if (hand.length === 0) return 0.5;
   let s0 = 0;
@@ -69,6 +74,8 @@ function estimateFastHandPotential(sim: FastSimState, seatId: SeatId): number {
   }
   const team = sim.teamOfSeat[seatId]!;
   const oppTeam: TeamId = team === 0 ? 1 : 0;
+  const norm = (str: number): number =>
+    effLookup ? 0.55 * effLookup[str]! + 0.45 * (str / 14) : str / 14;
 
   let myWins = 0;
   let oppWins = 0;
@@ -97,29 +104,31 @@ function estimateFastHandPotential(sim: FastSimState, seatId: SeatId): number {
       if (s0 === oppCurMax) return winTie ? 0.99 : 0.01;
       return 0.01;
     }
-    return Math.min(0.96, Math.max(0.04, (s0 - 0.5) / 13.5));
+    return effLookup
+      ? Math.min(0.98, Math.max(0.03, effLookup[s0]!))
+      : Math.min(0.96, Math.max(0.04, (s0 - 0.5) / 13.5));
   }
 
   if (sim.trickIndex === 1) {
     if (myWins === 1) {
       if (oppCurMax >= 0) {
         if (s0 >= oppCurMax) return 0.97;
-        return 0.25 + 0.35 * (s0 / 14);
+        return 0.25 + 0.35 * norm(s0);
       }
-      return Math.min(0.96, 0.45 + 0.4 * (s0 / 14) + 0.12 * (s1 / 14));
+      return Math.min(0.96, 0.45 + 0.4 * norm(s0) + 0.12 * norm(s1));
     }
     if (ties === 1) {
       if (oppCurMax >= 0) {
-        return s0 > oppCurMax ? 0.98 : s0 === oppCurMax ? 0.3 + 0.5 * (s1 / 14) : 0.02;
+        return s0 > oppCurMax ? 0.98 : s0 === oppCurMax ? 0.3 + 0.5 * norm(s1) : 0.02;
       }
-      return Math.min(0.95, 0.18 + 0.75 * (s0 / 14));
+      return Math.min(0.95, 0.18 + 0.75 * norm(s0));
     }
     if (oppCurMax >= 0 && s0 <= oppCurMax) return 0.02;
-    return Math.min(0.86, 0.58 * (s0 / 14) * (s1 / 14) + (oppCurMax >= 0 ? 0.2 : 0.1));
+    return Math.min(0.86, 0.58 * norm(s0) * norm(s1) + (oppCurMax >= 0 ? 0.2 : 0.1));
   }
 
   // Trick 0
-  const base = 0.54 * (s0 / 14) + 0.35 * (s1 / 14) + 0.11 * (s2 / 14);
+  const base = 0.54 * norm(s0) + 0.35 * norm(s1) + 0.11 * norm(s2);
   const brava = (s0 >= 13 ? 0.09 : s0 >= 11 ? 0.05 : 0) + (s1 >= 11 ? 0.07 : 0);
   const mano = sim.manoSeatId === seatId ? 0.03 : 0;
   const oppAdj =
@@ -127,7 +136,7 @@ function estimateFastHandPotential(sim: FastSimState, seatId: SeatId): number {
   return Math.max(0.05, Math.min(0.97, base + brava + mano + oppAdj));
 }
 
-function chooseRolloutCard(sim: FastSimState, seatId: number): number {
+function chooseRolloutCard(sim: FastSimState, seatId: number, specLevel = 5): number {
   const hand = sim.hands[seatId]!;
   if (hand.length <= 1) return hand[0]!;
 
@@ -227,7 +236,8 @@ function chooseRolloutCard(sim: FastSimState, seatId: number): number {
     return midIdx;
   }
 
-  if (sim.trickIndex === 1 && sim.trickOutcomes[0] === team && strongestStr >= 10 && weakestStr <= 6) {
+  const trick1TrapStrFloor = specLevel >= 7 ? 11 : 10;
+  if (sim.trickIndex === 1 && sim.trickOutcomes[0] === team && strongestStr >= trick1TrapStrFloor && weakestStr <= 6) {
     return weakestIdx;
   }
 
@@ -239,6 +249,9 @@ function chooseRolloutAction(
   legal: readonly FastAction[],
   oppModel: OpponentModelStats,
   useOppModel: boolean,
+  useSituationalModel: boolean,
+  specLevel: number,
+  effLookup: Float64Array | null,
   myScore: number,
   oppScore: number,
   targetScore: 15 | 30,
@@ -246,24 +259,41 @@ function chooseRolloutAction(
 ): FastAction {
   const seatId = sim.activeSeatId;
   const isOpp = sim.teamOfSeat[seatId] !== sim.myTeamId;
-  const pot = estimateFastHandPotential(sim, seatId);
+  const pot = estimateFastHandPotential(sim, seatId, isOpp ? null : effLookup);
 
   if (sim.phase === 'AWAITING_TRUCO_RESPONSE') {
     const pending = sim.pendingLevel ?? 1;
-    const foldBias = isOpp && useOppModel ? (oppModel.trucoFoldRate - 0.32) * 0.55 : 0;
-    const bluffSticky = isOpp && useOppModel ? (oppModel.observedTrucoBluffRate - 0.16) * 0.18 : 0;
+    const effFold = useSituationalModel
+      ? pending === 1
+        ? oppModel.simpleTrucoFoldRate
+        : oppModel.escalatedTrucoFoldRate
+      : oppModel.trucoFoldRate;
+    const effBluff = useSituationalModel
+      ? Math.max(
+          sim.trickIndex === 0
+            ? oppModel.earlyTrucoBluffRate
+            : sim.trickIndex === 2
+              ? oppModel.lateTrucoBluffRate
+              : oppModel.observedTrucoBluffRate,
+          oppModel.observedTrucoBluffRate * 0.95,
+        )
+      : oppModel.observedTrucoBluffRate;
+    const foldBaseline = useSituationalModel && pending >= 2 ? 0.38 : 0.32;
+    const foldBias = isOpp && useOppModel ? (effFold - foldBaseline) * 0.55 : 0;
+    const bluffSticky = isOpp && useOppModel ? (effBluff - 0.16) * 0.18 : 0;
     const acceptReq = (pending === 1 ? 0.39 : pending === 2 ? 0.5 : 0.6) + foldBias - bluffSticky;
     const raiseReq = pending === 1 ? 0.72 : 0.84;
+    const ownRaiseProb = !isOpp && specLevel >= 7 ? 0.88 : !isOpp && specLevel === 6 ? 0.55 : 0.45;
 
-    if (pot >= raiseReq && rng() < 0.45) {
+    if (pot >= raiseReq && rng() < ownRaiseProb) {
       for (const a of legal) {
         if (a.kind === 'CALL_TRUCO') return a;
       }
     }
     if (
       pot >= acceptReq ||
-      (isOpp && useOppModel && rng() < oppModel.observedTrucoBluffRate * 0.25) ||
-      (!isOpp && useOppModel && oppModel.observedTrucoBluffRate >= 0.3 && pot >= acceptReq - 0.1)
+      (isOpp && useOppModel && rng() < effBluff * 0.25) ||
+      (!isOpp && useOppModel && effBluff >= 0.3 && pot >= acceptReq - 0.1)
     ) {
       for (const a of legal) {
         if (a.kind === 'ACCEPT_TRUCO') return a;
@@ -283,15 +313,37 @@ function chooseRolloutAction(
         return a;
       }
       const callTh = a.level === 1 ? 0.58 : a.level === 2 ? 0.68 : 0.76;
+      const sitBluff = useSituationalModel
+        ? Math.max(
+            sim.trickIndex === 0
+              ? oppModel.earlyTrucoBluffRate
+              : sim.trickIndex === 2
+                ? oppModel.lateTrucoBluffRate
+                : oppModel.observedTrucoBluffRate,
+            oppModel.observedTrucoBluffRate * 0.95,
+          )
+        : oppModel.observedTrucoBluffRate;
+      const induceLift =
+        isOpp && useSituationalModel && sim.trickIndex >= 1 && a.level === 1
+          ? (oppModel.inducedTrucoRate - 0.34) * 0.45
+          : 0;
+      const ownLateCallProb =
+        specLevel >= 7 && sim.trickIndex >= 1
+          ? pot >= 0.85
+            ? 0.95
+            : 0.82
+          : specLevel === 6 && sim.trickIndex >= 1
+            ? 0.56
+            : 0.38;
       const callProb =
         isOpp && useOppModel
-          ? clamp(0.35 + (oppModel.trucoCallRate - 0.38) * 0.45 + oppModel.observedTrucoBluffRate * 0.25, 0.18, 0.75)
-          : 0.38;
+          ? clamp(0.35 + (oppModel.trucoCallRate - 0.38) * 0.45 + sitBluff * 0.25 + induceLift, 0.18, 0.78)
+          : ownLateCallProb;
       if (pot >= callTh && rng() < callProb) {
         return a;
       }
       const oppBluffP = useOppModel
-        ? clamp(oppModel.observedTrucoBluffRate * 0.45 + Math.max(0, oppModel.trucoCallRate - 0.5) * 0.35, 0.04, 0.55)
+        ? clamp(sitBluff * 0.45 + Math.max(0, oppModel.trucoCallRate - 0.5) * 0.35, 0.04, 0.55)
         : 0.06;
       if (isOpp && pot < 0.36 && rng() < oppBluffP) {
         return a;
@@ -300,7 +352,7 @@ function chooseRolloutAction(
   }
 
   void myScore;
-  const cardIdx = chooseRolloutCard(sim, seatId);
+  const cardIdx = chooseRolloutCard(sim, seatId, specLevel);
   for (const a of legal) {
     if (a.kind === 'PLAY' && a.cardIdx === cardIdx) return a;
   }
@@ -367,7 +419,9 @@ export function runIsmcts(
 
   const deadlineMs =
     deadlineOverrideMs !== undefined ? deadlineOverrideMs : spec.budgetMs;
-  const startTime = Number.isFinite(deadlineMs) ? nowMs() : 0;
+  const safeDeadlineMs =
+    spec.level >= 6 && Number.isFinite(deadlineMs) ? Math.max(18, deadlineMs - 6) : deadlineMs;
+  const startTime = Number.isFinite(safeDeadlineMs) ? nowMs() : 0;
 
   const trickBoost = obs.trickIndex === 0 ? 1.1 : obs.trickIndex === 1 ? 1.0 : 0.75;
   const branchFactor = Math.min(1.25, 0.75 + rootLegalEngine.length * 0.1);
@@ -381,9 +435,14 @@ export function runIsmcts(
   const myScore = obs.teams[myTeam].score;
   const oppScore = obs.teams[oppTeam].score;
   const targetScore = obs.config.targetScore;
-  const utilMode: UtilityMode = spec.id === 'experto' ? 'dp_exact' : 'malas_buenas';
+  const utilMode: UtilityMode = spec.usesExactEndgame ? 'dp_exact' : 'malas_buenas';
   const oppSeatId = obs.seats.find((s) => s.teamId !== myTeam)!.seatId;
   const oppAtMatchPoint = oppScore >= targetScore - 1;
+  const blockerCtx = spec.usesBlockers ? computeBlockerContext(obs) : null;
+  const myEffLookup =
+    spec.level >= 7 && blockerCtx
+      ? buildEffectiveStrengthLookup(blockerCtx.mySeenLo, blockerCtx.mySeenHi)
+      : null;
 
   const pBefore =
     utilMode === 'dp_exact' ? getMatchWinProbability(myScore, oppScore, targetScore) : 0.5;
@@ -411,11 +470,11 @@ export function runIsmcts(
   const root = createNode('ROOT', null, myTeam);
   const legalBuf: FastAction[] = [];
   const sampledMap = new Map<SeatId, readonly number[]>();
-  const ucbC = spec.id === 'experto' ? 0.55 : 0.85;
+  const ucbC = spec.level >= 7 ? 0.44 : spec.level === 6 ? 0.48 : spec.usesExactEndgame ? 0.55 : 0.85;
 
   for (let simIdx = 0; simIdx < simTarget; simIdx += 1) {
-    if (Number.isFinite(deadlineMs) && (simIdx & 15) === 15) {
-      if (nowMs() - startTime >= deadlineMs) {
+    if (Number.isFinite(safeDeadlineMs) && (simIdx & 15) === 15 && simIdx >= 31) {
+      if (nowMs() - startTime >= safeDeadlineMs) {
         break;
       }
     }
@@ -444,6 +503,9 @@ export function runIsmcts(
           legal,
           oppModel,
           spec.usesOpponentModel,
+          spec.usesSituationalModel,
+          spec.level,
+          myEffLookup,
           myScore,
           oppScore,
           targetScore,
@@ -462,11 +524,25 @@ export function runIsmcts(
         if (trucoOpt) {
           const oppPot = estimateFastHandPotential(sim, sim.activeSeatId);
           const oppCallTh = trucoOpt.level === 1 ? 0.56 : trucoOpt.level === 2 ? 0.66 : 0.75;
+          const treeSitBluff = spec.usesSituationalModel
+            ? Math.max(
+                sim.trickIndex === 0
+                  ? oppModel.earlyTrucoBluffRate
+                  : sim.trickIndex === 2
+                    ? oppModel.lateTrucoBluffRate
+                    : oppModel.observedTrucoBluffRate,
+                oppModel.observedTrucoBluffRate * 0.95,
+              )
+            : oppModel.observedTrucoBluffRate;
+          const treeInduce =
+            spec.usesEvTraps && sim.trickIndex >= 1 && trucoOpt.level === 1
+              ? (oppModel.inducedTrucoRate - 0.34) * 0.45
+              : 0;
           const callProb = spec.usesOpponentModel
-            ? clamp(0.45 + (oppModel.trucoCallRate - 0.38) * 0.5, 0.2, 0.85)
+            ? clamp(0.45 + (oppModel.trucoCallRate - 0.38) * 0.5 + treeInduce, 0.2, 0.85)
             : 0.5;
           const oppBluff = spec.usesOpponentModel
-            ? clamp(oppModel.observedTrucoBluffRate * 0.5 + Math.max(0, oppModel.trucoCallRate - 0.5) * 0.4, 0.04, 0.55)
+            ? clamp(treeSitBluff * 0.5 + Math.max(0, oppModel.trucoCallRate - 0.5) * 0.4, 0.04, 0.55)
             : 0.04;
           if ((oppPot >= oppCallTh && rng() < callProb) || (oppPot < 0.36 && rng() < oppBluff)) {
             stepFastSim(sim, trucoOpt);
@@ -536,6 +612,9 @@ export function runIsmcts(
         legal,
         oppModel,
         spec.usesOpponentModel,
+        spec.usesSituationalModel,
+        spec.level,
+        myEffLookup,
         myScore,
         oppScore,
         targetScore,
@@ -593,8 +672,9 @@ export function runIsmcts(
   const tiedFirstAsMano =
     obs.tricks[0]?.winnerTeam === 'TIE' && obs.manoSeatId === obs.viewerSeatId;
 
-  // Determine probabilistic slow-play draw once per turn (scales up vs aggressive callers)
+  // Determine probabilistic slow-play draw once per turn (L7 lets EV traps drive slow-play organically)
   const slowPlayProb =
+    !spec.usesEvTraps &&
     obs.trickIndex === 0 &&
     obs.truco.level === 0 &&
     !oppAtMatchPoint &&
@@ -610,6 +690,22 @@ export function runIsmcts(
       : 0;
   const triggerSlowPlay = slowPlayProb > 0 && rng() < slowPlayProb;
 
+  const rootFoldRate = spec.usesSituationalModel
+    ? (obs.truco.pendingLevel ?? (obs.truco.level === 0 ? 1 : 2)) === 1
+      ? oppModel.simpleTrucoFoldRate
+      : oppModel.escalatedTrucoFoldRate
+    : oppModel.trucoFoldRate;
+  const rootBluffRate = spec.usesSituationalModel
+    ? Math.max(
+        obs.trickIndex === 0
+          ? oppModel.earlyTrucoBluffRate
+          : obs.trickIndex === 2
+            ? oppModel.lateTrucoBluffRate
+            : oppModel.observedTrucoBluffRate,
+        oppModel.observedTrucoBluffRate * 0.95,
+      )
+    : oppModel.observedTrucoBluffRate;
+
   const scored: ScoredRoot[] = [];
   for (const engineAct of rootLegalEngine) {
     const fastAct = engineActionToFastAction(engineAct);
@@ -623,8 +719,9 @@ export function runIsmcts(
     const visits = node ? node.visits : 0;
 
     if (fastAct.kind === 'PLAY' && tacticalTrick0Idx !== null && fastAct.cardIdx === tacticalTrick0Idx) {
-      // Clear Monte Carlo ties in favor of strict minimal winner / tactical parda (> softmax band 0.02)
-      ev += 0.025;
+      // Clear Monte Carlo ties in favor of strict minimal winner / tactical parda (> softmax band)
+      const tieBias = spec.level >= 7 ? 0.012 : spec.level === 6 ? 0.014 : 0.025;
+      ev += tieBias;
     } else if (fastAct.kind === 'CALL_TRUCO') {
       ev += (profile.aggression - 1) * 0.05 - profile.callThresholdShift * 0.22;
 
@@ -632,8 +729,16 @@ export function runIsmcts(
         // Rival at match point: pressing Truco is mathematically dominant freeroll
         ev += 0.025;
       } else if (triggerSlowPlay) {
-        const slowScale = spec.id === 'experto' ? 0.026 : 0.022;
+        const slowScale = spec.usesExactEndgame ? 0.026 : 0.022;
         ev -= slowScale;
+      } else if (
+        spec.usesEvTraps &&
+        obs.trickIndex === 0 &&
+        obs.truco.level === 0 &&
+        handPotential >= 0.86
+      ) {
+        // Monster hands in Trick 0 gently prefer reaching L7's deep Trick-2 exact solver
+        ev -= 0.012;
       }
 
       if (handPotential < 0.44 && !oppAtMatchPoint) {
@@ -653,6 +758,19 @@ export function runIsmcts(
           if (rng() < spec.baseBluffRate * (hasLeverage ? 0.42 : 0.3)) {
             ev += 0.035;
           }
+        } else if (spec.usesBlockers && blockerCtx) {
+          // L6/L7: blocker-calibrated semi-bluff (never overrides huge EV deficits on trash hands)
+          const foldEdge = spec.usesOpponentModel
+            ? rootFoldRate - (spec.usesSituationalModel && fastAct.level >= 2 ? 0.38 : 0.33)
+            : 0;
+          const blockerScore = blockerCtx.blockerPressureScore;
+          if (foldEdge > 0 && hasLeverage && blockerScore >= 0.2) {
+            ev += clamp(blockerScore * 0.01 + foldEdge * 0.045, 0, 0.014);
+          } else if (blockerScore >= 0.34 && hasLeverage && rng() < 0.14) {
+            ev += 0.012;
+          } else if (blockerScore < 0.12 && foldEdge < 0) {
+            ev -= 0.008;
+          }
         } else {
           // L5: semi-bluff coherently when OpponentModel shows fold equity and we have leverage
           const foldEdge = spec.usesOpponentModel ? oppModel.trucoFoldRate - 0.33 : 0;
@@ -665,15 +783,18 @@ export function runIsmcts(
       ev -= profile.callThresholdShift * 0.16;
       if (
         spec.usesOpponentModel &&
-        (oppModel.observedTrucoBluffRate >= 0.28 || oppModel.trucoCallRate >= 0.55)
+        (rootBluffRate >= 0.28 || oppModel.trucoCallRate >= 0.55)
       ) {
         const mdfBoost = clamp(
-          Math.max(0, oppModel.observedTrucoBluffRate - 0.24) * 0.1 +
+          Math.max(0, rootBluffRate - 0.24) * 0.1 +
             Math.max(0, oppModel.trucoCallRate - 0.5) * 0.06,
           0,
           0.06,
         );
         ev += mdfBoost;
+      }
+      if (spec.usesBlockers && blockerCtx && blockerCtx.blockerPressureScore >= 0.24) {
+        ev += clamp((blockerCtx.blockerPressureScore - 0.2) * 0.012, 0, 0.006);
       }
     } else if (fastAct.kind === 'MAZO') {
       ev -= 0.015;
@@ -689,7 +810,7 @@ export function runIsmcts(
   scored.sort((a, b) => b.ev - a.ev || b.visits - a.visits);
   const bestEv = scored[0]!.ev;
 
-  const band = spec.id === 'experto' ? 0.004 : 0.02;
+  const band = spec.level >= 7 ? 0.002 : spec.level === 6 ? 0.003 : spec.usesExactEndgame ? 0.004 : 0.02;
   const nearBest = scored.filter((item) => bestEv - item.ev <= band);
   if (nearBest.length <= 1 || spec.temperature <= 0) {
     return scored[0]!.engineAction;

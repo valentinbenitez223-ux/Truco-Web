@@ -18,7 +18,10 @@ export interface BeliefBuildOptions {
   readonly estimatedOppTrucoCallRate?: number;
   readonly estimatedOppEnvidoCallRate?: number;
   readonly estimatedOppEnvidoCallMean?: number;
+  readonly estimatedOppEarlyTrucoBluffRate?: number;
+  readonly estimatedOppLateTrucoBluffRate?: number;
   readonly applySoftConstraints: boolean;
+  readonly deepInference?: boolean;
 }
 
 export interface RepresentativeHandSlice {
@@ -34,6 +37,7 @@ export interface BeliefDistribution {
   readonly cdf: Float32Array;
   readonly oppPlayedLo: number;
   readonly oppPlayedHi: number;
+  readonly oppPassedEnvido: 'NONE' | 'MANO' | 'PIE';
   getEnvidoWinProb(myScore: number, iAmMano: boolean): number;
   getFlorWinProb(myFlorScore: number, iAmMano: boolean): number;
   getExpectedRemainingPower(): number;
@@ -147,6 +151,7 @@ interface SoftEvidence {
   readonly rejectedEnvido: boolean;
   readonly trucoCalls: readonly (1 | 2 | 3)[];
   readonly acceptedTruco: boolean;
+  readonly trucoCallTrickIndex: 0 | 1 | 2 | null;
 }
 
 function collectSoftEvidence(
@@ -158,9 +163,13 @@ function collectSoftEvidence(
   let rejectedEnvido = false;
   const trucoCalls: (1 | 2 | 3)[] = [];
   let acceptedTruco = false;
+  let trickAtEvent: 0 | 1 | 2 = 0;
+  let trucoCallTrickIndex: 0 | 1 | 2 | null = null;
 
   for (const ev of handEvents) {
-    if (ev.type === 'ENVIDO_CALLED' && ev.seatId === oppSeatId) {
+    if (ev.type === 'TRICK_RESOLVED') {
+      trickAtEvent = Math.min(2, ev.trickIndex + 1) as 0 | 1 | 2;
+    } else if (ev.type === 'ENVIDO_CALLED' && ev.seatId === oppSeatId) {
       envidoCalls.push(ev.call);
     } else if (ev.type === 'ENVIDO_ACCEPTED' && ev.seatId === oppSeatId) {
       acceptedEnvido = true;
@@ -168,12 +177,160 @@ function collectSoftEvidence(
       rejectedEnvido = true;
     } else if (ev.type === 'TRUCO_CALLED' && ev.seatId === oppSeatId) {
       trucoCalls.push(ev.level);
+      trucoCallTrickIndex = trickAtEvent;
     } else if (ev.type === 'TRUCO_ACCEPTED' && ev.seatId === oppSeatId) {
       acceptedTruco = true;
     }
   }
 
-  return { envidoCalls, acceptedEnvido, rejectedEnvido, trucoCalls, acceptedTruco };
+  return {
+    envidoCalls,
+    acceptedEnvido,
+    rejectedEnvido,
+    trucoCalls,
+    acceptedTruco,
+    trucoCallTrickIndex,
+  };
+}
+
+/**
+ * Detects whether the rival explicitly bypassed a legal Envido opportunity during Trick 0
+ * ("negative inference" without falsely equating pass with 0% high-Envido probability).
+ */
+function detectOppPassedEnvido(
+  obs: PlayerObservation,
+  handEvents: readonly PublicAiEvent[],
+  oppSeatId: SeatId,
+): 'NONE' | 'MANO' | 'PIE' {
+  const oppSeat = obs.seats[oppSeatId];
+  if (!oppSeat || oppSeat.declaredEnvido !== null || oppSeat.hasDeclaredFlor) {
+    return 'NONE';
+  }
+
+  let evTrick = 0;
+  let envidoOrFlorClosed = false;
+  let viewerCalledTrucoT0 = false;
+  let passed: 'NONE' | 'MANO' | 'PIE' = 'NONE';
+
+  for (const ev of handEvents) {
+    if (
+      ev.type === 'ENVIDO_CALLED' ||
+      ev.type === 'ENVIDO_ACCEPTED' ||
+      ev.type === 'ENVIDO_REJECTED' ||
+      ev.type === 'ENVIDO_CANCELLED_BY_FLOR' ||
+      ev.type === 'FLOR_DECLARED' ||
+      ev.type === 'FLOR_ACCEPTED' ||
+      ev.type === 'FLOR_ACHICO'
+    ) {
+      envidoOrFlorClosed = true;
+      continue;
+    }
+    if (ev.type === 'TRICK_RESOLVED') {
+      evTrick = Math.min(2, ev.trickIndex + 1);
+      continue;
+    }
+    if (envidoOrFlorClosed || evTrick !== 0) {
+      continue;
+    }
+    if (ev.type === 'CARD_PLAYED' && ev.seatId === oppSeatId) {
+      passed = oppSeatId === obs.manoSeatId ? 'MANO' : 'PIE';
+    } else if (ev.type === 'TRUCO_CALLED' && ev.seatId !== oppSeatId) {
+      viewerCalledTrucoT0 = true;
+    } else if (
+      viewerCalledTrucoT0 &&
+      (ev.type === 'TRUCO_ACCEPTED' || ev.type === 'TRUCO_CALLED') &&
+      ev.seatId === oppSeatId
+    ) {
+      passed = 'PIE';
+    }
+  }
+
+  if (
+    passed === 'NONE' &&
+    oppSeat.cardsPlayed.length > 0 &&
+    obs.envido.chain.length === 0 &&
+    obs.envido.pendingCallerSeatId === null &&
+    obs.envido.winnerTeam === null &&
+    obs.flor.declaredSeatIds.length === 0
+  ) {
+    passed = oppSeatId === obs.manoSeatId ? 'MANO' : 'PIE';
+  }
+
+  return passed;
+}
+
+function computeTrick0PlayPatternLikelihood(
+  c0: number,
+  c1: number,
+  c2: number,
+  oppT0Idx: number,
+  oppS0: number,
+  oppWasMano: boolean,
+  myS0: number | null,
+): number {
+  let rA = c0;
+  let rB = c1;
+  if (c0 === oppT0Idx) {
+    rA = c1;
+    rB = c2;
+  } else if (c1 === oppT0Idx) {
+    rA = c0;
+    rB = c2;
+  }
+  const sA = CARD_STRENGTH[rA]!;
+  const sB = CARD_STRENGTH[rB]!;
+  const remHi = sA >= sB ? sA : sB;
+  const remLo = sA >= sB ? sB : sA;
+
+  if (!oppWasMano && myS0 !== null) {
+    // Rival was Pie reacting to our Trick 0 card `myS0`
+    if (oppS0 > myS0) {
+      // Won 1st: rational players win with cheapest strict winner unless preserving trap/suit
+      if ((sA > myS0 && sA < oppS0) || (sB > myS0 && sB < oppS0)) {
+        return 0.38;
+      }
+      if (oppS0 >= 11 && remHi <= myS0) {
+        return 1.14;
+      }
+      return 1.0;
+    }
+    if (oppS0 === myS0) {
+      // Tied 1st (parda táctica): slightly higher posterior weight with strong backup
+      let m = remHi >= 11 ? 1.3 : remHi >= 9 ? 1.13 : remHi <= 6 ? 0.72 : 1.0;
+      if (remHi < 10 && ((sA > myS0 && sA <= Math.min(9, myS0 + 2)) || (sB > myS0 && sB <= Math.min(9, myS0 + 2)))) {
+        m *= 0.74;
+      }
+      return m;
+    }
+    // Lost 1st (`oppS0 < myS0`): unlikely to pass up a cheap winner (`<=10`) unless weak or slow-playing a brava
+    if (
+      remHi < 11 &&
+      ((sA > myS0 && sA <= Math.min(10, myS0 + 3)) || (sB > myS0 && sB <= Math.min(10, myS0 + 3)))
+    ) {
+      return 0.38;
+    }
+    if (remHi >= 11 && remLo <= 5 && oppS0 <= 5) {
+      return 1.18;
+    }
+    if (remHi < myS0) {
+      return 1.18;
+    }
+    return 1.0;
+  }
+
+  // Rival was Mano leading Trick 0 with `oppS0`
+  if (oppS0 <= 5) {
+    if (remHi >= 11 && remLo <= 6) return 1.18;
+    if (remHi <= 7) return 1.1;
+    if (remHi >= 8 && remLo >= 7) return 0.66;
+  } else if (oppS0 >= 12) {
+    if (remHi >= 9) return 1.2;
+    if (remHi <= 7) return 0.68;
+  } else if (oppS0 >= 11) {
+    if (remHi >= 8 && remHi <= 10 && remLo <= 7) return 0.74;
+    if (remHi >= 11) return 1.15;
+  }
+  return 1.0;
 }
 
 function computeRemainingPowerForHand(
@@ -276,24 +433,70 @@ export function buildBeliefDistribution(
   const softEvidence = options.applySoftConstraints
     ? collectSoftEvidence(handEvents, options.oppSeatId)
     : null;
+  const deepInference = options.deepInference === true;
+  const oppPassedEnvido = deepInference
+    ? detectOppPassedEnvido(obs, handEvents, options.oppSeatId)
+    : 'NONE';
 
-  const trucoBluff = options.estimatedOppTrucoBluffRate ?? options.estimatedOppBluffRate;
+  const baseTrucoBluff = options.estimatedOppTrucoBluffRate ?? options.estimatedOppBluffRate;
+  const trucoBluff =
+    deepInference && softEvidence?.trucoCallTrickIndex === 0 && options.estimatedOppEarlyTrucoBluffRate !== undefined
+      ? Math.max(options.estimatedOppEarlyTrucoBluffRate, baseTrucoBluff * 0.95)
+      : deepInference &&
+          softEvidence?.trucoCallTrickIndex === 2 &&
+          options.estimatedOppLateTrucoBluffRate !== undefined
+        ? Math.max(options.estimatedOppLateTrucoBluffRate, baseTrucoBluff * 0.95)
+        : baseTrucoBluff;
   const envidoBluff = options.estimatedOppEnvidoBluffRate ?? options.estimatedOppBluffRate;
   const trucoCallRate = options.estimatedOppTrucoCallRate ?? 0.38;
   const envidoCallRate = options.estimatedOppEnvidoCallRate ?? 0.3;
   const envidoCallMean = options.estimatedOppEnvidoCallMean ?? 27.8;
 
   const envidoMeanShift = clamp((envidoCallMean - 27.8) * 0.55, -2.5, 2.5);
-  const envidoBluffFloor = clamp(
-    Math.max(envidoBluff, (envidoCallRate - 0.42) * 1.15) * 1.05,
-    0.06,
-    0.78,
-  );
+  const envidoBluffFloor = deepInference
+    ? clamp(
+        Math.max(envidoBluff * 0.85, (envidoCallRate - 0.45) * 1.15),
+        0.05,
+        0.78,
+      )
+    : clamp(
+        Math.max(envidoBluff, (envidoCallRate - 0.42) * 1.15) * 1.05,
+        0.06,
+        0.78,
+      );
   const trucoBluffFloor = clamp(
     Math.max(trucoBluff, (trucoCallRate - 0.45) * 1.15) * 1.05,
     0.06,
     0.82,
   );
+
+  const oppScore = obs.teams[oppSeat.teamId].score;
+  const applyNegativeEnvido =
+    deepInference &&
+    oppPassedEnvido !== 'NONE' &&
+    exactEnvido === null &&
+    envidoUpper === null &&
+    !mustHaveFlor;
+  const negScoreBuf = oppScore >= obs.config.targetScore - 2 ? 0.05 : 0;
+  const negCallScale = clamp((envidoCallRate - 0.15) / 0.35, 0.35, 1.35);
+  const negFloor =
+    oppPassedEnvido === 'PIE'
+      ? clamp(0.11 - (negCallScale - 0.8) * 0.04 + negScoreBuf, 0.06, 0.22)
+      : clamp(0.18 - (negCallScale - 0.8) * 0.05 + negScoreBuf, 0.1, 0.3);
+  const negCenter = oppPassedEnvido === 'PIE' ? 25.0 : 26.2;
+  const negSlope = oppPassedEnvido === 'PIE' ? 0.72 : 0.65;
+
+  const trick0 = obs.tricks[0];
+  const oppT0Play = deepInference
+    ? trick0?.plays.find((p) => p.seatId === options.oppSeatId)
+    : undefined;
+  const viewerT0Play = deepInference
+    ? trick0?.plays.find((p) => p.seatId === obs.viewerSeatId)
+    : undefined;
+  const oppT0Idx = oppT0Play ? cardIdToIndex(oppT0Play.card.id) : -1;
+  const oppT0Str = oppT0Idx >= 0 ? CARD_STRENGTH[oppT0Idx]! : 0;
+  const oppWasMano = options.oppSeatId === obs.manoSeatId;
+  const viewerT0Str = viewerT0Play ? CARD_STRENGTH[cardIdToIndex(viewerT0Play.card.id)]! : null;
 
   const hasSoftRules =
     softEvidence !== null &&
@@ -343,11 +546,36 @@ export function buildBeliefDistribution(
     }
 
     let w = 1.0;
+    if (applyNegativeEnvido) {
+      const passLike = 1 - sigmoid((env - negCenter) * negSlope);
+      w *= negFloor + (1 - negFloor) * passLike;
+    }
+    if (oppT0Idx >= 0) {
+      w *= computeTrick0PlayPatternLikelihood(
+        table.c0[h]!,
+        table.c1[h]!,
+        table.c2[h]!,
+        oppT0Idx,
+        oppT0Str,
+        oppWasMano,
+        viewerT0Str,
+      );
+    }
     if (hasSoftRules && softEvidence) {
       for (const call of softEvidence.envidoCalls) {
-        const baseCenter = call === 'FALTA_ENVIDO' ? 29.5 : call === 'REAL_ENVIDO' ? 27.5 : 25.5;
+        const baseCenter = deepInference
+          ? call === 'FALTA_ENVIDO'
+            ? 30.0
+            : call === 'REAL_ENVIDO'
+              ? 28.0
+              : 26.2
+          : call === 'FALTA_ENVIDO'
+            ? 29.5
+            : call === 'REAL_ENVIDO'
+              ? 27.5
+              : 25.5;
         const center = baseCenter + envidoMeanShift;
-        const like = sigmoid((env - center) * 0.55);
+        const like = sigmoid((env - center) * (deepInference ? 0.72 : 0.55));
         w *= envidoBluffFloor + (1 - envidoBluffFloor) * like;
       }
       if (softEvidence.acceptedEnvido) {
@@ -439,6 +667,7 @@ export function buildBeliefDistribution(
     cdf,
     oppPlayedLo: mustLoU,
     oppPlayedHi: mustHi,
+    oppPassedEnvido,
 
     getEnvidoWinProb(myScore: number, iAmMano: boolean): number {
       let winProb = 0;

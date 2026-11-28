@@ -1,4 +1,10 @@
-import { PlayerObservation, Suit } from '../engine/index.js';
+import {
+  DEFAULT_RULES_CONFIG,
+  FaltaEnvidoMode,
+  PlayerObservation,
+  RulesConfig,
+  Suit,
+} from '../engine/index.js';
 import { getDifficultySpec, getPersonalitySpec } from '../ai/index.js';
 import { BotSpeed } from '../ai/types.js';
 import { CompetitiveMode } from '../competition/index.js';
@@ -40,6 +46,7 @@ export interface ModalCallbacks {
   readonly onToggleBanter: () => void;
   readonly onChangeVolume: (volume: number) => void;
   readonly onChangeSpeed: (speed: BotSpeed) => void;
+  readonly onUpdateConfig?: (patch: Partial<RulesConfig>) => void;
   readonly onOpenStats: () => void;
   readonly onPromptInstall: () => void;
   readonly onOpenIosInstall: () => void;
@@ -50,6 +57,12 @@ export interface ModalCallbacks {
   readonly onExportBackup: () => void;
   readonly onImportBackupFile: (file: File) => void;
 }
+
+const FALTA_MODES: readonly { readonly value: FaltaEnvidoMode; readonly label: string }[] = [
+  { value: 'estandar_malas_partido', label: 'Estándar (Malas = partido)' },
+  { value: 'siempre_al_puntero', label: 'Siempre al puntero' },
+  { value: 'dos_faltas_litoral', label: 'Dos faltas (Litoral)' },
+];
 
 function escapeHtml(text: string): string {
   return text
@@ -119,6 +132,7 @@ function renderHelpBody(): string {
 
 function renderSettingsBody(
   settings: UiSettings,
+  config: RulesConfig,
   inMatch: boolean,
   pwaState: PwaUiState,
   activeMatchMode: CompetitiveMode,
@@ -130,6 +144,11 @@ function renderSettingsBody(
     ? escapeHtml(activeRivalSummary)
     : `IA · ${diffName} (${persName})`;
   const volumePercent = Math.round(settings.soundVolume * 100);
+
+  const faltaOptions = FALTA_MODES.map(
+    (m) =>
+      `<option value="${m.value}" ${config.faltaEnvidoMode === m.value ? 'selected' : ''}>${m.label}</option>`,
+  ).join('');
 
   const installRow = pwaState.canPromptInstall
     ? `
@@ -167,114 +186,206 @@ function renderSettingsBody(
 
   const matchActions = inMatch
     ? `
-      <div class="settings-actions-wrap">
-        ${abandonWarning}
-        <div class="settings-actions">
-          <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
-          ${
-            isCompetitive
-              ? ''
-              : '<button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>'
-          }
-          <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">${isCompetitive ? 'Abandonar (derrota)' : 'Abandonar partida'}</button>
+      <section class="settings-group">
+        <div class="settings-group-title">Partida en curso</div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Rival activo</div>
+            <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
+          </div>
+          <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
+            Ver estadísticas
+          </button>
         </div>
-      </div>
+        <div class="settings-actions-wrap">
+          ${abandonWarning}
+          <div class="settings-actions">
+            <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
+            ${
+              isCompetitive
+                ? ''
+                : '<button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>'
+            }
+            <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">${isCompetitive ? 'Abandonar (derrota)' : 'Abandonar partida'}</button>
+          </div>
+        </div>
+      </section>
     `
     : '';
 
   return `
     <div class="settings-sections">
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Rival activo</div>
-          <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
-        </div>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Sonido</div>
-          <div class="setting-desc">Efectos sutiles de cartas, cantos y fósforos.</div>
-        </div>
-        <button
-          type="button"
-          class="btn toggle-btn ${settings.soundEnabled ? 'is-on' : ''}"
-          role="switch"
-          aria-checked="${settings.soundEnabled ? 'true' : 'false'}"
-          data-testid="toggle-sound"
-        >${settings.soundEnabled ? 'Activado' : 'Silenciado'}</button>
-      </div>
-      <div class="setting-row volume-row">
-        <div>
-          <div class="setting-title">Volumen</div>
-          <div class="setting-desc" data-testid="volume-value-label">${volumePercent}%</div>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max="100"
-          step="5"
-          value="${volumePercent}"
-          class="volume-slider"
-          data-testid="volume-slider"
-          aria-label="Volumen de sonido"
-          ${settings.soundEnabled ? '' : 'disabled'}
-        />
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Modo Alto Contraste</div>
-          <div class="setting-desc">Refuerza bordes, textos y palos de las cartas.</div>
-        </div>
-        <button
-          type="button"
-          class="btn toggle-btn ${settings.highContrast ? 'is-on' : ''}"
-          role="switch"
-          aria-checked="${settings.highContrast ? 'true' : 'false'}"
-          data-testid="toggle-high-contrast"
-        >${settings.highContrast ? 'Activado' : 'Desactivado'}</button>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Frases del rival</div>
-          <div class="setting-desc">Diálogos criollos y personalidad de la IA en la mesa.</div>
-        </div>
-        <button
-          type="button"
-          class="btn toggle-btn ${settings.rivalBanterEnabled ? 'is-on' : ''}"
-          role="switch"
-          aria-checked="${settings.rivalBanterEnabled ? 'true' : 'false'}"
-          data-testid="toggle-banter"
-        >${settings.rivalBanterEnabled ? 'Activadas' : 'Silenciadas'}</button>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Velocidad de la IA</div>
-          <div class="setting-desc">Pausa antes de cada jugada rival.</div>
-        </div>
-        <div class="segmented" role="group" aria-label="Velocidad de la IA">
-          <button
-            type="button"
-            class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
-            data-speed="normal"
-          >Normal</button>
-          <button
-            type="button"
-            class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
-            data-speed="fast"
-          >Rápida</button>
-        </div>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-title">Estadísticas y respaldo</div>
-          <div class="setting-desc">Historial local, rachas y copias JSON.</div>
-        </div>
-        <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
-          Ver estadísticas
-        </button>
-      </div>
-      ${installRow}
       ${matchActions}
+      <section class="settings-group">
+        <div class="settings-group-title">Audio y ritmo</div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Sonido</div>
+            <div class="setting-desc">Efectos sutiles de cartas, cantos y fósforos.</div>
+          </div>
+          <button
+            type="button"
+            class="btn toggle-btn ${settings.soundEnabled ? 'is-on' : ''}"
+            role="switch"
+            aria-checked="${settings.soundEnabled ? 'true' : 'false'}"
+            data-testid="toggle-sound"
+          >${settings.soundEnabled ? 'Activado' : 'Silenciado'}</button>
+        </div>
+        <div class="setting-row volume-row">
+          <div>
+            <div class="setting-title">Volumen</div>
+            <div class="setting-desc" data-testid="volume-value-label">${volumePercent}%</div>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            value="${volumePercent}"
+            class="volume-slider"
+            data-testid="volume-slider"
+            aria-label="Volumen de sonido"
+            ${settings.soundEnabled ? '' : 'disabled'}
+          />
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Velocidad de la IA</div>
+            <div class="setting-desc">Ritmo de respuesta del rival en la mesa.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Velocidad de la IA">
+            <button
+              type="button"
+              class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
+              data-speed="normal"
+              data-testid="speed-normal"
+              aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
+            >Normal</button>
+            <button
+              type="button"
+              class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
+              data-speed="fast"
+              data-testid="speed-fast"
+              aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
+            >Rápida</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Frases del rival</div>
+            <div class="setting-desc">Diálogos criollos y personalidad de la IA en la mesa.</div>
+          </div>
+          <button
+            type="button"
+            class="btn toggle-btn ${settings.rivalBanterEnabled ? 'is-on' : ''}"
+            role="switch"
+            aria-checked="${settings.rivalBanterEnabled ? 'true' : 'false'}"
+            data-testid="toggle-banter"
+          >${settings.rivalBanterEnabled ? 'Activadas' : 'Silenciadas'}</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Modo Alto Contraste</div>
+            <div class="setting-desc">Refuerza bordes, textos y palos de las cartas.</div>
+          </div>
+          <button
+            type="button"
+            class="btn toggle-btn ${settings.highContrast ? 'is-on' : ''}"
+            role="switch"
+            aria-checked="${settings.highContrast ? 'true' : 'false'}"
+            data-testid="toggle-high-contrast"
+          >${settings.highContrast ? 'Activado' : 'Desactivado'}</button>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <div class="settings-group-title">Reglas avanzadas de la mesa</div>
+        ${
+          inMatch
+            ? '<div class="setting-desc">Estas reglas se configuran antes de iniciar la partida.</div>'
+            : ''
+        }
+        <div class="setup-field">
+          <label for="settings-falta-select">Falta Envido</label>
+          <select
+            id="settings-falta-select"
+            class="setup-select"
+            data-testid="falta-mode-select"
+            ${inMatch || config.targetScore === 15 ? 'disabled' : ''}
+          >
+            ${faltaOptions}
+          </select>
+          ${
+            config.targetScore === 15
+              ? '<span class="field-hint">A 15 puntos la Falta siempre vale lo que le falta al puntero.</span>'
+              : ''
+          }
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Mazo en 1.ª vale 2</div>
+            <div class="setting-desc">Si nadie cantó Envido en primera baza.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Mazo en primera vale 2">
+            <button
+              type="button"
+              class="seg-btn ${config.mazoPrimeraValeDos ? 'is-selected' : ''}"
+              data-testid="mazo2-on"
+              aria-pressed="${config.mazoPrimeraValeDos ? 'true' : 'false'}"
+              ${inMatch ? 'disabled' : ''}
+            >Sí (2 pts)</button>
+            <button
+              type="button"
+              class="seg-btn ${!config.mazoPrimeraValeDos ? 'is-selected' : ''}"
+              data-testid="mazo2-off"
+              aria-pressed="${!config.mazoPrimeraValeDos ? 'true' : 'false'}"
+              ${inMatch ? 'disabled' : ''}
+            >No (1 pt)</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Cantar sobre un 4 en 3.ª</div>
+            <div class="setting-desc">Clásico bloquea cantar con o frente a un 4.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Permitir cantar sobre un 4 en tercera">
+            <button
+              type="button"
+              class="seg-btn ${!config.allowTrucoOnFourInThird ? 'is-selected' : ''}"
+              data-testid="four3-off"
+              aria-pressed="${!config.allowTrucoOnFourInThird ? 'true' : 'false'}"
+              ${inMatch ? 'disabled' : ''}
+            >No (clásico)</button>
+            <button
+              type="button"
+              class="seg-btn ${config.allowTrucoOnFourInThird ? 'is-selected' : ''}"
+              data-testid="four3-on"
+              aria-pressed="${config.allowTrucoOnFourInThird ? 'true' : 'false'}"
+              ${inMatch ? 'disabled' : ''}
+            >Sí (libre)</button>
+          </div>
+        </div>
+      </section>
+      ${
+        installRow || !inMatch
+          ? `<section class="settings-group">
+              ${installRow}
+              ${
+                !inMatch
+                  ? `<div class="setting-row">
+                      <div>
+                        <div class="setting-title">Estadísticas y respaldo</div>
+                        <div class="setting-desc">Historial local, rachas y copias JSON.</div>
+                      </div>
+                      <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
+                        Ver estadísticas
+                      </button>
+                    </div>`
+                  : ''
+              }
+            </section>`
+          : ''
+      }
     </div>
   `;
 }
@@ -331,6 +442,7 @@ export function renderModal(
   callbacks: ModalCallbacks,
   activeMatchMode: CompetitiveMode = 'quick',
   activeRivalSummary?: string,
+  config: RulesConfig = DEFAULT_RULES_CONFIG,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -348,14 +460,16 @@ export function renderModal(
       sizeClass = 'modal-lg';
       break;
     case 'settings':
-      title = 'Ajustes';
+      title = 'Configuración';
       body = renderSettingsBody(
         settings,
+        config,
         obs !== null,
         pwaState,
         activeMatchMode,
         activeRivalSummary,
       );
+      sizeClass = 'modal-lg';
       break;
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
@@ -439,6 +553,25 @@ export function renderModal(
       const speed = btn.dataset.speed === 'fast' ? 'fast' : 'normal';
       callbacks.onChangeSpeed(speed);
     });
+  });
+
+  container
+    .querySelector<HTMLSelectElement>('[data-testid="falta-mode-select"]')
+    ?.addEventListener('change', (event) => {
+      const val = (event.currentTarget as HTMLSelectElement).value as FaltaEnvidoMode;
+      callbacks.onUpdateConfig?.({ faltaEnvidoMode: val });
+    });
+  container.querySelector('[data-testid="mazo2-on"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig?.({ mazoPrimeraValeDos: true });
+  });
+  container.querySelector('[data-testid="mazo2-off"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig?.({ mazoPrimeraValeDos: false });
+  });
+  container.querySelector('[data-testid="four3-off"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig?.({ allowTrucoOnFourInThird: false });
+  });
+  container.querySelector('[data-testid="four3-on"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig?.({ allowTrucoOnFourInThird: true });
   });
 
   container.querySelector('[data-testid="settings-open-stats-btn"]')?.addEventListener('click', () => {

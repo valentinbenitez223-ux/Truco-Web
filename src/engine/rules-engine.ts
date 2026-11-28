@@ -30,6 +30,7 @@ import {
 } from './truco.js';
 import {
   Action,
+  Card,
   DEFAULT_RULES_CONFIG,
   DomainEvent,
   EnvidoCall,
@@ -151,6 +152,115 @@ export function createMatch(
   ];
 
   return { state, events };
+}
+
+function validateScriptedHands(
+  hands: readonly (readonly [Card, Card, Card])[],
+  playerCount: 2 | 4 | 6,
+): void {
+  if (hands.length !== playerCount) {
+    throw new IllegalActionError(
+      'INVALID_SCRIPTED_HANDS',
+      `Expected ${playerCount} hands, received ${hands.length}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const hand of hands) {
+    if (hand.length !== 3) {
+      throw new IllegalActionError('INVALID_SCRIPTED_HANDS', 'Each scripted hand must have 3 cards');
+    }
+    for (const card of hand) {
+      if (seen.has(card.id)) {
+        throw new IllegalActionError('INVALID_SCRIPTED_HANDS', `Duplicate scripted card: ${card.id}`);
+      }
+      seen.add(card.id);
+    }
+  }
+}
+
+/**
+ * Pure helper to create a deterministic match with exact predefined hands (e.g. guided tutorial).
+ */
+export function createScriptedMatch(
+  hands: readonly (readonly [Card, Card, Card])[],
+  configOverrides: Partial<RulesConfig> = {},
+  manoSeatId: SeatId = 0,
+): TransitionResult {
+  const config: RulesConfig = { ...DEFAULT_RULES_CONFIG, ...configOverrides };
+  validateScriptedHands(hands, config.playerCount);
+  if (manoSeatId < 0 || manoSeatId >= config.playerCount) {
+    throw new IllegalActionError('INVALID_SEAT', `Invalid manoSeatId: ${manoSeatId}`);
+  }
+  const seats = buildHandSeats(hands);
+  const state: MatchState = {
+    config,
+    rngState: DEFAULT_SEED,
+    phase: 'PLAYING',
+    matchWinner: null,
+    handWinner: null,
+    handNumber: 1,
+    teams: [
+      { id: 0, score: 0 },
+      { id: 1, score: 0 },
+    ],
+    seats,
+    manoSeatId,
+    playTurnSeatId: manoSeatId,
+    activeSeatId: manoSeatId,
+    trickIndex: 0,
+    tricks: [createEmptyTrick()],
+    envido: createEmptyEnvidoState(),
+    flor: createEmptyFlorState(),
+    truco: createEmptyTrucoState(),
+  };
+  return {
+    state,
+    events: [
+      { type: 'MATCH_STARTED', config, manoSeatId },
+      { type: 'HAND_STARTED', handNumber: 1, manoSeatId },
+    ],
+  };
+}
+
+/**
+ * Pure helper to deal exact predefined hands for the next hand from HAND_OVER.
+ */
+export function dealScriptedNextHand(
+  state: MatchState,
+  hands: readonly (readonly [Card, Card, Card])[],
+  nextManoSeatId?: SeatId,
+): TransitionResult {
+  if (state.phase !== 'HAND_OVER') {
+    throw new IllegalActionError('INVALID_PHASE', `Cannot deal next scripted hand in phase ${state.phase}`);
+  }
+  validateScriptedHands(hands, state.config.playerCount);
+  const mano = nextManoSeatId ?? getNextSeat(state.manoSeatId, state.seats.length);
+  if (mano < 0 || mano >= state.seats.length) {
+    throw new IllegalActionError('INVALID_SEAT', `Invalid nextManoSeatId: ${mano}`);
+  }
+  const nextHandNumber = state.handNumber + 1;
+  const seats = buildHandSeats(hands);
+
+  const nextState: MatchState = {
+    ...state,
+    phase: 'PLAYING',
+    handWinner: null,
+    handNumber: nextHandNumber,
+    seats,
+    manoSeatId: mano,
+    playTurnSeatId: mano,
+    activeSeatId: mano,
+    trickIndex: 0,
+    tricks: [createEmptyTrick()],
+    envido: createEmptyEnvidoState(),
+    flor: createEmptyFlorState(),
+    truco: createEmptyTrucoState(),
+  };
+
+  return {
+    state: nextState,
+    events: [{ type: 'HAND_STARTED', handNumber: nextHandNumber, manoSeatId: mano }],
+  };
 }
 
 function canOpenEnvidoInPlaying(state: MatchState, seat: SeatState): boolean {

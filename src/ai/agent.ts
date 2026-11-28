@@ -1,13 +1,23 @@
 import { Action, createMulberry32, PlayerObservation } from '../engine/index.js';
 import { buildBeliefDistribution } from './belief-tracker.js';
 import { getDifficultySpec } from './difficulties.js';
-import { solveSecondTrickExact, solveThirdTrickExact } from './endgame-solver.js';
+import {
+  EndgameSolverOptions,
+  solveSecondTrickExact,
+  solveThirdTrickExact,
+} from './endgame-solver.js';
 import { solveEnvidoDecision, solveFlorDecision } from './envido-solver.js';
 import { chooseHeuristicAction, evaluateObservation } from './evaluator.js';
 import { runIsmcts } from './ismcts.js';
 import { buildOpponentModel } from './opponent-model.js';
 import { resolveEffectivePersonality } from './personalities.js';
 import { AiAgent, AiAgentConfig, AiTurnContext } from './types.js';
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 function isLegalAction(obs: PlayerObservation, candidate: Action): boolean {
   return obs.legalActions.some((a) => {
@@ -60,7 +70,8 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
         // Levels 1, 2, 3 (Novato, Aficionado, Parroquiano)
         chosen = chooseHeuristicAction(observation, evalData, spec.id, profile, rng);
       } else {
-        // Levels 4 & 5 (Baqueano & Maestro)
+        // Levels 4..7 (Baqueano, Maestro, Gran Maestro, Leyenda)
+        const tStart = spec.level >= 6 && context.deadlineMs === undefined ? nowMs() : 0;
         const oppSeat = observation.seats.find((s) => s.teamId !== observation.viewerTeamId);
         const oppSeatId = oppSeat?.seatId ?? (observation.viewerSeatId === 0 ? 1 : 0);
 
@@ -80,7 +91,14 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
           estimatedOppTrucoCallRate: oppModel.trucoCallRate,
           estimatedOppEnvidoCallRate: oppModel.envidoCallRate,
           estimatedOppEnvidoCallMean: oppModel.observedEnvidoCallMean,
+          estimatedOppEarlyTrucoBluffRate: spec.usesSituationalModel
+            ? oppModel.earlyTrucoBluffRate
+            : undefined,
+          estimatedOppLateTrucoBluffRate: spec.usesSituationalModel
+            ? oppModel.lateTrucoBluffRate
+            : undefined,
           applySoftConstraints: true,
+          deepInference: spec.usesDeepInference,
         });
 
         const florDecl = legal.find((a) => a.type === 'DECLARE_FLOR');
@@ -110,21 +128,38 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
         }
 
         if (!chosen) {
+          const endgameOpts: EndgameSolverOptions | undefined =
+            spec.level >= 6
+              ? {
+                  maxExactTrick2Hands: spec.exactTrick2Cap,
+                  representativeTrick2Hands: spec.exactTrick2Sample,
+                  useBlockers: spec.usesBlockers,
+                  useEvTraps: spec.usesEvTraps,
+                  useSituationalModel: spec.usesSituationalModel,
+                }
+              : undefined;
+
           if (
-            spec.id === 'experto' &&
+            spec.usesExactEndgame &&
             observation.trickIndex === 2 &&
             belief.count <= 40
           ) {
-            chosen = solveThirdTrickExact(observation, belief, oppModel, profile);
+            chosen = solveThirdTrickExact(observation, belief, oppModel, profile, endgameOpts);
           } else if (
-            spec.id === 'experto' &&
+            spec.usesExactEndgame &&
             observation.trickIndex === 1 &&
             observation.seats.length === 2
           ) {
-            chosen = solveSecondTrickExact(observation, belief, oppModel, profile);
+            chosen = solveSecondTrickExact(observation, belief, oppModel, profile, endgameOpts);
           }
 
           if (!chosen) {
+            const ismctsDeadline =
+              context.deadlineMs !== undefined
+                ? context.deadlineMs
+                : spec.level >= 6
+                  ? Math.max(20, spec.budgetMs - (nowMs() - tStart))
+                  : undefined;
             chosen = runIsmcts(
               observation,
               belief,
@@ -133,7 +168,7 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
               profile,
               evalData.twoTrickPotential,
               rng,
-              context.deadlineMs,
+              ismctsDeadline,
             );
           }
         }

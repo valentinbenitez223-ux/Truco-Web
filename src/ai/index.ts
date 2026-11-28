@@ -2,6 +2,7 @@ export * from './types.js';
 export * from './difficulties.js';
 export * from './personalities.js';
 export * from './hand-table.js';
+export * from './blockers.js';
 export * from './belief-tracker.js';
 export * from './evaluator.js';
 export * from './opponent-model.js';

@@ -1,9 +1,29 @@
 import { SeatId } from '../engine/index.js';
 import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 
-export type ScreenId = 'setup' | 'tournament' | 'table' | 'match_over';
+export type ScreenId = 'setup' | 'tournament' | 'table' | 'match_over' | 'scorer' | 'learn';
 
 export type SetupTab = 'quick' | 'ranked' | 'tournaments';
+
+export type LearnTab = 'hierarchy' | 'envido' | 'calls';
+
+export interface TutorialCoachPrompt {
+  readonly handNumber: number;
+  readonly totalHands: number;
+  readonly topic: string;
+  readonly message: string;
+  readonly nudge: string | null;
+  readonly highlightCardId: string | null;
+  readonly highlightActionType: string | null;
+  readonly isHandOverStep: boolean;
+  readonly isFinalHand: boolean;
+}
+
+export interface ShowdownBannerState {
+  readonly summaryText: string | null;
+  readonly tone: 'envido' | 'flor';
+  readonly canSkip: boolean;
+}
 
 export type ActiveModal =
   | 'none'

@@ -45,7 +45,14 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     });
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
+    // Verify Quick Match CTA "Jugar ahora" is visible above the fold on 390x844
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/?seed=77&speed=fast');
+    const ctaBox = await page.getByTestId('start-match-btn').boundingBox();
+    expect(ctaBox).not.toBeNull();
+    expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(844);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
     await expect(page.getByTestId('nav-mode-quick')).toHaveAttribute('aria-selected', 'true');
 
     await page.getByTestId('nav-mode-ranked').click();
@@ -60,8 +67,9 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     await nameInput.press('Enter');
     await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
 
-    // Configure 15-pt ranked match using isolated testids and start
-    await page.getByTestId('ranked-target-15').click();
+    // Configure 15-pt ranked match using 1-tap format chip and start
+    await page.getByTestId('ranked-toggle-target').click();
+    await expect(page.getByTestId('ranked-toggle-target')).toContainText('15 pts');
     await page.getByTestId('start-ranked-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
     await expect(page.getByTestId('match-mode-badge')).toHaveText('Ranking');
@@ -116,7 +124,8 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     expect(setupOverflow.scrollW).toBeLessThanOrEqual(setupOverflow.innerW);
 
     await page.getByTestId('tournament-size-8').click();
-    await page.getByTestId('tournament-target-15').click();
+    await page.getByTestId('tournament-toggle-target').click();
+    await expect(page.getByTestId('tournament-toggle-target')).toContainText('15 pts');
     await page.getByTestId('start-tournament-btn').click();
 
     await expect(page.getByTestId('tournament-screen')).toBeVisible();

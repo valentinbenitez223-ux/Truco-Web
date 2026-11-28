@@ -9,6 +9,7 @@ import {
   PlayerObservation,
 } from '../engine/index.js';
 import { BeliefDistribution } from './belief-tracker.js';
+import { getDifficultySpec } from './difficulties.js';
 import { getHandTable } from './hand-table.js';
 import { OpponentModelStats } from './opponent-model.js';
 import { computeUtilityDelta, UtilityMode } from './score-utility.js';
@@ -152,14 +153,15 @@ export function solveEnvidoDecision(
   const oppScore = obs.teams[oppTeam].score;
   const targetScore = obs.config.targetScore;
   const iAmMano = obs.manoSeatId === obs.viewerSeatId;
-  const utilMode: UtilityMode = difficulty === 'experto' ? 'dp_exact' : 'malas_buenas';
+  const diffSpec = getDifficultySpec(difficulty);
+  const utilMode: UtilityMode = diffSpec.usesExactEndgame ? 'dp_exact' : 'malas_buenas';
   const envDist = buildEnvidoDistribution(belief);
   const scoresTuple: readonly [number, number] = [obs.teams[0].score, obs.teams[1].score];
   const faltaPts = calculateFaltaEnvidoPoints(scoresTuple, obs.config);
   const oppTrailing = oppScore + 3 <= myScore;
 
   // L4 (dificil): 1-step analytical EV over BeliefTracker + malas_buenas (no multi-step Expectimax)
-  if (difficulty !== 'experto') {
+  if (!diffSpec.usesExactEndgame) {
     const winProb = belief.getEnvidoWinProb(myEnvScore, iAmMano);
     const shift = profile.callThresholdShift;
     const find = (type: Action['type']): Action | undefined => legal.find((a) => a.type === type);
@@ -304,7 +306,7 @@ export function solveEnvidoDecision(
       const rDist = raiseDists.get(raiseCall)!;
       const nextChain = [...chain, raiseCall];
       const respVal =
-        difficulty === 'experto' && depth < 4
+        diffSpec.usesExactEndgame && depth < 4
           ? evalMyDecisionNode(nextChain, rDist, depth + 1)
           : evalMyAcceptOrRejectOnly(nextChain, rDist);
       ev += (rMass / totalW) * respVal;
@@ -429,8 +431,12 @@ export function solveEnvidoDecision(
   let bestCall: Action | null = null;
   let bestCallEv = 0;
 
-  const valueFloor = oppIsEnvidoManiac ? (iAmMano ? 23 : 24) : iAmMano ? 24 : 25;
+  const passedCapDiscount =
+    diffSpec.usesDeepInference && belief.oppPassedEnvido !== 'NONE' ? 1 : 0;
+  const baseValueFloor = oppIsEnvidoManiac ? (iAmMano ? 23 : 24) : iAmMano ? 24 : 25;
+  const valueFloor = Math.max(22, baseValueFloor - passedCapDiscount);
   const isWeakEnvido = myEnvScore < valueFloor;
+  const infoLeakCost = 0;
   const nitBluffProb = oppIsEnvidoNit
     ? clamp(0.18 + (oppModel.envidoFoldRate - 0.48) * 0.65, 0.18, 0.38)
     : 0;
@@ -440,10 +446,13 @@ export function solveEnvidoDecision(
       : profile.bluffRate >= 0.85
         ? (iAmMano && myEnvScore >= 20 ? 0.09 : 0.03) * profile.bluffRate
         : 0.01;
-  const allowWeakBluff =
-    isWeakEnvido &&
-    (oppModel.envidoFoldRate >= 0.36 || oppIsEnvidoNit) &&
-    rng() < Math.max(baseBluffProb, iAmMano || myEnvScore >= 20 ? nitBluffProb * profile.bluffRate : 0);
+  const allowWeakBluff = diffSpec.usesDeepInference
+    ? isWeakEnvido &&
+      (profile.bluffRate > 1.25 || oppModel.envidoFoldRate >= 0.44) &&
+      rng() < Math.max(baseBluffProb, iAmMano || myEnvScore >= 20 ? nitBluffProb * profile.bluffRate : 0)
+    : isWeakEnvido &&
+      (oppModel.envidoFoldRate >= 0.36 || oppIsEnvidoNit) &&
+      rng() < Math.max(baseBluffProb, iAmMano || myEnvScore >= 20 ? nitBluffProb * profile.bluffRate : 0);
 
   for (const act of callActions) {
     const call: EnvidoCall =
@@ -474,7 +483,7 @@ export function solveEnvidoDecision(
       ev = Math.max(ev, 0.014);
     }
 
-    ev += (profile.aggression - 1) * 0.006 - profile.callThresholdShift * 0.02;
+    ev += (profile.aggression - 1) * 0.006 - profile.callThresholdShift * 0.02 - infoLeakCost;
 
     if (ev > bestCallEv) {
       bestCallEv = ev;
@@ -512,7 +521,9 @@ export function solveFlorDecision(
   const oppScore = obs.teams[oppTeam].score;
   const targetScore = obs.config.targetScore;
   const iAmMano = obs.manoSeatId === obs.viewerSeatId;
-  const utilMode: UtilityMode = difficulty === 'experto' ? 'dp_exact' : 'malas_buenas';
+  const utilMode: UtilityMode = getDifficultySpec(difficulty).usesExactEndgame
+    ? 'dp_exact'
+    : 'malas_buenas';
 
   const winProb = belief.getFlorWinProb(myFlorScore, iAmMano);
   const level = obs.flor.level === 'NONE' ? 'FLOR' : obs.flor.level;

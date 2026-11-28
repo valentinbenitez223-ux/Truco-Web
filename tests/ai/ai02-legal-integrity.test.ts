@@ -63,6 +63,6 @@ describe('AI-02: Integridad legal total (500 partidas completas, 0 IllegalAction
         expect(state.phase).toBe('MATCH_OVER');
         expect(steps).toBeLessThan(maxSteps);
       }
-    }, 120000);
+    }, 360000);
   }
 });

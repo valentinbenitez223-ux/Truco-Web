@@ -12,7 +12,14 @@ import {
 
 export type BotSpeed = 'normal' | 'fast';
 
-export type DifficultyId = 'muy_facil' | 'facil' | 'normal' | 'dificil' | 'experto';
+export type DifficultyId =
+  | 'muy_facil'
+  | 'facil'
+  | 'normal'
+  | 'dificil'
+  | 'experto'
+  | 'gran_maestro'
+  | 'leyenda';
 
 export type PersonalityId =
   | 'equilibrado'
@@ -321,7 +328,7 @@ export interface AiAgent {
 
 export interface DifficultySpec {
   readonly id: DifficultyId;
-  readonly level: 1 | 2 | 3 | 4 | 5;
+  readonly level: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   readonly name: string;
   readonly shortLabel: string;
   readonly description: string;
@@ -334,6 +341,13 @@ export interface DifficultySpec {
   readonly usesIsmcts: boolean;
   readonly usesBeliefTracker: boolean;
   readonly usesOpponentModel: boolean;
+  readonly usesExactEndgame: boolean;
+  readonly usesDeepInference: boolean;
+  readonly usesBlockers: boolean;
+  readonly usesSituationalModel: boolean;
+  readonly usesEvTraps: boolean;
+  readonly exactTrick2Cap: number;
+  readonly exactTrick2Sample: number;
 }
 
 export interface PersonalityProfile {

@@ -19,8 +19,11 @@ test.describe('E2E-01: Partida completa a 15 puntos y revancha', () => {
 
     await page.goto('/?seed=42&speed=fast');
 
-    await page.getByTestId('target-15').click();
+    await page.getByTestId('setup-settings-btn').click();
     await expect(page.getByTestId('speed-fast')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('modal-close-btn').click();
+
+    await page.getByTestId('target-15').click();
     await page.getByTestId('start-match-btn').click();
 
     await expect(page.getByTestId('table-screen')).toBeVisible();

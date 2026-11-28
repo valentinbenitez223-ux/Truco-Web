@@ -32,6 +32,8 @@ export function createEmptyByDifficulty(): Record<DifficultyId, DifficultyStats>
     normal: createEmptyDifficultyStats(),
     dificil: createEmptyDifficultyStats(),
     experto: createEmptyDifficultyStats(),
+    gran_maestro: createEmptyDifficultyStats(),
+    leyenda: createEmptyDifficultyStats(),
   };
 }
 
