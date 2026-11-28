@@ -13,7 +13,18 @@ export interface BeliefBuildOptions {
   readonly oppSeatId: SeatId;
   readonly currentHandEvents: readonly PublicAiEvent[];
   readonly estimatedOppBluffRate: number;
+  readonly estimatedOppTrucoBluffRate?: number;
+  readonly estimatedOppEnvidoBluffRate?: number;
+  readonly estimatedOppTrucoCallRate?: number;
+  readonly estimatedOppEnvidoCallRate?: number;
+  readonly estimatedOppEnvidoCallMean?: number;
   readonly applySoftConstraints: boolean;
+}
+
+export interface RepresentativeHandSlice {
+  readonly handIndices: Uint16Array;
+  readonly weights: Float32Array;
+  readonly count: number;
 }
 
 export interface BeliefDistribution {
@@ -26,6 +37,8 @@ export interface BeliefDistribution {
   getEnvidoWinProb(myScore: number, iAmMano: boolean): number;
   getFlorWinProb(myFlorScore: number, iAmMano: boolean): number;
   getExpectedRemainingPower(): number;
+  getCardProbability(cardIdx: number): number;
+  getRepresentativeHands(maxHands: number): RepresentativeHandSlice;
   sampleHandIndex(rng: () => number): number;
   extractRemainingCardIndices(handIdx: number): number[];
 }
@@ -55,6 +68,8 @@ function extractCurrentHandEvents(
 
 /**
  * Computes the opponent's upper-bound score when they declared "Son buenas".
+ * Strictly aligned with engine rules: in 1v1 Mano always declares first, so anyone
+ * saying "Son buenas" speaks after the leader and loses ties -> env <= bestDeclared.
  */
 function inferSonBuenasUpperBound(
   obs: PlayerObservation,
@@ -76,7 +91,6 @@ function inferSonBuenasUpperBound(
     }
   }
 
-  // Fallback directly from PublicSeatView when historical events are absent.
   let maxDeclared = -1;
   for (const s of obs.seats) {
     const val = kind === 'ENVIDO' ? s.declaredEnvido : s.declaredFlor;
@@ -105,7 +119,6 @@ function inferNoFlorProven(
   if (oppSeat.cardsPlayed.length > 0) {
     return true;
   }
-  // In trick 0, calling/accepting/rejecting Envido or calling/accepting Truco locks if undeclared Flor.
   let trickAtEvent = 0;
   for (const ev of handEvents) {
     if (ev.type === 'TRICK_RESOLVED') {
@@ -163,9 +176,46 @@ function collectSoftEvidence(
   return { envidoCalls, acceptedEnvido, rejectedEnvido, trucoCalls, acceptedTruco };
 }
 
+function computeRemainingPowerForHand(
+  c0: number,
+  c1: number,
+  c2: number,
+  mustLoU: number,
+  mustHi: number,
+): number {
+  let remSum = 0;
+  let remMax = 0;
+  let remCount = 0;
+
+  if (((CARD_LO_BIT[c0]! & mustLoU) >>> 0) === 0 && (CARD_HI_BIT[c0]! & mustHi) === 0) {
+    const s = CARD_STRENGTH[c0]!;
+    remSum += s;
+    if (s > remMax) remMax = s;
+    remCount += 1;
+  }
+  if (((CARD_LO_BIT[c1]! & mustLoU) >>> 0) === 0 && (CARD_HI_BIT[c1]! & mustHi) === 0) {
+    const s = CARD_STRENGTH[c1]!;
+    remSum += s;
+    if (s > remMax) remMax = s;
+    remCount += 1;
+  }
+  if (((CARD_LO_BIT[c2]! & mustLoU) >>> 0) === 0 && (CARD_HI_BIT[c2]! & mustHi) === 0) {
+    const s = CARD_STRENGTH[c2]!;
+    remSum += s;
+    if (s > remMax) remMax = s;
+    remCount += 1;
+  }
+
+  if (remCount === 0) return 0.35;
+  const avgNorm = remSum / (remCount * 14);
+  const maxNorm = remMax / 14;
+  const bravaBonus = remMax >= 13 ? 0.08 : remMax >= 11 ? 0.04 : 0;
+  return clamp(0.45 * avgNorm + 0.55 * maxNorm + bravaBonus, 0.05, 1.0);
+}
+
 /**
  * Builds the Bayesian posterior distribution over all compatible 3-card initial rival hands
- * in < 1 ms using precomputed bitwise masks and soft likelihoods with bluff floors.
+ * in < 1 ms using precomputed bitwise masks and bluff/style-calibrated soft likelihoods.
  */
 export function buildBeliefDistribution(
   obs: PlayerObservation,
@@ -180,7 +230,6 @@ export function buildBeliefDistribution(
 
   const handEvents = extractCurrentHandEvents(options.currentHandEvents, obs.handNumber);
 
-  // Build exclusion bitmask (all cards seen except oppSeat's own played cards).
   let exclLo = 0;
   let exclHi = 0;
 
@@ -200,7 +249,6 @@ export function buildBeliefDistribution(
     }
   }
 
-  // Must-contain bitmask: cards already played by the target opponent.
   let mustLo = 0;
   let mustHi = 0;
   for (const card of oppSeat.cardsPlayed) {
@@ -209,8 +257,8 @@ export function buildBeliefDistribution(
     mustHi = mustHi | CARD_HI_BIT[idx]!;
   }
   const mustLoU = mustLo >>> 0;
+  const oppHasPlayed = oppSeat.cardsPlayed.length > 0;
 
-  // Hard constraints from declared points, "Son buenas", and Flor absence.
   const exactEnvido = oppSeat.declaredEnvido;
   const exactFlor = oppSeat.declaredFlor;
   const mustHaveFlor = oppSeat.hasDeclaredFlor;
@@ -228,7 +276,25 @@ export function buildBeliefDistribution(
   const softEvidence = options.applySoftConstraints
     ? collectSoftEvidence(handEvents, options.oppSeatId)
     : null;
-  const bluffFloor = clamp(options.estimatedOppBluffRate * 0.85, 0.08, 0.45);
+
+  const trucoBluff = options.estimatedOppTrucoBluffRate ?? options.estimatedOppBluffRate;
+  const envidoBluff = options.estimatedOppEnvidoBluffRate ?? options.estimatedOppBluffRate;
+  const trucoCallRate = options.estimatedOppTrucoCallRate ?? 0.38;
+  const envidoCallRate = options.estimatedOppEnvidoCallRate ?? 0.3;
+  const envidoCallMean = options.estimatedOppEnvidoCallMean ?? 27.8;
+
+  const envidoMeanShift = clamp((envidoCallMean - 27.8) * 0.55, -2.5, 2.5);
+  const envidoBluffFloor = clamp(
+    Math.max(envidoBluff, (envidoCallRate - 0.42) * 1.15) * 1.05,
+    0.06,
+    0.78,
+  );
+  const trucoBluffFloor = clamp(
+    Math.max(trucoBluff, (trucoCallRate - 0.45) * 1.15) * 1.05,
+    0.06,
+    0.82,
+  );
+
   const hasSoftRules =
     softEvidence !== null &&
     (softEvidence.envidoCalls.length > 0 ||
@@ -279,28 +345,41 @@ export function buildBeliefDistribution(
     let w = 1.0;
     if (hasSoftRules && softEvidence) {
       for (const call of softEvidence.envidoCalls) {
-        const center = call === 'FALTA_ENVIDO' ? 29.5 : call === 'REAL_ENVIDO' ? 27.5 : 25.5;
+        const baseCenter = call === 'FALTA_ENVIDO' ? 29.5 : call === 'REAL_ENVIDO' ? 27.5 : 25.5;
+        const center = baseCenter + envidoMeanShift;
         const like = sigmoid((env - center) * 0.55);
-        w *= bluffFloor + (1 - bluffFloor) * like;
+        w *= envidoBluffFloor + (1 - envidoBluffFloor) * like;
       }
       if (softEvidence.acceptedEnvido) {
         const like = sigmoid((env - 25.0) * 0.6);
-        w *= 0.16 + 0.84 * like;
+        const acceptFloor = clamp(0.14 + envidoBluffFloor * 0.25, 0.14, 0.42);
+        w *= acceptFloor + (1 - acceptFloor) * like;
       }
       if (softEvidence.rejectedEnvido) {
         const foldLike = 1 - sigmoid((env - 27.0) * 0.65);
         w *= 0.1 + 0.9 * foldLike;
       }
       if (softEvidence.trucoCalls.length > 0 || softEvidence.acceptedTruco) {
-        const power = table.trucoPower[h]!;
+        const basePower = table.trucoPower[h]!;
+        const effPower = oppHasPlayed
+          ? 0.35 * basePower +
+            0.65 *
+              computeRemainingPowerForHand(
+                table.c0[h]!,
+                table.c1[h]!,
+                table.c2[h]!,
+                mustLoU,
+                mustHi,
+              )
+          : basePower;
         let trucoCenter = 0.46;
         if (softEvidence.trucoCalls.includes(3)) {
           trucoCenter = 0.62;
         } else if (softEvidence.trucoCalls.includes(2)) {
           trucoCenter = 0.54;
         }
-        const like = sigmoid((power - trucoCenter) * 6.5);
-        w *= bluffFloor + (1 - bluffFloor) * like;
+        const like = sigmoid((effPower - trucoCenter) * 6.5);
+        w *= trucoBluffFloor + (1 - trucoBluffFloor) * like;
       }
     }
 
@@ -310,9 +389,7 @@ export function buildBeliefDistribution(
     count += 1;
   }
 
-  // Defensive fallback if hard+soft produced 0 weight (never happen under normal rules).
   if (count === 0) {
-    // Relax soft + SonBuenas/Flor heuristic edge if an unexpected state occurred, preserving physical card masks.
     for (let h = 0; h < TOTAL_HANDS; h += 1) {
       const lo = table.loMask[h]!;
       const hi = table.hiMask[h]!;
@@ -428,6 +505,95 @@ export function buildBeliefDistribution(
         sum += weights[i]! * avgStr;
       }
       return sum;
+    },
+
+    getCardProbability(cardIdx: number): number {
+      const bitLo = CARD_LO_BIT[cardIdx]!;
+      const bitHi = CARD_HI_BIT[cardIdx]!;
+      let prob = 0;
+      for (let i = 0; i < count; i += 1) {
+        const h = handIndices[i]!;
+        if (((table.loMask[h]! & bitLo) >>> 0) !== 0 || (table.hiMask[h]! & bitHi) !== 0) {
+          prob += weights[i]!;
+        }
+      }
+      return prob;
+    },
+
+    getRepresentativeHands(maxHands: number): RepresentativeHandSlice {
+      if (count <= maxHands) {
+        return { handIndices, weights, count };
+      }
+
+      const positions = new Int32Array(count);
+      for (let i = 0; i < count; i += 1) {
+        positions[i] = i;
+      }
+      // Deterministic descending weight order (tie-break by hand index ascending)
+      positions.sort((a, b) => {
+        const dw = weights[b]! - weights[a]!;
+        if (dw !== 0) return dw > 0 ? 1 : -1;
+        return handIndices[a]! - handIndices[b]!;
+      });
+
+      const topK = Math.min(80, Math.floor(maxHands * 0.67));
+      const restK = Math.max(0, maxHands - topK);
+
+      const selectedMap = new Map<number, number>();
+      let selectedSum = 0;
+      for (let i = 0; i < topK; i += 1) {
+        const pos = positions[i]!;
+        const h = handIndices[pos]!;
+        const w = weights[pos]!;
+        selectedMap.set(h, w);
+        selectedSum += w;
+      }
+
+      if (restK > 0) {
+        const restPositions = positions.slice(topK);
+        // Order rest canonically by handIndices ascending for deterministic quantile lookup
+        restPositions.sort((a, b) => handIndices[a]! - handIndices[b]!);
+
+        let restTotal = 0;
+        const restCdf = new Float64Array(restPositions.length);
+        for (let i = 0; i < restPositions.length; i += 1) {
+          restTotal += weights[restPositions[i]!]!;
+          restCdf[i] = restTotal;
+        }
+
+        if (restTotal > 0) {
+          const massPerQuantile = restTotal / restK;
+          for (let j = 0; j < restK; j += 1) {
+            const target = ((j + 0.5) / restK) * restTotal;
+            let lo = 0;
+            let hi = restPositions.length - 1;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (restCdf[mid]! < target) {
+                lo = mid + 1;
+              } else {
+                hi = mid;
+              }
+            }
+            const pos = restPositions[lo]!;
+            const h = handIndices[pos]!;
+            selectedMap.set(h, (selectedMap.get(h) ?? 0) + massPerQuantile);
+            selectedSum += massPerQuantile;
+          }
+        }
+      }
+
+      const outCount = selectedMap.size;
+      const outIndices = new Uint16Array(outCount);
+      const outWeights = new Float32Array(outCount);
+      const invSum = selectedSum > 0 ? 1 / selectedSum : 1 / Math.max(1, outCount);
+      let idx = 0;
+      for (const [h, w] of selectedMap.entries()) {
+        outIndices[idx] = h;
+        outWeights[idx] = selectedSum > 0 ? w * invSum : invSum;
+        idx += 1;
+      }
+      return { handIndices: outIndices, weights: outWeights, count: outCount };
     },
 
     sampleHandIndex(rng: () => number): number {

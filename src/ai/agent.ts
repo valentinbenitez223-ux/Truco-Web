@@ -1,7 +1,7 @@
 import { Action, createMulberry32, PlayerObservation } from '../engine/index.js';
 import { buildBeliefDistribution } from './belief-tracker.js';
 import { getDifficultySpec } from './difficulties.js';
-import { solveThirdTrickExact } from './endgame-solver.js';
+import { solveSecondTrickExact, solveThirdTrickExact } from './endgame-solver.js';
 import { solveEnvidoDecision, solveFlorDecision } from './envido-solver.js';
 import { chooseHeuristicAction, evaluateObservation } from './evaluator.js';
 import { runIsmcts } from './ismcts.js';
@@ -23,8 +23,6 @@ function isLegalAction(obs: PlayerObservation, candidate: Action): boolean {
 }
 
 function deriveHandRegimeSeed(contextSeed: number, handNumber: number): number {
-  // Deterministic per-match-block seed derived purely from context seed when handNumber resets
-  // Note: preserves AI-01 determinism for identical context.seed.
   return ((contextSeed >>> 0) ^ Math.imul(Math.floor((handNumber - 1) / 4) + 1, 0x85ebca6b)) >>> 0;
 }
 
@@ -77,6 +75,11 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
           oppSeatId,
           currentHandEvents: context.matchHistoryEvents,
           estimatedOppBluffRate: oppModel.observedBluffRate,
+          estimatedOppTrucoBluffRate: oppModel.observedTrucoBluffRate,
+          estimatedOppEnvidoBluffRate: oppModel.observedEnvidoBluffRate,
+          estimatedOppTrucoCallRate: oppModel.trucoCallRate,
+          estimatedOppEnvidoCallRate: oppModel.envidoCallRate,
+          estimatedOppEnvidoCallMean: oppModel.observedEnvidoCallMean,
           applySoftConstraints: true,
         });
 
@@ -107,13 +110,18 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
         }
 
         if (!chosen) {
-          // Adjustment #3b: L5 exact 3rd-trick solver over <= 35 belief hands
           if (
             spec.id === 'experto' &&
             observation.trickIndex === 2 &&
-            belief.count <= 35
+            belief.count <= 40
           ) {
             chosen = solveThirdTrickExact(observation, belief, oppModel, profile);
+          } else if (
+            spec.id === 'experto' &&
+            observation.trickIndex === 1 &&
+            observation.seats.length === 2
+          ) {
+            chosen = solveSecondTrickExact(observation, belief, oppModel, profile);
           }
 
           if (!chosen) {

@@ -5,13 +5,16 @@ import './ui/styles/components.css';
 import { isDifficultyId, isPersonalityId } from './ai/index.js';
 import { BotSpeed, DifficultyId, PersonalityId } from './ai/types.js';
 import { SoundEngine } from './audio/sound-engine.js';
+import { createInitialLeagueState } from './competition/index.js';
 import { createPwaController } from './pwa/register-sw.js';
 import {
   createEmptyStats,
   createIndexedDbStorageAdapter,
   DEFAULT_PREFERENCES,
   loadActiveMatchSnapshot,
+  loadActiveTournament,
   loadMatchHistory,
+  loadOrCreateLeagueState,
   loadPreferences,
   loadStats,
   requestPersistentStorage,
@@ -57,14 +60,26 @@ async function bootstrap(appRoot: HTMLElement): Promise<void> {
   };
 
   const storage = createIndexedDbStorageAdapter();
+  const leagueInitSeed =
+    urlOverrides.initialSeed ?? ((Math.floor(Math.random() * 0xffffffff) >>> 0) || 1);
 
-  const [initialPreferences, initialStats, initialHistory, initialActiveMatch] =
-    await Promise.all([
-      loadPreferences(storage).catch(() => DEFAULT_PREFERENCES),
-      loadStats(storage).catch(() => createEmptyStats()),
-      loadMatchHistory(storage).catch(() => []),
-      loadActiveMatchSnapshot(storage).catch(() => null),
-    ]);
+  const [
+    initialPreferences,
+    initialStats,
+    initialHistory,
+    initialActiveMatch,
+    initialLeague,
+    initialTournament,
+  ] = await Promise.all([
+    loadPreferences(storage).catch(() => DEFAULT_PREFERENCES),
+    loadStats(storage).catch(() => createEmptyStats()),
+    loadMatchHistory(storage).catch(() => []),
+    loadActiveMatchSnapshot(storage).catch(() => null),
+    loadOrCreateLeagueState(storage, leagueInitSeed).catch(() =>
+      createInitialLeagueState(leagueInitSeed, Date.now()),
+    ),
+    loadActiveTournament(storage).catch(() => null),
+  ]);
 
   const sound = new SoundEngine({
     enabled: initialPreferences.soundEnabled,
@@ -79,6 +94,8 @@ async function bootstrap(appRoot: HTMLElement): Promise<void> {
     initialStats,
     initialHistory,
     initialActiveMatch,
+    initialLeague,
+    initialTournament,
     urlOverrides,
   });
 }

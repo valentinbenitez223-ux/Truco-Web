@@ -1,5 +1,7 @@
 import {
   Action,
+  ALL_CARDS,
+  calculateFaltaEnvidoPoints,
   Card,
   CardId,
   getEnvidoCardValue,
@@ -128,7 +130,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
     }
   }
 
-  // Estimate probability of winning the Truco hand (2-trick potential).
   const s0 = sortedStrengthsDesc[0] ?? 0;
   const s1 = sortedStrengthsDesc[1] ?? s0;
   const s2 = sortedStrengthsDesc[2] ?? s1;
@@ -149,7 +150,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
     twoTrickPotential = Math.max(0.05, Math.min(0.98, base + bravaLift + manoBonus + oppAdjust));
   } else if (obs.trickIndex === 1) {
     if (myTrickWins === 1) {
-      // Won trick 1: need at least a tie in trick 2 or win trick 3 (if opp wins trick 2, we still have trick 3).
       const canWinOrTieNow =
         oppStrengthInCurrentTrick !== null
           ? s0 > oppStrengthInCurrentTrick
@@ -160,7 +160,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
           : 0.42 + 0.42 * (s0 / 14) + 0.14 * (s1 / 14);
       twoTrickPotential = Math.min(0.99, canWinOrTieNow);
     } else if (tiesCount === 1) {
-      // Trick 1 was TIE -> trick 2 decides immediately unless another tie.
       if (oppStrengthInCurrentTrick !== null) {
         twoTrickPotential =
           s0 > oppStrengthInCurrentTrick
@@ -172,8 +171,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
         twoTrickPotential = Math.min(0.96, 0.15 + 0.78 * (s0 / 14));
       }
     } else {
-      // Lost trick 1: must win trick 2 AND trick 3 (or win 2 and tie 3? Wait: if lost 1, tie 2 -> lose hand! Must win 2 and win 3, or win 2 and tie 3? Wait: 1=opp, 2=my, 3=TIE -> winner is r0=opp!).
-      // Lost trick 1 means we MUST strictly win both remaining tricks!
       if (oppStrengthInCurrentTrick !== null && s0 <= oppStrengthInCurrentTrick) {
         twoTrickPotential = 0.01;
       } else {
@@ -184,7 +181,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
       }
     }
   } else {
-    // Trick 2 (3rd trick)
     if (oppStrengthInCurrentTrick !== null) {
       if (s0 > oppStrengthInCurrentTrick) {
         twoTrickPotential = 0.999;
@@ -198,7 +194,6 @@ export function evaluateObservation(obs: PlayerObservation): HandEvaluation {
     } else {
       const r0 = obs.tricks[0]?.winnerTeam;
       const winOnTie = r0 === myTeam || (r0 === 'TIE' && iAmMano);
-      // Approximate probability of beating a random unseen card weighted toward higher remaining cards
       const tieBonus = winOnTie ? 0.06 : -0.02;
       twoTrickPotential = Math.max(0.03, Math.min(0.98, (s0 - 0.5) / 13.5 + tieBonus));
     }
@@ -248,26 +243,41 @@ export function countUnseenStrongerCards(
       seenHi |= CARD_HI_BIT[idx]!;
     }
   }
-  // Quick analytical table via rank strengths; we iterate 0..39 (tiny O(40) loop)
   let stronger = 0;
   for (let i = 0; i < 40; i += 1) {
     const lo = CARD_LO_BIT[i]!;
     const hi = CARD_HI_BIT[i]!;
     if (((seenLo & lo) >>> 0) !== 0 || (seenHi & hi) !== 0) continue;
-    // Use strength check lazily without importing ALL_CARDS twice
     if (UNSEEN_STRENGTHS[i]! > strength) stronger += 1;
   }
   return stronger;
 }
 
 const UNSEEN_STRENGTHS = new Uint8Array(40);
-import { ALL_CARDS } from '../engine/index.js';
 for (let i = 0; i < ALL_CARDS.length; i += 1) {
   UNSEEN_STRENGTHS[i] = getTrucoStrength(ALL_CARDS[i]!);
 }
 
 /**
- * Selects which card to play using anti-oddball heuristics for L3/L4/L5 rollouts
+ * Checks whether tying trick 0 with `tieStrength` while keeping `bestOtherStrength` in reserve
+ * is tactically superior to winning trick 0 with `minWinnerStrength` (if any).
+ */
+export function shouldPreferTacticalPardaInTrick0(
+  oppStr: number,
+  bestOtherStrength: number,
+  minWinnerStrength: number | null,
+): boolean {
+  if (bestOtherStrength >= 11) {
+    return minWinnerStrength === null || minWinnerStrength >= 11 || oppStr >= 6;
+  }
+  if (bestOtherStrength >= 10) {
+    return minWinnerStrength === null || minWinnerStrength >= 12;
+  }
+  return minWinnerStrength === null && bestOtherStrength >= 9;
+}
+
+/**
+ * Selects which card to play using authentic Argentine Truco tactics for L3/L4/L5
  * or intentional human-like flaws for L1/L2.
  */
 export function selectCardToPlay(
@@ -309,7 +319,6 @@ export function selectCardToPlay(
     if (oppStr !== null) {
       const winners = cards.filter((c) => c.strength > oppStr);
       if (winners.length > 0) {
-        // Flaw: frequently over-kills with strongest instead of minimal winner in trick 1
         if (obs.trickIndex === 0 && winners.length > 1 && rng() < 0.6) {
           return winners[winners.length - 1]!.card.id;
         }
@@ -317,39 +326,54 @@ export function selectCardToPlay(
       }
       return weakest.card.id;
     }
-    // Leading: L2 tends to lead strong early without preserving tempo
     return rng() < 0.72 ? strongest.card.id : cards[Math.floor(cards.length / 2)]!.card.id;
   }
 
-  // L3+ (Normal / Rollouts): sharp anti-oddball Truco card ordering
+  // L3+ (Normal / Rollouts): genuine Argentine Truco card ordering
   if (oppStr !== null) {
-    // Second to play in current trick
     const strictWinners = cards.filter((c) => c.strength > oppStr);
     const exactTies = cards.filter((c) => c.strength === oppStr);
 
     if (obs.trickIndex === 0) {
-      // If we can win cheaply without burning a brava (unless all winners are bravas), take cheapest winner.
-      if (strictWinners.length > 0) {
-        const minWinner = strictWinners[0]!;
-        // If opp played weak (<= 4) and our only winner is >= 12 while we also have a decent second card, consider tying or winning minimally.
-        if (oppStr <= 4 && minWinner.strength >= 13 && cards.length >= 2 && cards[1]!.strength >= 9) {
-          // Still win with minWinner only if it isn't wasting 1E/1B on a 4 when another winner exists; minWinner IS cheapest winner.
-          return minWinner.card.id;
-        }
-        return minWinner.card.id;
-      }
+      // 1. Deliberate Tactical Parda when holding a reserved brava / strong closer
       if (exactTies.length > 0) {
-        // Tie in trick 1 makes trick 2 decisive! Good if our remaining best card is strong (>= 9)
-        if (strongest.strength >= 9) {
-          return exactTies[0]!.card.id;
+        const tieCard = exactTies[0]!;
+        let bestOther = 0;
+        for (const item of cards) {
+          if (item.card.id !== tieCard.card.id && item.strength > bestOther) {
+            bestOther = item.strength;
+          }
+        }
+        const minWinnerStr = strictWinners.length > 0 ? strictWinners[0]!.strength : null;
+        if (shouldPreferTacticalPardaInTrick0(oppStr, bestOther, minWinnerStr)) {
+          return tieCard.card.id;
         }
       }
+
+      // 2. Zero over-killing: always play cheapest strict winner
+      if (strictWinners.length > 0) {
+        return strictWinners[0]!.card.id;
+      }
+
+      // 3. Fallback tie if remaining card is decent
+      if (exactTies.length > 0) {
+        const tieCard = exactTies[0]!;
+        let bestOther = 0;
+        for (const item of cards) {
+          if (item.card.id !== tieCard.card.id && item.strength > bestOther) {
+            bestOther = item.strength;
+          }
+        }
+        if (bestOther >= 9) {
+          return tieCard.card.id;
+        }
+      }
+
       return weakest.card.id;
     }
 
     if (obs.trickIndex === 1) {
       if (evalData.myTrickWins === 1) {
-        // Already won trick 1: tying OR winning wins the hand!
         if (exactTies.length > 0) {
           return exactTies[0]!.card.id;
         }
@@ -359,7 +383,6 @@ export function selectCardToPlay(
         return weakest.card.id;
       }
       if (evalData.tiesCount === 1) {
-        // Trick 1 tied: MUST win trick 2 (or tie again if stronger card left).
         if (strictWinners.length > 0) {
           return strictWinners[0]!.card.id;
         }
@@ -368,36 +391,34 @@ export function selectCardToPlay(
         }
         return weakest.card.id;
       }
-      // Lost trick 1: MUST win trick 2 with minimal winner so strongest stays for trick 3 if possible
       if (strictWinners.length > 0) {
         return strictWinners[0]!.card.id;
       }
       return weakest.card.id;
     }
 
-    // Trick 2 (last card)
     return playActions[0]!.cardId;
   }
 
   // Leading the trick (first to play in current trick)
   if (obs.trickIndex === 0) {
-    // Slow-play / trap if Estratega or holding brava + decent backup, else lead medium/strong strategically
     const mid = cards[Math.min(cards.length - 1, 1)]!;
     if (cards.length === 3) {
-      // Classic Truco 1v1 Mano theory:
-      // - If we have 2 very strong cards (s1 >= 10), lead mid/high to seize primera unless slow-playing
-      // - If we have one brava (>= 12) and trash (<= 5, <= 6), often bait with weakest or lead brava depending on slowPlayBias
-      if (strongest.strength >= 12 && mid.strength <= 6) {
-        return rng() < profile.slowPlayBias ? weakest.card.id : strongest.card.id;
+      // "Ir a segunda" with asymmetric hand (brava + weak): don't expose brava on Trick 1
+      if (strongest.strength >= 11 && mid.strength <= 5) {
+        if (rng() < 0.68 + profile.slowPlayBias * 0.22) {
+          return mid.strength >= 4 && rng() < 0.55 ? mid.card.id : weakest.card.id;
+        }
+        return strongest.card.id;
       }
-      if (mid.strength >= 9) {
-        // Two solid cards: lead mid to win/draw primera and keep strongest for 2nd/3rd!
-        return rng() < 0.78 ? mid.card.id : strongest.card.id;
+      // Double solid cards: lead mid to win/tie primera and keep strongest hidden
+      if (strongest.strength >= 11 && mid.strength >= 9) {
+        return rng() < 0.82 ? mid.card.id : strongest.card.id;
       }
-      if (strongest.strength >= 9 && mid.strength >= 5) {
-        return rng() < 0.65 ? strongest.card.id : mid.card.id;
+      // Solid lead with backup: seize primera using Mano tie advantage
+      if (strongest.strength >= 9 && mid.strength >= 6) {
+        return rng() < 0.7 ? strongest.card.id : mid.card.id;
       }
-      // Weak hand: lead mid or weakest
       return rng() < 0.5 ? weakest.card.id : mid.card.id;
     }
     return strongest.card.id;
@@ -405,13 +426,15 @@ export function selectCardToPlay(
 
   if (obs.trickIndex === 1) {
     if (evalData.myTrickWins === 1) {
-      // Won 1st: if strong card >= 11, save it for 3rd if the other is weak? Actually throwing weak forces opp to waste high card in 2nd, leaving our 11+ in 3rd!
-      if (strongest.strength >= 11 && weakest.strength <= 6 && rng() < 0.65 + profile.slowPlayBias * 0.25) {
+      if (
+        strongest.strength >= 10 &&
+        weakest.strength <= 6 &&
+        rng() < 0.72 + profile.slowPlayBias * 0.2
+      ) {
         return weakest.card.id;
       }
       return strongest.card.id;
     }
-    // Tied 1st or lost 1st: MUST lead strongest in 2nd!
     return strongest.card.id;
   }
 
@@ -431,13 +454,11 @@ export function chooseHeuristicAction(
   const legal = obs.legalActions;
   const find = (type: Action['type']): Action | undefined => legal.find((a) => a.type === type);
 
-  // Mandatory Flor declaration in trick 0
   const florDecl = find('DECLARE_FLOR');
   if (florDecl) {
     return florDecl;
   }
 
-  // Flor response for L1-L3
   if (obs.phase === 'AWAITING_FLOR_RESPONSE') {
     const score = evalData.myFlorScore;
     if (difficulty === 'muy_facil') {
@@ -461,6 +482,12 @@ export function chooseHeuristicAction(
     return find('CON_FLOR_QUIERO') ?? legal[0]!;
   }
 
+  const myTeam = obs.viewerTeamId;
+  const oppTeam = myTeam === 0 ? 1 : 0;
+  const myScore = obs.teams[myTeam].score;
+  const oppScore = obs.teams[oppTeam].score;
+  const targetScore = obs.config.targetScore;
+
   // Envido response (L1-L3)
   if (obs.phase === 'AWAITING_ENVIDO_RESPONSE') {
     const myEnv = evalData.myEnvidoScore;
@@ -468,7 +495,6 @@ export function chooseHeuristicAction(
     const hasFalta = obs.envido.chain.includes('FALTA_ENVIDO');
 
     if (difficulty === 'muy_facil') {
-      // Novato pays Envidos down to 22-23 and ignores Mano
       if (hasFalta) {
         return myEnv >= 28 ? find('ACCEPT_ENVIDO')! : find('REJECT_ENVIDO')!;
       }
@@ -482,7 +508,6 @@ export function chooseHeuristicAction(
     }
 
     if (difficulty === 'facil') {
-      // Aficionado uses static threshold without differentiating Mano/Pie
       const req = hasFalta ? 30 : chainLen >= 2 ? 28 : 25;
       if (myEnv >= req) {
         if (myEnv >= 31 && find('CALL_ENVIDO') && rng() < 0.3 * profile.aggression) {
@@ -493,11 +518,18 @@ export function chooseHeuristicAction(
       return find('REJECT_ENVIDO')!;
     }
 
-    // Normal (L3): exact static Mano vs Pie Envido distribution
+    // Normal (L3): exact static Mano vs Pie Envido distribution + score-aware Falta
     const winP = getStaticEnvidoWinProbability(myEnv, evalData.iAmMano);
     const shift = profile.callThresholdShift;
     if (hasFalta) {
-      if (winP >= 0.72 + shift) return find('ACCEPT_ENVIDO')!;
+      const faltaPts = calculateFaltaEnvidoPoints([obs.teams[0].score, obs.teams[1].score], obs.config);
+      if (faltaPts <= 2 && myScore + faltaPts >= targetScore) {
+        return winP >= 0.3 ? find('ACCEPT_ENVIDO')! : find('REJECT_ENVIDO')!;
+      }
+      if (faltaPts <= 4 && myScore >= targetScore - 4) {
+        return winP >= 0.45 + shift * 0.5 ? find('ACCEPT_ENVIDO')! : find('REJECT_ENVIDO')!;
+      }
+      if (winP >= 0.7 + shift) return find('ACCEPT_ENVIDO')!;
       return find('REJECT_ENVIDO')!;
     }
     const acceptReq = (chainLen >= 2 ? 0.58 : 0.44) + shift;
@@ -524,7 +556,6 @@ export function chooseHeuristicAction(
   if (canEnvido && obs.trickIndex === 0) {
     const myEnv = evalData.myEnvidoScore;
     if (difficulty === 'muy_facil') {
-      // Novato opens Envido conservatively and ignores Mano/Pie advantage
       if (myEnv >= 27 && find('CALL_ENVIDO') && rng() < 0.45) {
         return find('CALL_ENVIDO')!;
       }
@@ -539,8 +570,11 @@ export function chooseHeuristicAction(
         return find('CALL_ENVIDO')!;
       }
     } else {
-      // L3: Mano vs Pie exact marginal probability
       const winP = getStaticEnvidoWinProbability(myEnv, evalData.iAmMano);
+      const faltaPts = calculateFaltaEnvidoPoints([obs.teams[0].score, obs.teams[1].score], obs.config);
+      if (faltaPts <= 2 && myScore + faltaPts >= targetScore && myEnv >= 28 && find('CALL_FALTA_ENVIDO')) {
+        return find('CALL_FALTA_ENVIDO')!;
+      }
       if (winP >= 0.82 && find('CALL_REAL_ENVIDO') && rng() < 0.4 * profile.aggression) {
         return find('CALL_REAL_ENVIDO')!;
       }
@@ -559,7 +593,6 @@ export function chooseHeuristicAction(
     const pending = obs.truco.pendingLevel ?? 1;
 
     if (difficulty === 'muy_facil') {
-      // Novato evaluates Truco naively using figure-inflated card average, ignoring Mano/ties
       const naiveAvg =
         obs.myHand.reduce((acc, c) => {
           const s = getTrucoStrength(c);
@@ -577,7 +610,6 @@ export function chooseHeuristicAction(
     }
 
     if (difficulty === 'facil') {
-      // Aficionado over-folds to Retruco/Vale4
       const req = pending === 1 ? 0.46 : pending === 2 ? 0.65 : 0.78;
       if (pot >= req + profile.callThresholdShift * 0.5) {
         if (pending === 1 && pot >= 0.78 && find('CALL_RETRUCO') && rng() < 0.35 * profile.aggression) {
@@ -598,7 +630,6 @@ export function chooseHeuristicAction(
     if (pot >= req) {
       return find('ACCEPT_TRUCO')!;
     }
-    // Occasional counter-bluff raise with weak hand if bluffer
     if (pending === 1 && pot < 0.32 && rng() < 0.06 * profile.bluffRate && find('CALL_RETRUCO')) {
       return find('CALL_RETRUCO')!;
     }
@@ -622,7 +653,10 @@ export function chooseHeuristicAction(
       if (pot >= th && rng() < 0.55 * profile.aggression) return trucoCall;
       if (pot < 0.3 && rng() < 0.06 * profile.bluffRate) return trucoCall;
     } else {
-      // L3 (Normal): value call or calibrated bluff, respecting slow-play on trick 0
+      // L3 (Normal): match-point pressure, value call, slow-play, and coherent bluff
+      if (oppScore >= targetScore - 1 && obs.trickIndex >= 1 && pot >= 0.35 && rng() < 0.85) {
+        return trucoCall;
+      }
       const baseTh = trucoCall.type === 'CALL_TRUCO' ? 0.56 : trucoCall.type === 'CALL_RETRUCO' ? 0.66 : 0.76;
       const slowPenalty = obs.trickIndex === 0 && pot >= 0.75 ? profile.slowPlayBias * 0.35 : 0;
       if (pot >= baseTh + profile.callThresholdShift && rng() < (0.72 - slowPenalty) * profile.aggression) {
@@ -634,7 +668,6 @@ export function chooseHeuristicAction(
     }
   }
 
-  // Mazo check for L3 in hopeless trick 1/2 (never mazo in trick 0 where it costs 2, unless no other choice)
   if (difficulty === 'normal' && obs.trickIndex >= 1 && evalData.twoTrickPotential <= 0.02 && find('GO_TO_MAZO')) {
     if (obs.truco.level >= 1 && rng() < 0.4) {
       return find('GO_TO_MAZO')!;

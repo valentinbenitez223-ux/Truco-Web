@@ -1,9 +1,10 @@
 import { MatchState, RulesConfig, TeamId } from '../engine/index.js';
 import { BotSpeed, DifficultyId, PersonalityId, PublicAiEvent } from '../ai/types.js';
+import { ActiveMatchContext, LeagueState, TournamentState } from '../competition/types.js';
 import { EventLogEntry, HandScoreBreakdown, MatchScoreBreakdown } from '../ui/types.js';
 
 export const DB_NAME = 'truco_criollo_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const STORAGE_SCHEMA_VERSION = 1 as const;
 export const MAX_MATCH_HISTORY = 50;
 export const MAX_RECORDED_MATCH_IDS = 200;
@@ -13,10 +14,13 @@ export const STORE_ACTIVE_MATCH = 'activeMatch';
 export const STORE_PREFERENCES = 'preferences';
 export const STORE_STATS = 'stats';
 export const STORE_MATCH_HISTORY = 'matchHistory';
+export const STORE_COMPETITION = 'competition';
 
 export const ACTIVE_MATCH_KEY = 'current';
 export const PREFERENCES_KEY = 'user';
 export const STATS_KEY = 'summary';
+export const LEAGUE_STATE_KEY = 'league';
+export const ACTIVE_TOURNAMENT_KEY = 'activeTournament';
 
 export interface UserPreferences {
   readonly schemaVersion: typeof STORAGE_SCHEMA_VERSION;
@@ -89,6 +93,7 @@ export interface ActiveMatchSnapshot {
   readonly botRngState: number;
   readonly aiTurnCounter: number;
   readonly matchSeed: number;
+  readonly matchContext?: ActiveMatchContext;
 }
 
 export interface BackupPayload {
@@ -97,4 +102,6 @@ export interface BackupPayload {
   readonly preferences: UserPreferences;
   readonly stats: StatsSummary;
   readonly matchHistory: readonly MatchHistoryEntry[];
+  readonly league?: LeagueState;
+  readonly activeTournament?: TournamentState | null;
 }

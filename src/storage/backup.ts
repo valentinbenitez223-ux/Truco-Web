@@ -1,6 +1,8 @@
 import { RulesConfig } from '../engine/index.js';
 import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/index.js';
 import { DifficultyId } from '../ai/types.js';
+import { LeagueState, TournamentState } from '../competition/types.js';
+import { isValidLeagueState, isValidTournamentState } from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
 import {
   isBotSpeed,
@@ -237,7 +239,7 @@ export type BackupValidationResult =
   | { readonly ok: false; readonly error: string };
 
 /**
- * Strictly validates an unknown parsed JSON value against BackupPayload v1.
+ * Strictly validates an unknown parsed JSON value against BackupPayload v1 (+ optional competition fields).
  */
 export function validateBackupPayload(raw: unknown): BackupValidationResult {
   if (!isRecord(raw)) {
@@ -293,6 +295,25 @@ export function validateBackupPayload(raw: unknown): BackupValidationResult {
     matchHistory.push(valid);
   }
 
+  let league: LeagueState | undefined;
+  if (raw.league !== undefined) {
+    if (!isValidLeagueState(raw.league)) {
+      return { ok: false, error: 'La tabla de Ranking del respaldo contiene datos inválidos.' };
+    }
+    league = raw.league;
+  }
+
+  let activeTournament: TournamentState | null | undefined;
+  if (raw.activeTournament !== undefined) {
+    if (raw.activeTournament === null) {
+      activeTournament = null;
+    } else if (isValidTournamentState(raw.activeTournament)) {
+      activeTournament = raw.activeTournament;
+    } else {
+      return { ok: false, error: 'El torneo del respaldo contiene datos inválidos.' };
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -301,6 +322,8 @@ export function validateBackupPayload(raw: unknown): BackupValidationResult {
       preferences,
       stats,
       matchHistory,
+      ...(league !== undefined ? { league } : {}),
+      ...(activeTournament !== undefined ? { activeTournament } : {}),
     },
   };
 }
@@ -316,11 +339,21 @@ export async function exportBackupJson(
   adapter: TrucoStorageAdapter,
   now: Date = new Date(),
 ): Promise<{ filename: string; json: string; payload: BackupPayload }> {
-  const [preferences, stats, matchHistory] = await Promise.all([
+  const [preferences, stats, matchHistory, rawLeague, rawTournament] = await Promise.all([
     loadPreferences(adapter),
     loadStats(adapter),
     loadMatchHistory(adapter),
+    adapter.getLeagueState().catch(() => null),
+    adapter.getActiveTournament().catch(() => null),
   ]);
+
+  const league = isValidLeagueState(rawLeague) ? rawLeague : undefined;
+  const activeTournament =
+    rawTournament === null
+      ? undefined
+      : isValidTournamentState(rawTournament)
+        ? rawTournament
+        : undefined;
 
   const payload: BackupPayload = {
     schemaVersion: STORAGE_SCHEMA_VERSION,
@@ -328,6 +361,8 @@ export async function exportBackupJson(
     preferences,
     stats,
     matchHistory: matchHistory.slice(0, MAX_MATCH_HISTORY),
+    ...(league !== undefined ? { league } : {}),
+    ...(activeTournament !== undefined ? { activeTournament } : {}),
   };
 
   return {

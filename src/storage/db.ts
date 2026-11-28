@@ -1,14 +1,18 @@
+import { LeagueState, TournamentState } from '../competition/types.js';
 import {
   ACTIVE_MATCH_KEY,
+  ACTIVE_TOURNAMENT_KEY,
   ActiveMatchSnapshot,
   BackupPayload,
   DB_NAME,
   DB_VERSION,
+  LEAGUE_STATE_KEY,
   MAX_MATCH_HISTORY,
   MatchHistoryEntry,
   PREFERENCES_KEY,
   STATS_KEY,
   STORE_ACTIVE_MATCH,
+  STORE_COMPETITION,
   STORE_MATCH_HISTORY,
   STORE_PREFERENCES,
   STORE_STATS,
@@ -39,6 +43,10 @@ export interface TrucoStorageAdapter {
     entry: MatchHistoryEntry,
     updater: FinishedMatchCommitUpdater,
   ): Promise<StatsSummary>;
+  getLeagueState(): Promise<unknown | null>;
+  putLeagueState(league: LeagueState): Promise<void>;
+  getActiveTournament(): Promise<unknown | null>;
+  putActiveTournament(tournament: TournamentState | null): Promise<void>;
   replaceBackupData(payload: BackupPayload): Promise<void>;
   isFallbackMemory(): boolean;
   close(): void;
@@ -67,6 +75,8 @@ export class MemoryStorageAdapter implements TrucoStorageAdapter {
   private preferences: UserPreferences | null = null;
   private stats: StatsSummary | null = null;
   private readonly history = new Map<string, MatchHistoryEntry>();
+  private leagueState: LeagueState | null = null;
+  private activeTournament: TournamentState | null = null;
 
   public async getActiveMatch(): Promise<unknown | null> {
     return this.activeMatch ? cloneValue(this.activeMatch) : null;
@@ -113,6 +123,22 @@ export class MemoryStorageAdapter implements TrucoStorageAdapter {
     return cloneValue(plan.stats);
   }
 
+  public async getLeagueState(): Promise<unknown | null> {
+    return this.leagueState ? cloneValue(this.leagueState) : null;
+  }
+
+  public async putLeagueState(league: LeagueState): Promise<void> {
+    this.leagueState = cloneValue(league);
+  }
+
+  public async getActiveTournament(): Promise<unknown | null> {
+    return this.activeTournament ? cloneValue(this.activeTournament) : null;
+  }
+
+  public async putActiveTournament(tournament: TournamentState | null): Promise<void> {
+    this.activeTournament = tournament ? cloneValue(tournament) : null;
+  }
+
   public async replaceBackupData(payload: BackupPayload): Promise<void> {
     this.preferences = cloneValue(payload.preferences);
     this.stats = cloneValue(payload.stats);
@@ -122,6 +148,14 @@ export class MemoryStorageAdapter implements TrucoStorageAdapter {
       .slice(0, MAX_MATCH_HISTORY);
     for (const entry of sorted) {
       this.history.set(entry.id, cloneValue(entry));
+    }
+    if (payload.league !== undefined) {
+      this.leagueState = cloneValue(payload.league);
+    }
+    if (payload.activeTournament !== undefined) {
+      this.activeTournament = payload.activeTournament
+        ? cloneValue(payload.activeTournament)
+        : null;
     }
   }
 
@@ -156,7 +190,7 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
 const OPEN_TIMEOUT_MS = 1200;
 
 /**
- * Resilient IndexedDB storage adapter with schema versioning and
+ * Resilient IndexedDB storage adapter with schema versioning (v1 -> v2) and
  * automatic degradation to MemoryStorageAdapter on Safari Private / quota errors.
  */
 export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
@@ -219,6 +253,9 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
           if (!db.objectStoreNames.contains(STORE_MATCH_HISTORY)) {
             const historyStore = db.createObjectStore(STORE_MATCH_HISTORY, { keyPath: 'id' });
             historyStore.createIndex('finishedAt', 'finishedAt', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(STORE_COMPETITION)) {
+            db.createObjectStore(STORE_COMPETITION);
           }
         };
 
@@ -415,17 +452,73 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
     }
   }
 
+  public async getLeagueState(): Promise<unknown | null> {
+    return this.withDb(
+      async (db) => {
+        const tx = db.transaction(STORE_COMPETITION, 'readonly');
+        const result = await requestToPromise(tx.objectStore(STORE_COMPETITION).get(LEAGUE_STATE_KEY));
+        await transactionDone(tx);
+        return result ?? null;
+      },
+      () => this.fallback.getLeagueState(),
+    );
+  }
+
+  public async putLeagueState(league: LeagueState): Promise<void> {
+    await this.fallback.putLeagueState(league);
+    await this.withDb(
+      async (db) => {
+        const tx = db.transaction(STORE_COMPETITION, 'readwrite');
+        tx.objectStore(STORE_COMPETITION).put(league, LEAGUE_STATE_KEY);
+        await transactionDone(tx);
+      },
+      async () => undefined,
+    );
+  }
+
+  public async getActiveTournament(): Promise<unknown | null> {
+    return this.withDb(
+      async (db) => {
+        const tx = db.transaction(STORE_COMPETITION, 'readonly');
+        const result = await requestToPromise(
+          tx.objectStore(STORE_COMPETITION).get(ACTIVE_TOURNAMENT_KEY),
+        );
+        await transactionDone(tx);
+        return result ?? null;
+      },
+      () => this.fallback.getActiveTournament(),
+    );
+  }
+
+  public async putActiveTournament(tournament: TournamentState | null): Promise<void> {
+    await this.fallback.putActiveTournament(tournament);
+    await this.withDb(
+      async (db) => {
+        const tx = db.transaction(STORE_COMPETITION, 'readwrite');
+        const store = tx.objectStore(STORE_COMPETITION);
+        if (tournament) {
+          store.put(tournament, ACTIVE_TOURNAMENT_KEY);
+        } else {
+          store.delete(ACTIVE_TOURNAMENT_KEY);
+        }
+        await transactionDone(tx);
+      },
+      async () => undefined,
+    );
+  }
+
   public async replaceBackupData(payload: BackupPayload): Promise<void> {
     await this.fallback.replaceBackupData(payload);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(
-          [STORE_PREFERENCES, STORE_STATS, STORE_MATCH_HISTORY],
+          [STORE_PREFERENCES, STORE_STATS, STORE_MATCH_HISTORY, STORE_COMPETITION],
           'readwrite',
         );
         const prefsStore = tx.objectStore(STORE_PREFERENCES);
         const statsStore = tx.objectStore(STORE_STATS);
         const historyStore = tx.objectStore(STORE_MATCH_HISTORY);
+        const compStore = tx.objectStore(STORE_COMPETITION);
 
         prefsStore.put(payload.preferences, PREFERENCES_KEY);
         statsStore.put(payload.stats, STATS_KEY);
@@ -436,6 +529,17 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
           .slice(0, MAX_MATCH_HISTORY);
         for (const item of sorted) {
           historyStore.put(item);
+        }
+
+        if (payload.league !== undefined) {
+          compStore.put(payload.league, LEAGUE_STATE_KEY);
+        }
+        if (payload.activeTournament !== undefined) {
+          if (payload.activeTournament) {
+            compStore.put(payload.activeTournament, ACTIVE_TOURNAMENT_KEY);
+          } else {
+            compStore.delete(ACTIVE_TOURNAMENT_KEY);
+          }
         }
 
         await transactionDone(tx);

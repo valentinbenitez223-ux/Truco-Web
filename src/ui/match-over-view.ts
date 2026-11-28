@@ -1,4 +1,5 @@
 import { PlayerObservation } from '../engine/index.js';
+import { CompetitivePostMatchReport } from '../competition/index.js';
 import { StatsSummary } from '../storage/index.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { MatchScoreBreakdown } from './types.js';
@@ -7,6 +8,17 @@ export interface MatchOverCallbacks {
   readonly onRematch: () => void;
   readonly onOpenStats: () => void;
   readonly onBackToMenu: () => void;
+  readonly onNextRankedMatch?: () => void;
+  readonly onViewStandings?: () => void;
+  readonly onReturnToBracket?: () => void;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function renderVictoryConfetti(): string {
@@ -20,29 +32,104 @@ function renderVictoryConfetti(): string {
   return `<div class="victory-confetti" aria-hidden="true">${pieces}</div>`;
 }
 
+function renderCompetitiveBanner(report: CompetitivePostMatchReport): string {
+  const sign = report.totalEloDelta >= 0 ? '+' : '';
+  const deltaClass = report.totalEloDelta >= 0 ? 'is-up' : 'is-down';
+  const bonusDetail =
+    report.bonusEloDelta > 0 ? ` (incluye +${report.bonusEloDelta} bonus de copa)` : '';
+
+  let subline = `Puesto en la Liga: <strong>#${report.rankAfter} / 32</strong>`;
+  if (report.mode === 'ranked' && report.backgroundSimulatedCount > 0) {
+    subline += ` · ${report.backgroundSimulatedCount} cruces de fecha simulados`;
+  } else if (report.mode === 'tournament') {
+    if (report.tournamentOutcome === 'champion') {
+      subline = '🏆 <strong>¡Saliste Campeón de la Copa!</strong>';
+    } else if (report.tournamentOutcome === 'advanced') {
+      subline = `Avanzaste a <strong>${escapeHtml(report.nextRoundLabel ?? 'la siguiente ronda')}</strong>`;
+    } else {
+      subline = `Eliminado de la Copa · Puesto Liga <strong>#${report.rankAfter} / 32</strong>`;
+    }
+  }
+
+  return `
+    <section class="comp-result-banner" data-testid="elo-change-banner" aria-label="Resultado competitivo">
+      <div class="comp-result-top">
+        <span class="div-pill div-${report.divisionAfter.id}">${report.divisionAfter.badgeSymbol} ${report.divisionAfter.name}</span>
+        <span class="comp-elo-transition ${deltaClass}" data-testid="match-over-elo-delta">
+          ${report.eloBefore} → <strong>${report.eloAfter} Elo</strong> (${sign}${report.totalEloDelta})${bonusDetail}
+        </span>
+      </div>
+      <div class="comp-result-sub">${subline}</div>
+    </section>
+  `;
+}
+
 export function renderMatchOverView(
   container: HTMLElement,
   obs: PlayerObservation,
   breakdown: MatchScoreBreakdown,
   stats: StatsSummary,
   callbacks: MatchOverCallbacks,
+  competitionReport: CompetitivePostMatchReport | null = null,
+  competitionSaved = true,
 ): void {
   const playerWon = obs.matchWinner === 0;
-  const headline = playerWon ? '¡Ganaste la partida!' : 'Ganó la IA';
+  const rivalTitle = competitionReport ? escapeHtml(competitionReport.opponentName) : 'la IA';
+  const headline = playerWon ? '¡Ganaste la partida!' : `Ganó ${rivalTitle}`;
   const youScore = obs.teams[0].score;
   const botScore = obs.teams[1].score;
 
+  const actionsHtml =
+    competitionReport?.mode === 'tournament'
+      ? `
+        <button type="button" class="btn btn-cta" data-testid="return-to-bracket-btn">
+          Ver llaves del torneo
+        </button>
+        <button type="button" class="btn btn-secondary" data-testid="back-to-menu-btn">
+          Volver al menú
+        </button>
+      `
+      : competitionReport?.mode === 'ranked'
+        ? `
+          <button type="button" class="btn btn-cta" data-testid="next-ranked-btn">
+            Siguiente rival de Ranking
+          </button>
+          <button type="button" class="btn btn-secondary" data-testid="view-standings-btn">
+            Ver tabla de Ranking
+          </button>
+          <button type="button" class="btn btn-secondary" data-testid="back-to-menu-btn">
+            Volver al menú
+          </button>
+        `
+        : `
+          <button type="button" class="btn btn-cta" data-testid="rematch-btn">
+            Revancha inmediata
+          </button>
+          <button type="button" class="btn btn-secondary" data-testid="match-over-stats-btn">
+            Ver estadísticas
+          </button>
+          <button type="button" class="btn btn-secondary" data-testid="back-to-menu-btn">
+            Volver al menú
+          </button>
+        `;
+
   container.innerHTML = `
-    <main class="match-over-screen" data-testid="match-over-screen">
+    <main
+      class="match-over-screen"
+      data-testid="match-over-screen"
+      data-competition-saved="${competitionSaved ? 'true' : 'false'}"
+    >
       ${playerWon ? renderVictoryConfetti() : ''}
       <div class="match-over-card ${playerWon ? 'is-win' : 'is-loss'}">
         <header class="match-over-header">
           <div class="match-over-kicker">Partida a ${obs.config.targetScore} puntos · ${breakdown.handsPlayed} manos</div>
           <h1>${headline}</h1>
           <div class="match-over-score" data-testid="final-score">
-            Vos <strong>${youScore}</strong> — <strong>${botScore}</strong> IA
+            Vos <strong>${youScore}</strong> — <strong>${botScore}</strong> ${competitionReport ? escapeHtml(competitionReport.opponentName) : 'IA'}
           </div>
         </header>
+
+        ${competitionReport ? renderCompetitiveBanner(competitionReport) : ''}
 
         <div class="match-over-board">
           ${renderScoreboardPanel(obs.teams, obs.config.targetScore)}
@@ -90,15 +177,7 @@ export function renderMatchOverView(
         </div>
 
         <div class="match-over-actions">
-          <button type="button" class="btn btn-cta" data-testid="rematch-btn">
-            Revancha inmediata
-          </button>
-          <button type="button" class="btn btn-secondary" data-testid="match-over-stats-btn">
-            Ver estadísticas
-          </button>
-          <button type="button" class="btn btn-secondary" data-testid="back-to-menu-btn">
-            Volver al menú
-          </button>
+          ${actionsHtml}
         </div>
       </div>
     </main>
@@ -112,5 +191,14 @@ export function renderMatchOverView(
   });
   container.querySelector('[data-testid="back-to-menu-btn"]')?.addEventListener('click', () => {
     callbacks.onBackToMenu();
+  });
+  container.querySelector('[data-testid="next-ranked-btn"]')?.addEventListener('click', () => {
+    callbacks.onNextRankedMatch?.();
+  });
+  container.querySelector('[data-testid="view-standings-btn"]')?.addEventListener('click', () => {
+    callbacks.onViewStandings?.();
+  });
+  container.querySelector('[data-testid="return-to-bracket-btn"]')?.addEventListener('click', () => {
+    callbacks.onReturnToBracket?.();
   });
 }

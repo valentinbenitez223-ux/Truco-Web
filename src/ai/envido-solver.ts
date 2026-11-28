@@ -51,55 +51,67 @@ interface OppEnvidoPolicy {
 
 /**
  * Estimates opponent's response probabilities given their hypothetical Envido score `s`
- * and the current chain, calibrated by OpponentModel.
+ * and the current chain, calibrated by OpponentModel and actual score / faltaPts.
  */
 function getOpponentEnvidoResponsePolicy(
-  oppScore: number,
+  oppHandEnvScore: number,
   chain: readonly EnvidoCall[],
   oppIsMano: boolean,
   oppModel: OpponentModelStats,
   oppTrailing: boolean,
   faltaPts: number,
+  myScore: number,
+  oppScore: number,
+  targetScore: 15 | 30,
 ): OppEnvidoPolicy {
   const spec = getEnvidoChainSpec(chain)!;
   const raises = getAllowedEnvidoRaises(chain);
 
   const manoBonus = oppIsMano ? 1.0 : 0.0;
-  const effectiveScore = oppScore + manoBonus;
+  const effectiveScore = oppHandEnvScore + manoBonus;
 
   const isFalta = spec.wantPoints === 'FALTA';
   const stakeCenter = isFalta
-    ? faltaPts >= 15
-      ? 28.2
-      : faltaPts >= 6
-        ? 27.5
-        : 26.5
+    ? faltaPts <= 2
+      ? 23.8
+      : faltaPts <= 4
+        ? 25.0
+        : faltaPts <= 8
+          ? 26.5
+          : 28.0
     : spec.wantPoints >= 5
       ? 27.2
       : spec.wantPoints >= 3
         ? 25.8
         : 24.4;
 
-  // Fold adjustment from opponent's observed fold rate around neutral 0.36
+  // Stronger fold shift calibrated from OpponentModel
   const foldShift = isFalta
-    ? clamp((oppModel.envidoFoldRate - 0.36) * 2.0, -1.0, 0.8)
-    : clamp((oppModel.envidoFoldRate - 0.36) * 3.5, -1.6, 1.4);
+    ? clamp((oppModel.envidoFoldRate - 0.36) * 3.2, -1.5, 1.2)
+    : clamp((oppModel.envidoFoldRate - 0.36) * 4.5, -2.2, 2.0);
   const trailingAgg = oppTrailing ? oppModel.trailingAggression : 1.0;
 
-  let pFold = 1 - sigmoid((effectiveScore - (stakeCenter + foldShift)) * 1.35);
-  // Sticky or bluffy opponents fold slightly less
-  pFold = clamp(pFold * (1 - oppModel.observedBluffRate * 0.2), 0.02, 0.97);
+  // When opponent is 1-2 points from losing the match if they fold, they stretch slightly to survive
+  const oppMustDefend = myScore + spec.declinePoints >= targetScore ? 1.0 : 0.0;
+  const oppMatchPointAgg = oppScore >= targetScore - 2 ? 0.5 : 0.0;
+
+  let pFold = 1 - sigmoid((effectiveScore - (stakeCenter + foldShift - oppMustDefend)) * 1.35);
+  pFold = clamp(pFold * (1 - oppModel.observedEnvidoBluffRate * 0.28), 0.02, 0.97);
 
   const stayProb = 1 - pFold;
   const raiseWeights: { call: EnvidoCall; prob: number }[] = [];
   let totalRaise = 0;
 
   for (const r of raises) {
-    const raiseCenter = r === 'FALTA_ENVIDO' ? 31.2 : r === 'REAL_ENVIDO' ? 29.2 : 27.5;
+    const raiseCenter =
+      (r === 'FALTA_ENVIDO' ? (faltaPts <= 4 ? 27.8 : 31.0) : r === 'REAL_ENVIDO' ? 29.0 : 27.3) -
+      oppMatchPointAgg;
     const baseRaise = sigmoid((effectiveScore - raiseCenter) * 1.1) * 0.6 * trailingAgg;
     const bluffRaise =
-      oppScore <= 22 ? oppModel.observedBluffRate * 0.12 * (r === 'ENVIDO' ? 1 : 0.35) : 0;
-    const pR = clamp(baseRaise + bluffRaise, 0.0, 0.7);
+      oppHandEnvScore <= 23
+        ? oppModel.observedEnvidoBluffRate * 0.22 * (r === 'ENVIDO' ? 1 : 0.4)
+        : 0;
+    const pR = clamp(baseRaise + bluffRaise, 0.0, 0.72);
     raiseWeights.push({ call: r, prob: pR });
     totalRaise += pR;
   }
@@ -257,6 +269,9 @@ export function solveEnvidoDecision(
         oppModel,
         oppTrailing,
         faltaPts,
+        myScore,
+        oppScore,
+        targetScore,
       );
       foldMass += w * pol.pFold;
       acceptMass += w * pol.pAccept;
@@ -334,6 +349,11 @@ export function solveEnvidoDecision(
       ? 0.035
       : 0;
 
+  const isClincherFalta = faltaPts <= 3 && myScore + faltaPts >= targetScore;
+  const oppIsEnvidoManiac =
+    oppModel.observedEnvidoBluffRate >= 0.28 || oppModel.envidoCallRate >= 0.58;
+  const oppIsEnvidoNit = oppModel.envidoFoldRate >= 0.48;
+
   // Phase 1: Responding to opponent's Envido call (L5 Expectimax)
   if (obs.phase === 'AWAITING_ENVIDO_RESPONSE') {
     const chain = obs.envido.chain;
@@ -343,8 +363,13 @@ export function solveEnvidoDecision(
     const evAccept = evalShowdown(wantPts, envDist);
     const evReject = computeUtilityDelta(myScore, oppScore, 0, spec.declinePoints, targetScore, utilMode);
 
-    // Apply personality callThresholdShift properly scaled to dp_exact utility
-    const callShiftBias = -profile.callThresholdShift * 0.025;
+    // Protect clincher Falta calls (1-2 pts to win match) from spurious negative personality shift
+    const shiftScale = isClincherFalta ? 0.006 : 0.025;
+    const maniacCallBoost = oppIsEnvidoManiac
+      ? clamp((oppModel.observedEnvidoBluffRate - 0.22) * 0.04 + (oppModel.envidoCallRate - 0.5) * 0.03, 0, 0.03)
+      : 0;
+    const callShiftBias = -profile.callThresholdShift * shiftScale + maniacCallBoost;
+
     let bestAction: Action =
       evAccept + callShiftBias >= evReject
         ? legal.find((a) => a.type === 'ACCEPT_ENVIDO')!
@@ -355,16 +380,23 @@ export function solveEnvidoDecision(
     for (const r of raises) {
       const act = legal.find((a) => a.type === envidoCallAction(r, obs.viewerSeatId).type);
       if (!act) continue;
-      // Never escalate to Real/Falta Envido with garbage unless opponent is at match point
-      if (r === 'FALTA_ENVIDO' && myEnvScore < 28 && oppScore < targetScore - 4) continue;
-      if (r === 'REAL_ENVIDO' && myEnvScore < 26) continue;
-      if (r === 'ENVIDO' && myEnvScore < 24 && profile.bluffRate <= 1.25) continue;
+
+      const faltaFloor = isClincherFalta ? (iAmMano ? 27 : 28) : 28;
+      const realFloor = oppIsEnvidoManiac ? (iAmMano ? 25 : 26) : 26;
+      const envFloor = oppIsEnvidoManiac ? 23 : 24;
+
+      if (r === 'FALTA_ENVIDO' && myEnvScore < faltaFloor && oppScore < targetScore - 4) continue;
+      if (r === 'REAL_ENVIDO' && myEnvScore < realFloor) continue;
+      if (r === 'ENVIDO' && myEnvScore < envFloor && profile.bluffRate <= 1.25) continue;
 
       const nextChain = [...chain, r];
       let evRaise = evalAfterMyCall(nextChain, envDist, 1);
 
       if (r === 'FALTA_ENVIDO') {
         evRaise -= faltaVariancePenalty;
+        if (isClincherFalta && myEnvScore >= (iAmMano ? 28 : 29)) {
+          evRaise += 0.012;
+        }
       }
 
       const aggBonus = (profile.aggression - 1) * 0.008;
@@ -397,18 +429,21 @@ export function solveEnvidoDecision(
   let bestCall: Action | null = null;
   let bestCallEv = 0;
 
-  // Mixed/polarized bluff frequency for weak Envido (< 24 Mano, < 25 Pie) to avoid exploitable 100% bluffing
-  const valueFloor = iAmMano ? 24 : 25;
+  const valueFloor = oppIsEnvidoManiac ? (iAmMano ? 23 : 24) : iAmMano ? 24 : 25;
   const isWeakEnvido = myEnvScore < valueFloor;
+  const nitBluffProb = oppIsEnvidoNit
+    ? clamp(0.18 + (oppModel.envidoFoldRate - 0.48) * 0.65, 0.18, 0.38)
+    : 0;
+  const baseBluffProb =
+    profile.bluffRate > 1.25
+      ? 0.16 * profile.bluffRate
+      : profile.bluffRate >= 0.85
+        ? (iAmMano && myEnvScore >= 20 ? 0.09 : 0.03) * profile.bluffRate
+        : 0.01;
   const allowWeakBluff =
     isWeakEnvido &&
-    oppModel.envidoFoldRate >= 0.36 &&
-    rng() <
-      (profile.bluffRate > 1.25
-        ? 0.16 * profile.bluffRate
-        : profile.bluffRate >= 0.85
-          ? (iAmMano && myEnvScore >= 20 ? 0.08 : 0.02) * profile.bluffRate
-          : 0.01);
+    (oppModel.envidoFoldRate >= 0.36 || oppIsEnvidoNit) &&
+    rng() < Math.max(baseBluffProb, iAmMano || myEnvScore >= 20 ? nitBluffProb * profile.bluffRate : 0);
 
   for (const act of callActions) {
     const call: EnvidoCall =
@@ -418,21 +453,27 @@ export function solveEnvidoDecision(
           ? 'REAL_ENVIDO'
           : 'FALTA_ENVIDO';
 
-    if (call === 'FALTA_ENVIDO' && myEnvScore < 29 && oppScore < targetScore - 4) continue;
-    if (call === 'REAL_ENVIDO' && myEnvScore < 27) continue;
+    const faltaOpenFloor = isClincherFalta ? (iAmMano ? 27 : 28) : 29;
+    const realOpenFloor = oppIsEnvidoManiac ? (iAmMano ? 26 : 27) : 27;
+
+    if (call === 'FALTA_ENVIDO' && myEnvScore < faltaOpenFloor && oppScore < targetScore - 4) continue;
+    if (call === 'REAL_ENVIDO' && myEnvScore < realOpenFloor) continue;
     if (call === 'ENVIDO' && isWeakEnvido && !allowWeakBluff) continue;
 
     let ev = evalAfterMyCall([call], envDist, 1);
 
     if (call === 'FALTA_ENVIDO') {
       ev -= faltaVariancePenalty;
+      if (isClincherFalta && myEnvScore >= (iAmMano ? 28 : 29)) {
+        // Clincher Falta caps downside at faltaPts and prevents opponent escalating Envido+Real
+        ev += 0.015;
+      }
     }
 
     if (isWeakEnvido && allowWeakBluff && call === 'ENVIDO') {
-      ev = Math.max(ev, 0.012);
+      ev = Math.max(ev, 0.014);
     }
 
-    // Personality aggression adjustment scaled to dp_exact
     ev += (profile.aggression - 1) * 0.006 - profile.callThresholdShift * 0.02;
 
     if (ev > bestCallEv) {
@@ -441,7 +482,6 @@ export function solveEnvidoDecision(
     }
   }
 
-  // Require positive utility threshold to initiate Envido (especially when interrupting Truco)
   const minThreshold = obs.phase === 'AWAITING_TRUCO_RESPONSE' ? 0.005 : 0.002;
   if (bestCall && bestCallEv > minThreshold) {
     return bestCall;

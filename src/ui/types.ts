@@ -1,7 +1,9 @@
 import { SeatId } from '../engine/index.js';
 import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 
-export type ScreenId = 'setup' | 'table' | 'match_over';
+export type ScreenId = 'setup' | 'tournament' | 'table' | 'match_over';
+
+export type SetupTab = 'quick' | 'ranked' | 'tournaments';
 
 export type ActiveModal =
   | 'none'

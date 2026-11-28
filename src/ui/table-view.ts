@@ -16,6 +16,11 @@ import {
   TableAnimationHints,
 } from './types.js';
 
+export interface TableCompetitiveInfo {
+  readonly modeBadge: string;
+  readonly playerLabel: string;
+}
+
 export interface TableCallbacks {
   readonly onAction: (action: Action) => void;
   readonly onOpenMazoConfirm: () => void;
@@ -23,6 +28,14 @@ export interface TableCallbacks {
   readonly onOpenHelp: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenScoreboard: () => void;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function renderSpeakerIconSvg(soundEnabled: boolean): string {
@@ -208,6 +221,7 @@ export function renderTableView(
   persistedSeq: number,
   animHints: TableAnimationHints,
   callbacks: TableCallbacks,
+  competitiveInfo: TableCompetitiveInfo | null = null,
 ): void {
   const seatOpp = obs.seats[1];
   const oppBacks = Array.from({ length: seatOpp?.cardsRemaining ?? 0 }, () =>
@@ -268,6 +282,11 @@ export function renderTableView(
   const isPlayerBubbleFresh =
     playerBubble !== null && playerBubble.seq === animHints.freshPlayerBubbleSeq;
 
+  const modeBadgeHtml = competitiveInfo
+    ? `<span class="comp-mode-badge" data-testid="match-mode-badge">${escapeHtml(competitiveInfo.modeBadge)}</span>`
+    : '';
+  const selfLabel = competitiveInfo ? escapeHtml(competitiveInfo.playerLabel) : 'Vos';
+
   container.innerHTML = `
     <div
       class="table-layout"
@@ -322,7 +341,8 @@ export function renderTableView(
           aria-label="Zona del rival"
         >
           <div class="player-tag">
-            <span class="seat-name" data-testid="opponent-label">${rivalLabel}</span>
+            ${modeBadgeHtml}
+            <span class="seat-name" data-testid="opponent-label">${escapeHtml(rivalLabel)}</span>
             ${obs.manoSeatId === 1 ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
           </div>
           <div class="opp-cards" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">
@@ -368,7 +388,7 @@ export function renderTableView(
           aria-label="Tu mano"
         >
           <div class="player-tag self-tag">
-            <span class="seat-name">Vos</span>
+            <span class="seat-name">${selfLabel}</span>
             ${obs.manoSeatId === 0 ? '<span class="mano-badge" data-testid="mano-badge-you">MANO</span>' : ''}
           </div>
           <div

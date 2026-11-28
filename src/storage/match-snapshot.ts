@@ -1,5 +1,6 @@
 import { MatchPhase } from '../engine/index.js';
 import { isDifficultyId, isPersonalityId } from '../ai/index.js';
+import { isValidActiveMatchContext } from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
 import { isBotSpeed, isFaltaEnvidoMode, isFlorScoringMode } from './preferences.js';
 import { ActiveMatchSnapshot, STORAGE_SCHEMA_VERSION } from './types.js';
@@ -184,6 +185,9 @@ export function isValidActiveMatchSnapshot(raw: unknown): raw is ActiveMatchSnap
     typeof raw.matchSeed !== 'number' ||
     !Number.isFinite(raw.matchSeed)
   ) {
+    return false;
+  }
+  if (raw.matchContext !== undefined && !isValidActiveMatchContext(raw.matchContext)) {
     return false;
   }
   return true;

@@ -1,6 +1,7 @@
 import { PlayerObservation, Suit } from '../engine/index.js';
 import { getDifficultySpec, getPersonalitySpec } from '../ai/index.js';
 import { BotSpeed } from '../ai/types.js';
+import { CompetitiveMode } from '../competition/index.js';
 import { PwaUiState } from '../pwa/register-sw.js';
 import { MatchHistoryEntry, StatsSummary } from '../storage/index.js';
 import { renderSuitIconSvg } from './card-svg.js';
@@ -47,6 +48,14 @@ export interface ModalCallbacks {
   readonly onConfirmMazo: () => void;
   readonly onExportBackup: () => void;
   readonly onImportBackupFile: (file: File) => void;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function renderHelpBody(): string {
@@ -107,10 +116,18 @@ function renderHelpBody(): string {
   `;
 }
 
-function renderSettingsBody(settings: UiSettings, inMatch: boolean, pwaState: PwaUiState): string {
+function renderSettingsBody(
+  settings: UiSettings,
+  inMatch: boolean,
+  pwaState: PwaUiState,
+  activeMatchMode: CompetitiveMode,
+  activeRivalSummary?: string,
+): string {
   const diffName = getDifficultySpec(settings.difficulty).name;
   const persName = getPersonalitySpec(settings.personality).name;
-  const rivalSummary = `IA · ${diffName} (${persName})`;
+  const rivalSummary = activeRivalSummary
+    ? escapeHtml(activeRivalSummary)
+    : `IA · ${diffName} (${persName})`;
   const volumePercent = Math.round(settings.soundVolume * 100);
 
   const installRow = pwaState.canPromptInstall
@@ -139,12 +156,27 @@ function renderSettingsBody(settings: UiSettings, inMatch: boolean, pwaState: Pw
     `
       : '';
 
+  const isCompetitive = inMatch && (activeMatchMode === 'ranked' || activeMatchMode === 'tournament');
+  const abandonWarning =
+    activeMatchMode === 'tournament'
+      ? '<p class="competitive-abandon-note" data-testid="competitive-abandon-note">En Torneo no se puede reiniciar: abandonar cuenta como derrota, afecta tu Elo y te elimina de la copa.</p>'
+      : activeMatchMode === 'ranked'
+        ? '<p class="competitive-abandon-note" data-testid="competitive-abandon-note">En Modo Ranking no se puede reiniciar: abandonar cuenta como derrota y descuenta puntos de Elo.</p>'
+        : '';
+
   const matchActions = inMatch
     ? `
-      <div class="settings-actions">
-        <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
-        <button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>
-        <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">Abandonar partida</button>
+      <div class="settings-actions-wrap">
+        ${abandonWarning}
+        <div class="settings-actions">
+          <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
+          ${
+            isCompetitive
+              ? ''
+              : '<button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>'
+          }
+          <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">${isCompetitive ? 'Abandonar (derrota)' : 'Abandonar partida'}</button>
+        </div>
       </div>
     `
     : '';
@@ -283,6 +315,8 @@ export function renderModal(
   backupFeedback: BackupFeedback,
   pwaState: PwaUiState,
   callbacks: ModalCallbacks,
+  activeMatchMode: CompetitiveMode = 'quick',
+  activeRivalSummary?: string,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -301,7 +335,13 @@ export function renderModal(
       break;
     case 'settings':
       title = 'Ajustes';
-      body = renderSettingsBody(settings, obs !== null, pwaState);
+      body = renderSettingsBody(
+        settings,
+        obs !== null,
+        pwaState,
+        activeMatchMode,
+        activeRivalSummary,
+      );
       break;
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
