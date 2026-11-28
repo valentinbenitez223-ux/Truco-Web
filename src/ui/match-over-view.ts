@@ -179,7 +179,7 @@ export function renderMatchOverView(
         <div class="match-over-stats-summary" data-testid="match-over-stats-summary">
           <span>Racha actual: <strong>${stats.currentStreak}</strong></span>
           <span>Mejor racha: <strong>${stats.bestStreak}</strong></span>
-          <span>Historial: <strong>${stats.wins}G – ${stats.losses}P</strong></span>
+          <span>Récord G–P: <strong>${stats.wins}–${stats.losses}</strong></span>
         </div>
 
         <div class="match-over-actions">

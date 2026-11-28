@@ -16,7 +16,13 @@
 
   --chrome-bg: #130e0c;
   --chrome-elevated: #1e1613;
-  --chrome-border: rgba(242, 201, 92, 0.24);
+  --chrome-border: rgba(242, 201, 92, 0.2);
+
+  /* 3-level hierarchy surfaces and borders */
+  --surface-panel: #15100d;
+  --surface-elevated: #1f1713;
+  --border-subtle: rgba(240, 195, 81, 0.16);
+  --border-gold-muted: rgba(240, 195, 81, 0.36);
 
   --felt-center: #16593f;
   --felt-mid: #0d3a28;
@@ -26,7 +32,7 @@
   --felt-border: rgba(242, 201, 92, 0.34);
 
   --text-primary: #f7f4ec;
-  --text-muted: #d0c7b4;
+  --text-muted: #d2c8b4;
   --text-dark: #140d07;
 
   --accent-gold: #f0c351;
@@ -85,6 +91,10 @@
   --chrome-bg: #050709;
   --chrome-elevated: #0e1318;
   --chrome-border: #ffe14d;
+  --surface-panel: #080a0c;
+  --surface-elevated: #0e1318;
+  --border-subtle: rgba(255, 225, 77, 0.55);
+  --border-gold-muted: #ffe14d;
 
   --felt-center: #0c231a;
   --felt-mid: #071710;

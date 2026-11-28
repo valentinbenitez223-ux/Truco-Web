@@ -7,7 +7,9 @@ import {
 } from '../ai/index.js';
 import { DifficultyId, PersonalityId } from '../ai/types.js';
 import {
+  calculateMatchEloChange,
   getDivisionForElo,
+  getDivisionProgress,
   getHumanParticipant,
   getParticipantById,
   getParticipantRank,
@@ -20,7 +22,12 @@ import {
 import { PwaUiState } from '../pwa/register-sw.js';
 import { ActiveMatchSnapshot } from '../storage/index.js';
 import { renderCardSvg } from './card-svg.js';
-import { renderOfflineBadge } from './pwa-ui.js';
+import {
+  bindFormatSelectorListeners,
+  escapeHtml,
+  renderFormatSelectors,
+  renderSetupSharedHeader,
+} from './setup-components.js';
 import { SetupTab, UiSettings } from './types.js';
 
 export interface TournamentDraftConfig {
@@ -55,49 +62,21 @@ const HERO_CARDS: readonly Card[] = [
   { id: '7_espada', suit: 'espada', rank: 7 },
 ];
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function renderDeltaChip(delta: number): string {
+function renderTrendCell(delta: number): string {
   if (delta > 0) {
-    return `<span class="elo-delta is-up">▲ +${delta}</span>`;
+    return `<td class="col-trend"><span class="elo-delta is-up">▲+${delta}</span></td>`;
   }
   if (delta < 0) {
-    return `<span class="elo-delta is-down">▼ ${delta}</span>`;
+    return `<td class="col-trend"><span class="elo-delta is-down">▼${delta}</span></td>`;
   }
-  return '<span class="elo-delta is-flat">–</span>';
-}
-
-function renderStatsIconSvg(): string {
-  return `
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M4 20h16"></path>
-      <rect x="6" y="12" width="3" height="5" rx="0.8"></rect>
-      <rect x="11" y="7" width="3" height="10" rx="0.8"></rect>
-      <rect x="16" y="4" width="3" height="13" rx="0.8"></rect>
-    </svg>
-  `;
-}
-
-function renderGearIconSvg(): string {
-  return `
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3"></circle>
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.08H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-    </svg>
-  `;
+  return '<td class="col-trend" aria-label="Sin cambio"></td>';
 }
 
 function renderCupTrophySvg(tier: TournamentSize): string {
   const star = tier === 32 ? '★' : tier === 16 ? '✦' : '•';
   return `
     <span class="cup-badge-icon" aria-hidden="true">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M6 4h12v5a6 6 0 0 1-12 0V4z"></path>
         <path d="M6 6H3.5a1.5 1.5 0 0 0 0 3H6"></path>
         <path d="M18 6h2.5a1.5 1.5 0 0 1 0 3H18"></path>
@@ -114,6 +93,10 @@ function renderQuickTabBody(
   settings: UiSettings,
   pausedMatch: ActiveMatchSnapshot | null,
 ): string {
+  const heroFanHtml = HERO_CARDS.map(
+    (card, i) => `<div class="hero-card hero-card-${i}">${renderCardSvg(card)}</div>`,
+  ).join('');
+
   const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
     const spec = DIFFICULTY_SPECS[id];
     return `<option value="${id}" ${settings.difficulty === id ? 'selected' : ''}>${spec.name}</option>`;
@@ -127,49 +110,25 @@ function renderQuickTabBody(
   const activePersSpec = PERSONALITY_SPECS[settings.personality];
 
   const startButtonLabel = pausedMatch ? 'Nueva partida rápida' : 'Jugar ahora';
-  const startButtonClass = pausedMatch ? 'btn btn-cta is-compact-cta' : 'btn btn-cta';
+  const startButtonClass = pausedMatch
+    ? 'btn btn-cta quick-main-cta is-compact-cta'
+    : 'btn btn-cta quick-main-cta';
 
   return `
     <form class="setup-form" data-testid="setup-form">
-      <div class="quick-rules-row">
-        <fieldset class="setup-field">
-          <legend>Puntaje</legend>
-          <div class="segmented" role="group" aria-label="Puntaje objetivo">
-            <button
-              type="button"
-              class="seg-btn ${config.targetScore === 15 ? 'is-selected' : ''}"
-              data-testid="target-15"
-              aria-pressed="${config.targetScore === 15 ? 'true' : 'false'}"
-            >15 pts</button>
-            <button
-              type="button"
-              class="seg-btn ${config.targetScore === 30 ? 'is-selected' : ''}"
-              data-testid="target-30"
-              aria-pressed="${config.targetScore === 30 ? 'true' : 'false'}"
-            >30 pts</button>
-          </div>
-        </fieldset>
-
-        <fieldset class="setup-field">
-          <legend>Flor</legend>
-          <div class="segmented" role="group" aria-label="Modalidad de Flor">
-            <button
-              type="button"
-              class="seg-btn ${!config.withFlor ? 'is-selected' : ''}"
-              data-testid="flor-off"
-              aria-pressed="${!config.withFlor ? 'true' : 'false'}"
-            >Sin Flor</button>
-            <button
-              type="button"
-              class="seg-btn ${config.withFlor ? 'is-selected' : ''}"
-              data-testid="flor-on"
-              aria-pressed="${config.withFlor ? 'true' : 'false'}"
-            >Con Flor</button>
-          </div>
-        </fieldset>
+      <div class="quick-card-banner" aria-hidden="true">
+        <div class="setup-hero-fan">${heroFanHtml}</div>
+        <div class="quick-banner-copy">
+          <span class="quick-banner-title">Mano a mano</span>
+          <span class="quick-banner-sub">Reglamento oficial ASART</span>
+        </div>
       </div>
 
-      <div class="quick-rival-box">
+      <div class="setup-panel-card">
+        ${renderFormatSelectors(config.targetScore, config.withFlor)}
+      </div>
+
+      <div class="setup-panel-card quick-rival-box">
         <div class="setup-ai-grid">
           <div class="setup-field">
             <label for="difficulty-select">Dificultad</label>
@@ -194,14 +153,22 @@ function renderQuickTabBody(
           </div>
         </div>
 
-        <div class="rival-desc-card">
-          <p class="rival-desc-line" data-testid="difficulty-desc">
-            <strong>${activeDiffSpec.name}:</strong> ${activeDiffSpec.description}
-          </p>
-          <p class="rival-desc-sub" data-testid="personality-desc">
-            <strong>Estilo ${activePersSpec.name}:</strong> ${activePersSpec.description}
-          </p>
-        </div>
+        <details class="rival-info-disclosure">
+          <summary class="rival-summary-line">
+            <span class="rival-summary-text">
+              <strong>${activeDiffSpec.name} · ${activePersSpec.name}:</strong> ${activeDiffSpec.description}
+            </span>
+            <span class="rival-summary-toggle" aria-hidden="true">Detalle ▾</span>
+          </summary>
+          <div class="rival-disclosure-body">
+            <p class="rival-desc-line" data-testid="difficulty-desc">
+              <strong>${activeDiffSpec.name}:</strong> ${activeDiffSpec.description}
+            </p>
+            <p class="rival-desc-sub" data-testid="personality-desc">
+              <strong>Estilo ${activePersSpec.name}:</strong> ${activePersSpec.description}
+            </p>
+          </div>
+        </details>
       </div>
 
       <div class="setup-footer-actions">
@@ -215,8 +182,9 @@ function renderQuickTabBody(
 
 function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
   const human = getHumanParticipant(league);
-  const div = getDivisionForElo(human.elo);
   const rank = getParticipantRank(league, human.playerId);
+  const divProgress = getDivisionProgress(human.elo);
+
   const rival =
     getParticipantById(league, league.nextOpponentId) ??
     league.participants.find((p) => !p.isHuman)!;
@@ -228,10 +196,32 @@ function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
     ? PERSONALITY_SPECS[rival.botConfig.personality].name
     : 'Equilibrado';
 
+  const winEloResult = calculateMatchEloChange(
+    human.elo,
+    human.matchesPlayed,
+    rival.elo,
+    rival.matchesPlayed,
+    'A',
+  );
+  const lossEloResult = calculateMatchEloChange(
+    human.elo,
+    human.matchesPlayed,
+    rival.elo,
+    rival.matchesPlayed,
+    'B',
+  );
+  const winSign = winEloResult.deltaA >= 0 ? '+' : '';
+  const lossSign = lossEloResult.deltaA <= 0 ? '' : '-';
+
+  const progressCopy = divProgress.next
+    ? `Faltan <strong>${divProgress.pointsToNext} Elo</strong> para ${divProgress.next.name}`
+    : `Categoría máxima · ${divProgress.current.name}`;
+
   const standings = getSortedStandings(league);
+  const showTrendCol = standings.some((p) => p.lastEloDelta !== 0);
+
   const rowsHtml = standings
     .map((p, idx) => {
-      const pDiv = getDivisionForElo(p.elo);
       const rowClass = p.isHuman ? 'is-human-row' : '';
       const rowTestId = p.isHuman ? 'data-testid="standings-human-row"' : '';
       const cups =
@@ -242,9 +232,9 @@ function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
         <tr class="${rowClass}" ${rowTestId}>
           <td class="col-pos">${idx + 1}</td>
           <td class="col-name">${escapeHtml(p.displayName)} ${cups}</td>
-          <td class="col-div"><span class="div-pill div-${pDiv.id}">${pDiv.badgeSymbol} ${pDiv.name}</span></td>
           <td class="col-rec">${p.wins}–${p.losses}</td>
-          <td class="col-elo"><strong>${p.elo}</strong> ${renderDeltaChip(p.lastEloDelta)}</td>
+          <td class="col-elo"><strong>${p.elo}</strong></td>
+          ${showTrendCol ? renderTrendCell(p.lastEloDelta) : ''}
         </tr>
       `;
     })
@@ -252,63 +242,66 @@ function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
 
   return `
     <section class="ranked-panel" data-testid="ranked-panel">
-      <div class="player-profile-card is-compact">
-        <div class="profile-top-row">
-          <div class="profile-name-field is-inline">
-            <label for="player-name-input" class="sr-only">Tu apodo</label>
-            <input
-              id="player-name-input"
-              type="text"
-              maxlength="24"
-              class="player-name-input"
-              data-testid="player-name-input"
-              value="${escapeHtml(league.humanDisplayName)}"
-              aria-label="Nombre de jugador"
-              placeholder="Tu apodo"
-            />
+      <div class="ranked-stats-card">
+        <div class="ranked-stats-grid">
+          <div class="ranked-stat-item">
+            <span class="stat-label">Puesto</span>
+            <strong class="stat-value" data-testid="ranked-player-pos">#${rank} / 32</strong>
           </div>
-          <div class="profile-elo-inline">
-            <span class="div-pill div-${div.id}" data-testid="ranked-player-division">${div.badgeSymbol} ${div.name}</span>
-            <span class="profile-elo-num" data-testid="ranked-player-elo">${human.elo} Elo</span>
+          <div class="ranked-stat-item">
+            <span class="stat-label">Elo máx.</span>
+            <strong class="stat-value">${human.peakElo}</strong>
+          </div>
+          <div class="ranked-stat-item">
+            <span class="stat-label">Récord G–P</span>
+            <strong class="stat-value">${human.wins}–${human.losses}</strong>
+          </div>
+          <div class="ranked-stat-item">
+            <span class="stat-label">Copas</span>
+            <strong class="stat-value">${human.tournamentsWon}</strong>
           </div>
         </div>
-        <div class="profile-metrics-row">
-          <span>Puesto <strong data-testid="ranked-player-pos">#${rank} / 32</strong></span>
-          <span>Máx <strong>${human.peakElo}</strong></span>
-          <span><strong>${human.wins}G – ${human.losses}P</strong></span>
-          <span>Copas <strong>${human.tournamentsWon}</strong></span>
+
+        <div class="elo-progress-block" data-testid="elo-progress-bar">
+          <div class="elo-progress-head">
+            <span class="elo-progress-current">${divProgress.current.badgeSymbol} ${divProgress.current.name}</span>
+            <span class="elo-progress-copy">${progressCopy}</span>
+            ${
+              divProgress.next
+                ? `<span class="elo-progress-next">${divProgress.next.badgeSymbol} ${divProgress.next.name}</span>`
+                : ''
+            }
+          </div>
+          <div
+            class="elo-progress-track"
+            role="progressbar"
+            aria-label="Progreso hacia la siguiente categoría"
+            aria-valuenow="${divProgress.progressPercent}"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div class="elo-progress-fill" style="width:${divProgress.progressPercent}%"></div>
+          </div>
         </div>
       </div>
 
-      <div class="ranked-challenge-card is-compact">
+      <div class="ranked-challenge-card">
         <div class="challenge-header">
-          <div>
+          <div class="challenge-rival-info">
             <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
             <div class="challenge-match-elo">${escapeHtml(rival.displayName)} · ${rival.elo} Elo</div>
+            <div class="challenge-rival-style">${rivalDiff} · ${rivalPers}</div>
           </div>
-          <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiff} · ${rivalPers}</span>
+          <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiv.name}</span>
         </div>
 
-        <div class="format-chips-row">
-          <button
-            type="button"
-            class="format-chip-btn"
-            data-testid="ranked-toggle-target"
-            aria-label="Cambiar puntaje objetivo de Ranking (actual: ${config.targetScore} puntos)"
-          >
-            <span>${config.targetScore} pts</span>
-            <span class="chip-swap-icon" aria-hidden="true">⇄</span>
-          </button>
-          <button
-            type="button"
-            class="format-chip-btn"
-            data-testid="ranked-toggle-flor"
-            aria-label="Cambiar modalidad de Flor en Ranking (actual: ${config.withFlor ? 'Con Flor' : 'Sin Flor'})"
-          >
-            <span>${config.withFlor ? 'Con Flor' : 'Sin Flor'}</span>
-            <span class="chip-swap-icon" aria-hidden="true">⇄</span>
-          </button>
+        <div class="rival-projection-line" data-testid="ranked-elo-projection">
+          <span class="proj-win">Victoria <strong>${winSign}${winEloResult.deltaA}</strong></span>
+          <span class="proj-sep" aria-hidden="true">·</span>
+          <span class="proj-loss">Derrota <strong>${lossSign}${lossEloResult.deltaA}</strong></span>
         </div>
+
+        ${renderFormatSelectors(config.targetScore, config.withFlor)}
 
         <button type="button" class="btn btn-cta" data-testid="start-ranked-btn">
           Jugar partido de Ranking
@@ -317,18 +310,18 @@ function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
 
       <div class="standings-card">
         <div class="standings-header">
-          <h2>Tabla de la Liga (32 jugadores)</h2>
-          <span class="standings-hint">Top 32 local</span>
+          <h2>Tabla de la Liga</h2>
+          <span class="standings-hint">32 jugadores</span>
         </div>
         <div class="standings-scroll-wrap">
           <table class="standings-table" data-testid="standings-table">
             <thead>
               <tr>
-                <th>#</th>
-                <th>Jugador</th>
-                <th>División</th>
-                <th>V–D</th>
-                <th>Elo</th>
+                <th class="col-pos">#</th>
+                <th class="col-name">Jugador</th>
+                <th class="col-rec">G–P</th>
+                <th class="col-elo">Elo</th>
+                ${showTrendCol ? '<th class="col-trend" aria-label="Último cambio">Δ</th>' : ''}
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -383,11 +376,12 @@ function renderTournamentsTabBody(
   const cupOptions: readonly {
     readonly size: TournamentSize;
     readonly rounds: number;
+    readonly estMinutes: number;
     readonly bonus: number;
   }[] = [
-    { size: 8, rounds: 3, bonus: getTournamentRewardPreview(8).champion },
-    { size: 16, rounds: 4, bonus: getTournamentRewardPreview(16).champion },
-    { size: 32, rounds: 5, bonus: getTournamentRewardPreview(32).champion },
+    { size: 8, rounds: 3, estMinutes: 15, bonus: getTournamentRewardPreview(8).champion },
+    { size: 16, rounds: 4, estMinutes: 20, bonus: getTournamentRewardPreview(16).champion },
+    { size: 32, rounds: 5, estMinutes: 25, bonus: getTournamentRewardPreview(32).champion },
   ];
 
   const cupCardsHtml = cupOptions
@@ -401,8 +395,8 @@ function renderTournamentsTabBody(
         >
           ${renderCupTrophySvg(opt.size)}
           <span class="cup-card-title">Copa ${opt.size}</span>
-          <span class="cup-card-rounds">${opt.rounds} rondas</span>
-          <span class="cup-card-elo">+${opt.bonus} Elo</span>
+          <span class="cup-card-rounds">${opt.rounds} rondas · ~${opt.estMinutes} min</span>
+          <span class="cup-card-elo" title="Premio al campeón">1.º +${opt.bonus} Elo</span>
         </button>
       `,
     )
@@ -413,38 +407,26 @@ function renderTournamentsTabBody(
       ${activeCard}
 
       <div class="tournament-builder-card">
-        <h2 class="builder-title">Armar nueva Copa</h2>
+        <div class="builder-head-row">
+          <h2 class="builder-title">Armar nueva Copa</h2>
+          <span class="builder-est-badge">Duración estimada</span>
+        </div>
+
         <div class="cup-size-grid" role="group" aria-label="Tamaño del torneo">
           ${cupCardsHtml}
         </div>
 
-        <div class="reward-preview-line" data-testid="tournament-reward-preview">
-          Podio Copa ${draft.size}: <strong>Subcampeón +${rewards.runnerUp}</strong> · Semis +${rewards.semifinal}${rewards.quarterfinal > 0 ? ` · Cuartos +${rewards.quarterfinal}` : ''}
+        <div class="podium-rewards-box" data-testid="tournament-reward-preview">
+          <span class="podium-rewards-label">Podio Copa ${draft.size}</span>
+          <span class="podium-rewards-values">
+            2.º +${rewards.runnerUp} Elo · Semis +${rewards.semifinal} Elo${rewards.quarterfinal > 0 ? ` · Cuartos +${rewards.quarterfinal} Elo` : ''}
+          </span>
         </div>
 
-        <div class="format-chips-row">
-          <button
-            type="button"
-            class="format-chip-btn"
-            data-testid="tournament-toggle-target"
-            aria-label="Cambiar puntaje del torneo (actual: ${draft.targetScore} puntos)"
-          >
-            <span>${draft.targetScore} pts</span>
-            <span class="chip-swap-icon" aria-hidden="true">⇄</span>
-          </button>
-          <button
-            type="button"
-            class="format-chip-btn"
-            data-testid="tournament-toggle-flor"
-            aria-label="Cambiar modalidad de Flor del torneo (actual: ${draft.withFlor ? 'Con Flor' : 'Sin Flor'})"
-          >
-            <span>${draft.withFlor ? 'Con Flor' : 'Sin Flor'}</span>
-            <span class="chip-swap-icon" aria-hidden="true">⇄</span>
-          </button>
-        </div>
+        ${renderFormatSelectors(draft.targetScore, draft.withFlor)}
 
-        <button type="button" class="btn btn-cta" data-testid="start-tournament-btn">
-          Comenzar torneo (${draft.size} jugadores)
+        <button type="button" class="btn btn-cta tourn-start-cta" data-testid="start-tournament-btn">
+          Jugar Copa ${draft.size}
         </button>
       </div>
     </section>
@@ -463,10 +445,6 @@ export function renderSetupView(
   tournamentDraft: TournamentDraftConfig,
   callbacks: SetupCallbacks,
 ): void {
-  const heroFanHtml = HERO_CARDS.map(
-    (card, i) => `<div class="hero-card hero-card-${i}">${renderCardSvg(card)}</div>`,
-  ).join('');
-
   const human = getHumanParticipant(league);
   const humanDiv = getDivisionForElo(human.elo);
 
@@ -491,29 +469,17 @@ export function renderSetupView(
     `
     : '';
 
-  const offlineBadgeHtml = renderOfflineBadge(pwaState.isOffline);
   const hasLiveTournament =
     activeTournament !== null && activeTournament.status !== 'completed';
 
-  const heroOrHeaderHtml =
-    activeTab === 'quick'
-      ? `
-        <section class="setup-hero" aria-label="Truco Argentino">
-          <div class="setup-hero-fan" aria-hidden="true">${heroFanHtml}</div>
-          <div class="setup-hero-titles">
-            <h1>Truco Argentino</h1>
-            <p class="setup-subtitle">Mano a mano · Reglamento ASART ${offlineBadgeHtml}</p>
-          </div>
-        </section>
-      `
-      : `
-        <header class="setup-header-compact" aria-label="Truco Argentino">
-          <h1>Truco Argentino</h1>
-          <span class="setup-compact-tag">
-            ${activeTab === 'ranked' ? 'Liga · 32 jug.' : 'Copas · 8 / 16 / 32'} ${offlineBadgeHtml}
-          </span>
-        </header>
-      `;
+  const headerHtml = renderSetupSharedHeader({
+    playerName: league.humanDisplayName,
+    humanElo: human.elo,
+    humanDivision: humanDiv,
+    activeTab,
+    isOffline: pwaState.isOffline,
+    hasLiveTournament,
+  });
 
   const tabBodyHtml =
     activeTab === 'ranked'
@@ -524,107 +490,66 @@ export function renderSetupView(
 
   container.innerHTML = `
     <main class="setup-screen" data-testid="setup-screen">
-      <div class="setup-card ${activeTab !== 'quick' ? 'is-wide' : ''}">
-        <header class="setup-top-bar">
-          <button
-            type="button"
-            class="setup-profile-pill"
-            data-testid="setup-profile-pill"
-            aria-label="Ir a Ranking: ${escapeHtml(league.humanDisplayName)}, ${human.elo} Elo, división ${humanDiv.name}"
-          >
-            <span class="profile-pill-name">${escapeHtml(league.humanDisplayName)}</span>
-            <span class="profile-pill-meta">
-              <span>${human.elo} Elo</span>
-              <span class="profile-pill-div div-${humanDiv.id}">${humanDiv.badgeSymbol} ${humanDiv.name}</span>
-            </span>
-          </button>
-
-          <div class="setup-header-actions">
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Estadísticas y respaldo"
-              data-testid="open-stats-btn"
-              title="Estadísticas y respaldo"
-            >${renderStatsIconSvg()}</button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Ayuda y reglamento"
-              data-testid="help-btn"
-              title="Ayuda (H)"
-            >?</button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Configuración"
-              data-testid="setup-settings-btn"
-              title="Configuración"
-            >${renderGearIconSvg()}</button>
-          </div>
-        </header>
-
-        ${heroOrHeaderHtml}
-
-        <nav class="setup-mode-tabs" role="tablist" aria-label="Modos de juego">
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'quick' ? 'is-active' : ''}"
-            data-testid="nav-mode-quick"
-            aria-selected="${activeTab === 'quick' ? 'true' : 'false'}"
-          >Partida Rápida</button>
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'ranked' ? 'is-active' : ''}"
-            data-testid="nav-mode-ranked"
-            aria-selected="${activeTab === 'ranked' ? 'true' : 'false'}"
-          >Ranking</button>
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'tournaments' ? 'is-active' : ''}"
-            data-testid="nav-mode-tournaments"
-            aria-selected="${activeTab === 'tournaments' ? 'true' : 'false'}"
-          >Torneos${hasLiveTournament ? ' <span class="tab-dot" aria-hidden="true"></span>' : ''}</button>
-        </nav>
-
+      ${headerHtml}
+      <div class="setup-main-body">
         ${resumeBlock}
-
         ${tabBodyHtml}
-
-        <div class="setup-utility-bar" aria-label="Herramientas y aprendizaje">
-          <button type="button" class="btn btn-secondary utility-btn" data-testid="open-scorer-btn">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="6" y1="5" x2="6" y2="19"></line>
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="18" y1="5" x2="18" y2="19"></line>
-              <line x1="3" y1="9" x2="21" y2="15"></line>
-            </svg>
-            <span>Anotador</span>
-          </button>
-          <button type="button" class="btn btn-secondary utility-btn" data-testid="open-learn-btn">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-            </svg>
-            <span>Aprender</span>
-          </button>
-        </div>
       </div>
     </main>
   `;
 
-  // Unified top bar & tab switching
-  container.querySelector('[data-testid="setup-profile-pill"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('ranked');
+  // Defer name commit if pointerdown targeted another interactive element so click is not lost
+  let pointerPending = false;
+  container.addEventListener('pointerdown', (e) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      target.closest('button, select, summary, [role="tab"]') &&
+      !target.closest('[data-testid="edit-player-name-btn"]')
+    ) {
+      pointerPending = true;
+    }
   });
+  const clearPointerPending = (): void => {
+    window.setTimeout(() => {
+      pointerPending = false;
+    }, 60);
+  };
+  container.addEventListener('pointerup', clearPointerPending);
+  container.addEventListener('pointercancel', clearPointerPending);
+
+  const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
+  if (nameInput) {
+    const commitName = (): void => {
+      callbacks.onChangePlayerName(nameInput.value);
+    };
+    nameInput.addEventListener('change', () => {
+      if (pointerPending) {
+        window.setTimeout(commitName, 50);
+      } else {
+        commitName();
+      }
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitName();
+        if (nameInput.isConnected) {
+          nameInput.blur();
+        }
+      }
+    });
+  }
+
+  container.querySelector('[data-testid="edit-player-name-btn"]')?.addEventListener('click', () => {
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+  });
+
   container.querySelector('[data-testid="open-stats-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenStats();
-  });
-  container.querySelector('[data-testid="help-btn"]')?.addEventListener('click', () => {
-    callbacks.onOpenLearn();
   });
   container.querySelector('[data-testid="setup-settings-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenSettings();
@@ -649,83 +574,48 @@ export function renderSetupView(
     callbacks.onChangeTab('tournaments');
   });
 
-  // Quick Match listeners
-  container.querySelector('[data-testid="target-15"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ targetScore: 15 });
-  });
-  container.querySelector('[data-testid="target-30"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ targetScore: 30 });
-  });
-  container.querySelector('[data-testid="flor-off"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ withFlor: false });
-  });
-  container.querySelector('[data-testid="flor-on"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ withFlor: true });
-  });
-  container
-    .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
-    ?.addEventListener('change', (e) => {
-      const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
-      callbacks.onChangeDifficulty(val);
+  if (activeTab === 'quick') {
+    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateConfig(patch));
+    container
+      .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
+      ?.addEventListener('change', (e) => {
+        const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
+        callbacks.onChangeDifficulty(val);
+      });
+    container
+      .querySelector<HTMLSelectElement>('[data-testid="personality-select"]')
+      ?.addEventListener('change', (e) => {
+        const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
+        callbacks.onChangePersonality(val);
+      });
+    container.querySelector('[data-testid="setup-form"]')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      callbacks.onStartMatch();
     });
-  container
-    .querySelector<HTMLSelectElement>('[data-testid="personality-select"]')
-    ?.addEventListener('change', (e) => {
-      const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
-      callbacks.onChangePersonality(val);
+  } else if (activeTab === 'ranked') {
+    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateConfig(patch));
+    container.querySelector('[data-testid="start-ranked-btn"]')?.addEventListener('click', () => {
+      callbacks.onStartRankedMatch();
     });
-  container.querySelector('[data-testid="setup-form"]')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    callbacks.onStartMatch();
-  });
-
-  // Ranked tab listeners
-  const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
-  if (nameInput) {
-    const commitName = (): void => {
-      callbacks.onChangePlayerName(nameInput.value);
-    };
-    nameInput.addEventListener('change', commitName);
-    nameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        nameInput.blur();
-      }
+  } else {
+    container.querySelector('[data-testid="continue-tournament-btn"]')?.addEventListener('click', () => {
+      callbacks.onContinueTournament();
+    });
+    container.querySelector('[data-testid="discard-tournament-btn"]')?.addEventListener('click', () => {
+      callbacks.onDiscardTournament();
+    });
+    container.querySelector('[data-testid="tournament-size-8"]')?.addEventListener('click', () => {
+      callbacks.onUpdateTournamentDraft({ size: 8 });
+    });
+    container.querySelector('[data-testid="tournament-size-16"]')?.addEventListener('click', () => {
+      callbacks.onUpdateTournamentDraft({ size: 16 });
+    });
+    container.querySelector('[data-testid="tournament-size-32"]')?.addEventListener('click', () => {
+      callbacks.onUpdateTournamentDraft({ size: 32 });
+    });
+    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateTournamentDraft(patch));
+    container.querySelector('[data-testid="start-tournament-btn"]')?.addEventListener('click', () => {
+      callbacks.onStartTournament();
     });
   }
-  container.querySelector('[data-testid="ranked-toggle-target"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ targetScore: config.targetScore === 15 ? 30 : 15 });
-  });
-  container.querySelector('[data-testid="ranked-toggle-flor"]')?.addEventListener('click', () => {
-    callbacks.onUpdateConfig({ withFlor: !config.withFlor });
-  });
-  container.querySelector('[data-testid="start-ranked-btn"]')?.addEventListener('click', () => {
-    callbacks.onStartRankedMatch();
-  });
-
-  // Tournaments tab listeners
-  container.querySelector('[data-testid="continue-tournament-btn"]')?.addEventListener('click', () => {
-    callbacks.onContinueTournament();
-  });
-  container.querySelector('[data-testid="discard-tournament-btn"]')?.addEventListener('click', () => {
-    callbacks.onDiscardTournament();
-  });
-  container.querySelector('[data-testid="tournament-size-8"]')?.addEventListener('click', () => {
-    callbacks.onUpdateTournamentDraft({ size: 8 });
-  });
-  container.querySelector('[data-testid="tournament-size-16"]')?.addEventListener('click', () => {
-    callbacks.onUpdateTournamentDraft({ size: 16 });
-  });
-  container.querySelector('[data-testid="tournament-size-32"]')?.addEventListener('click', () => {
-    callbacks.onUpdateTournamentDraft({ size: 32 });
-  });
-  container.querySelector('[data-testid="tournament-toggle-target"]')?.addEventListener('click', () => {
-    callbacks.onUpdateTournamentDraft({ targetScore: tournamentDraft.targetScore === 15 ? 30 : 15 });
-  });
-  container.querySelector('[data-testid="tournament-toggle-flor"]')?.addEventListener('click', () => {
-    callbacks.onUpdateTournamentDraft({ withFlor: !tournamentDraft.withFlor });
-  });
-  container.querySelector('[data-testid="start-tournament-btn"]')?.addEventListener('click', () => {
-    callbacks.onStartTournament();
-  });
 }

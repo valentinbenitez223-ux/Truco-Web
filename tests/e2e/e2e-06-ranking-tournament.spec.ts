@@ -45,12 +45,43 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     });
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // Verify Quick Match CTA "Jugar ahora" is visible above the fold on 390x844
-    await page.setViewportSize({ width: 390, height: 844 });
+    // Verify Quick Match CTA "Jugar ahora" is visible without scroll on 375x667 and 390x844
+    await page.setViewportSize({ width: 375, height: 667 });
     await page.goto('/?seed=77&speed=fast');
-    const ctaBox = await page.getByTestId('start-match-btn').boundingBox();
-    expect(ctaBox).not.toBeNull();
-    expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(844);
+    const ctaBox375 = await page.getByTestId('start-match-btn').boundingBox();
+    expect(ctaBox375).not.toBeNull();
+    expect(ctaBox375!.y).toBeGreaterThanOrEqual(0);
+    expect(ctaBox375!.y + ctaBox375!.height).toBeLessThanOrEqual(667);
+
+    const headerBoxQuick = await page.getByTestId('setup-shared-header').boundingBox();
+    const tabBoxQuick = await page.getByTestId('nav-mode-quick').boundingBox();
+    expect(headerBoxQuick).not.toBeNull();
+    expect(tabBoxQuick).not.toBeNull();
+
+    // Verify zero layout shift between tabs on 375x667
+    await page.getByTestId('nav-mode-ranked').click();
+    const headerBoxRanked = await page.getByTestId('setup-shared-header').boundingBox();
+    const tabBoxRanked = await page.getByTestId('nav-mode-quick').boundingBox();
+    expect(headerBoxRanked).toEqual(headerBoxQuick);
+    expect(tabBoxRanked).toEqual(tabBoxQuick);
+
+    await page.getByTestId('nav-mode-tournaments').click();
+    const headerBoxTourn = await page.getByTestId('setup-shared-header').boundingBox();
+    const tabBoxTourn = await page.getByTestId('nav-mode-quick').boundingBox();
+    expect(headerBoxTourn).toEqual(headerBoxQuick);
+    expect(tabBoxTourn).toEqual(tabBoxQuick);
+
+    await page.getByTestId('nav-mode-quick').click();
+
+    // Verify zero overflow across 320px, 375px, 390px, 430px
+    for (const width of [320, 375, 390, 430]) {
+      await page.setViewportSize({ width, height: 667 });
+      const overflow = await page.evaluate(() => ({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      }));
+      expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
+    }
 
     await page.setViewportSize({ width: 1280, height: 720 });
     await expect(page.getByTestId('nav-mode-quick')).toHaveAttribute('aria-selected', 'true');
@@ -59,6 +90,14 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     await expect(page.getByTestId('ranked-panel')).toBeVisible();
     await expect(page.locator('[data-testid="standings-table"] tbody tr')).toHaveCount(32);
     await expect(page.getByTestId('ranked-player-elo')).toHaveText('1100 Elo');
+    await expect(page.getByTestId('elo-progress-bar')).toBeVisible();
+    await expect(page.getByTestId('ranked-elo-projection')).toContainText('Victoria +');
+    await expect(page.getByTestId('ranked-elo-projection')).toContainText('Derrota -');
+
+    const tableCols = await page
+      .locator('[data-testid="standings-table"] thead th')
+      .allTextContents();
+    expect(tableCols.map((c) => c.trim())).toEqual(['#', 'Jugador', 'G–P', 'Elo']);
 
     // Edit display name smoothly without losing focus
     const nameInput = page.getByTestId('player-name-input');
@@ -67,9 +106,9 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     await nameInput.press('Enter');
     await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
 
-    // Configure 15-pt ranked match using 1-tap format chip and start
-    await page.getByTestId('ranked-toggle-target').click();
-    await expect(page.getByTestId('ranked-toggle-target')).toContainText('15 pts');
+    // Configure 15-pt ranked match using unified segmented control and start
+    await page.getByTestId('target-15').click();
+    await expect(page.getByTestId('target-15')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('start-ranked-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
     await expect(page.getByTestId('match-mode-badge')).toHaveText('Ranking');
@@ -124,8 +163,9 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     expect(setupOverflow.scrollW).toBeLessThanOrEqual(setupOverflow.innerW);
 
     await page.getByTestId('tournament-size-8').click();
-    await page.getByTestId('tournament-toggle-target').click();
-    await expect(page.getByTestId('tournament-toggle-target')).toContainText('15 pts');
+    await expect(page.getByTestId('start-tournament-btn')).toHaveText('Jugar Copa 8');
+    await page.getByTestId('target-15').click();
+    await expect(page.getByTestId('target-15')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('start-tournament-btn').click();
 
     await expect(page.getByTestId('tournament-screen')).toBeVisible();

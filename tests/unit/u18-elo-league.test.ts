@@ -6,6 +6,7 @@ import {
   DIVISIONS,
   expectedScore,
   getDivisionForElo,
+  getDivisionProgress,
   getHumanParticipant,
   getKFactor,
   getParticipantById,
@@ -40,6 +41,25 @@ describe('U-18: Elo formula, 31-bot roster, matchmaking & live League state', ()
     expect(getDivisionForElo(1500).id).toBe('platino');
     expect(getDivisionForElo(1650).id).toBe('diamante');
     expect(getDivisionForElo(1800).id).toBe('leyenda');
+
+    // Division progress helper uses exact DIVISIONS thresholds
+    const pBronce = getDivisionProgress(525);
+    expect(pBronce.current.id).toBe('bronce');
+    expect(pBronce.next?.id).toBe('plata');
+    expect(pBronce.pointsToNext).toBe(525);
+    expect(pBronce.progressPercent).toBe(50);
+
+    const pPlata = getDivisionProgress(1100);
+    expect(pPlata.current.id).toBe('plata');
+    expect(pPlata.next?.id).toBe('oro');
+    expect(pPlata.pointsToNext).toBe(125);
+    expect(pPlata.progressPercent).toBe(Math.round(((1100 - 1050) / (1225 - 1050)) * 100));
+
+    const pLeyenda = getDivisionProgress(1800);
+    expect(pLeyenda.current.id).toBe('leyenda');
+    expect(pLeyenda.next).toBeNull();
+    expect(pLeyenda.pointsToNext).toBe(0);
+    expect(pLeyenda.progressPercent).toBe(100);
   });
 
   it('creates 32-participant league (human + 31 bots) with sorted standings and close matchmaking', () => {

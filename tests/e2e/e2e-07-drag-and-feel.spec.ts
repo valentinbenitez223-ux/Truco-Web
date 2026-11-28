@@ -17,6 +17,14 @@ test.describe('E2E-07: Drag & Drop, ritmo humano, indicador de pensamiento y glo
     await expect(page.getByTestId('table-screen')).toBeVisible();
 
     const firstCard = page.locator('[data-testid="hand-card"]:not([disabled])').first();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const card = document.querySelector('[data-testid="hand-card"]:not([disabled])');
+          return card ? card.getAnimations().every((a) => a.playState !== 'running') : false;
+        }),
+      )
+      .toBe(true);
     const cardBox = await firstCard.boundingBox();
     const feltBox = await page.getByTestId('table-felt').boundingBox();
     expect(cardBox).not.toBeNull();

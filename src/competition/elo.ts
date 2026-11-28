@@ -64,6 +64,28 @@ export function getDivisionForElo(elo: number): DivisionSpec {
   return DIVISIONS[0]!;
 }
 
+export interface DivisionProgress {
+  readonly current: DivisionSpec;
+  readonly next: DivisionSpec | null;
+  readonly pointsToNext: number;
+  readonly progressPercent: number;
+}
+
+export function getDivisionProgress(elo: number): DivisionProgress {
+  const current = getDivisionForElo(elo);
+  const currentIdx = DIVISIONS.findIndex((d) => d.id === current.id);
+  const next =
+    currentIdx >= 0 && currentIdx + 1 < DIVISIONS.length ? DIVISIONS[currentIdx + 1]! : null;
+  if (!next) {
+    return { current, next: null, pointsToNext: 0, progressPercent: 100 };
+  }
+  const pointsToNext = Math.max(0, next.minElo - elo);
+  const span = Math.max(1, next.minElo - current.minElo);
+  const rawPct = ((elo - current.minElo) / span) * 100;
+  const progressPercent = Math.max(0, Math.min(100, Math.round(rawPct)));
+  return { current, next, pointsToNext, progressPercent };
+}
+
 export function expectedScore(eloA: number, eloB: number): number {
   return 1 / (1 + Math.pow(10, (eloB - eloA) / 400));
 }
