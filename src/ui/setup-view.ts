@@ -247,6 +247,24 @@ function renderQuickTabBody(
               >No (1 pt)</button>
             </div>
           </fieldset>
+
+          <fieldset class="setup-field">
+            <legend>Permitir cantar sobre un 4 en 3.ª</legend>
+            <div class="segmented" role="group" aria-label="Permitir cantar sobre un 4 en tercera">
+              <button
+                type="button"
+                class="seg-btn ${!config.allowTrucoOnFourInThird ? 'is-selected' : ''}"
+                data-testid="four3-off"
+                aria-pressed="${!config.allowTrucoOnFourInThird ? 'true' : 'false'}"
+              >No (clásico)</button>
+              <button
+                type="button"
+                class="seg-btn ${config.allowTrucoOnFourInThird ? 'is-selected' : ''}"
+                data-testid="four3-on"
+                aria-pressed="${config.allowTrucoOnFourInThird ? 'true' : 'false'}"
+              >Sí (libre)</button>
+            </div>
+          </fieldset>
         </div>
       </details>
 
@@ -704,6 +722,12 @@ export function renderSetupView(
   });
   container.querySelector('[data-testid="mazo2-off"]')?.addEventListener('click', () => {
     callbacks.onUpdateConfig({ mazoPrimeraValeDos: false });
+  });
+  container.querySelector('[data-testid="four3-off"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ allowTrucoOnFourInThird: false });
+  });
+  container.querySelector('[data-testid="four3-on"]')?.addEventListener('click', () => {
+    callbacks.onUpdateConfig({ allowTrucoOnFourInThird: true });
   });
   container
     .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')

@@ -31,6 +31,28 @@ export function getDeclinedTrucoPoints(pendingLevel: 1 | 2 | 3): number {
   return pendingLevel;
 }
 
+function isBlockedByFourInThird(state: MatchState, seat: SeatState): boolean {
+  if (state.config.allowTrucoOnFourInThird || state.trickIndex !== 2) {
+    return false;
+  }
+  const lastCard = seat.hand[0];
+  if (seat.hand.length === 1 && lastCard && getTrucoStrength(lastCard) === 1) {
+    return true;
+  }
+  const thirdTrick = state.tricks[2];
+  if (thirdTrick) {
+    for (const play of thirdTrick.plays) {
+      if (
+        getTrucoStrength(play.card) === 1 &&
+        (play.seatId === seat.seatId || getSeatById(state.seats, play.seatId).teamId !== seat.teamId)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Checks whether the active seat in PLAYING can call or raise Truco.
  */
@@ -38,11 +60,8 @@ export function getAvailableTrucoCallInPlaying(
   state: MatchState,
   seat: SeatState,
 ): 'CALL_TRUCO' | 'CALL_RETRUCO' | 'CALL_VALE_CUATRO' | null {
-  if (!state.config.allowTrucoOnFourInThird && state.trickIndex === 2) {
-    const lastCard = seat.hand[0];
-    if (seat.hand.length === 1 && lastCard && lastCard.rank === 4) {
-      return null;
-    }
+  if (isBlockedByFourInThird(state, seat)) {
+    return null;
   }
 
   if (state.truco.level === 0) {
@@ -61,11 +80,8 @@ export function canRaiseTrucoWhileResponding(
   state: MatchState,
   seat: SeatState,
 ): 'CALL_RETRUCO' | 'CALL_VALE_CUATRO' | null {
-  if (!state.config.allowTrucoOnFourInThird && state.trickIndex === 2) {
-    const lastCard = seat.hand[0];
-    if (seat.hand.length === 1 && lastCard && lastCard.rank === 4) {
-      return null;
-    }
+  if (isBlockedByFourInThird(state, seat)) {
+    return null;
   }
   if (state.truco.pendingLevel === 1) return 'CALL_RETRUCO';
   if (state.truco.pendingLevel === 2) return 'CALL_VALE_CUATRO';

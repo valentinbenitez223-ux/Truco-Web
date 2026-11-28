@@ -72,6 +72,7 @@ export function renderMatchOverView(
   callbacks: MatchOverCallbacks,
   competitionReport: CompetitivePostMatchReport | null = null,
   competitionSaved = true,
+  rivalClosingQuote: string | null = null,
 ): void {
   const playerWon = obs.matchWinner === 0;
   const rivalTitle = competitionReport ? escapeHtml(competitionReport.opponentName) : 'la IA';
@@ -127,6 +128,11 @@ export function renderMatchOverView(
           <div class="match-over-score" data-testid="final-score">
             Vos <strong>${youScore}</strong> — <strong>${botScore}</strong> ${competitionReport ? escapeHtml(competitionReport.opponentName) : 'IA'}
           </div>
+          ${
+            rivalClosingQuote
+              ? `<blockquote class="rival-closing-quote" data-testid="rival-closing-quote">“${escapeHtml(rivalClosingQuote)}”</blockquote>`
+              : ''
+          }
         </header>
 
         ${competitionReport ? renderCompetitiveBanner(competitionReport) : ''}

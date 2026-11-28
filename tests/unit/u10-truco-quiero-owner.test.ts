@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { applyAction, getLegalActions, IllegalActionError } from '../../src/engine/index.js';
+import {
+  applyAction,
+  DEFAULT_RULES_CONFIG,
+  getLegalActions,
+  IllegalActionError,
+  toPlayerObservation,
+} from '../../src/engine/index.js';
+import { createFastSimFromObservation, getFastLegalActions } from '../../src/ai/fast-sim.js';
+import { cardIdToIndex } from '../../src/ai/hand-table.js';
 import { c, runActions, setupControlledMatch } from './helpers.js';
 
 describe('U-10: Propiedad del Quiero, rechazos de Truco y regla del 4 en tercera', () => {
@@ -135,5 +143,77 @@ describe('U-10: Propiedad del Quiero, rechazos de Truco y regla del 4 en tercera
     ).state;
     expect(trucoOnFourResponder.trickIndex).toBe(2);
     expect(getLegalActions(trucoOnFourResponder).map((a) => a.type)).not.toContain('CALL_RETRUCO');
+  });
+
+  it('usa allowTrucoOnFourInThird=false por defecto y bloquea cantarle a un 4 ya jugado en mesa en 3.ª baza', () => {
+    expect(DEFAULT_RULES_CONFIG.allowTrucoOnFourInThird).toBe(false);
+
+    // Mano gana 1.ª (1E > 5O), Pie gana 2.ª (6B > 5C), en 3.ª Pie abre jugando un 4 de copa y Mano tiene 1B
+    const buildStateAfterOppFourOnTable = (allowTrucoOnFourInThird?: boolean) =>
+      runActions(
+        setupControlledMatch({
+          config:
+            allowTrucoOnFourInThird === undefined ? undefined : { allowTrucoOnFourInThird },
+          hands: [
+            [c(1, 'espada'), c(5, 'copa'), c(1, 'basto')],
+            [c(5, 'oro'), c(6, 'basto'), c(4, 'copa')],
+          ],
+        }),
+        [
+          { type: 'PLAY_CARD', seatId: 0, cardId: c(1, 'espada').id },
+          { type: 'PLAY_CARD', seatId: 1, cardId: c(5, 'oro').id },
+          { type: 'PLAY_CARD', seatId: 0, cardId: c(5, 'copa').id },
+          { type: 'PLAY_CARD', seatId: 1, cardId: c(6, 'basto').id },
+          { type: 'PLAY_CARD', seatId: 1, cardId: c(4, 'copa').id }, // Rival jugó 4 en 3.ª
+        ],
+      ).state;
+
+    // Por defecto (allowTrucoOnFourInThird=false): Mano NO puede cantarle Truco al 4 en mesa
+    const blockedDefault = buildStateAfterOppFourOnTable();
+    expect(blockedDefault.trickIndex).toBe(2);
+    expect(blockedDefault.activeSeatId).toBe(0);
+    expect(getLegalActions(blockedDefault).map((a) => a.type)).not.toContain('CALL_TRUCO');
+    expect(() => applyAction(blockedDefault, { type: 'CALL_TRUCO', seatId: 0 })).toThrow(
+      IllegalActionError,
+    );
+
+    // Paridad exacta en fast-sim
+    const simObs = toPlayerObservation(blockedDefault, 0);
+    const sim = createFastSimFromObservation(simObs, new Map([[1, []]]));
+    expect(getFastLegalActions(sim).some((a) => a.kind === 'CALL_TRUCO')).toBe(false);
+
+    // Tampoco puede subir a Retruco si el rival ya cantó Truco sobre 1B y luego responde ante un 4 en mesa
+    const raiseAgainstTableFour = runActions(
+      setupControlledMatch({
+        config: { allowTrucoOnFourInThird: false },
+        hands: [
+          [c(1, 'espada'), c(5, 'copa'), c(4, 'copa')],
+          [c(5, 'oro'), c(6, 'basto'), c(1, 'basto')],
+        ],
+      }),
+      [
+        { type: 'PLAY_CARD', seatId: 0, cardId: c(1, 'espada').id },
+        { type: 'PLAY_CARD', seatId: 1, cardId: c(5, 'oro').id },
+        { type: 'PLAY_CARD', seatId: 0, cardId: c(5, 'copa').id },
+        { type: 'PLAY_CARD', seatId: 1, cardId: c(6, 'basto').id },
+        { type: 'CALL_TRUCO', seatId: 1 },
+        { type: 'ACCEPT_TRUCO', seatId: 0 }, // Ahora team 0 es quieroOwner
+        { type: 'PLAY_CARD', seatId: 1, cardId: c(1, 'basto').id },
+      ],
+    ).state;
+    // Mano tiene 4_copa: bloqueado de subir a Retruco
+    expect(getLegalActions(raiseAgainstTableFour).map((a) => a.type)).not.toContain('CALL_RETRUCO');
+    const simRaiseObs = toPlayerObservation(raiseAgainstTableFour, 0);
+    const simRaise = createFastSimFromObservation(
+      simRaiseObs,
+      new Map([[1, [cardIdToIndex('1_basto')]]]),
+    );
+    expect(getFastLegalActions(simRaise).some((a) => a.kind === 'CALL_TRUCO')).toBe(false);
+
+    // Con allowTrucoOnFourInThird=true sí permite cantarle al 4 en mesa
+    const allowed = buildStateAfterOppFourOnTable(true);
+    expect(getLegalActions(allowed).map((a) => a.type)).toContain('CALL_TRUCO');
+    const afterTruco = applyAction(allowed, { type: 'CALL_TRUCO', seatId: 0 }).state;
+    expect(afterTruco.truco.pendingLevel).toBe(1);
   });
 });

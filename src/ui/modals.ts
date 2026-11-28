@@ -37,6 +37,7 @@ export interface ModalCallbacks {
   readonly onClose: () => void;
   readonly onToggleHighContrast: () => void;
   readonly onToggleSound: () => void;
+  readonly onToggleBanter: () => void;
   readonly onChangeVolume: (volume: number) => void;
   readonly onChangeSpeed: (speed: BotSpeed) => void;
   readonly onOpenStats: () => void;
@@ -234,6 +235,19 @@ function renderSettingsBody(
       </div>
       <div class="setting-row">
         <div>
+          <div class="setting-title">Frases del rival</div>
+          <div class="setting-desc">Diálogos criollos y personalidad de la IA en la mesa.</div>
+        </div>
+        <button
+          type="button"
+          class="btn toggle-btn ${settings.rivalBanterEnabled ? 'is-on' : ''}"
+          role="switch"
+          aria-checked="${settings.rivalBanterEnabled ? 'true' : 'false'}"
+          data-testid="toggle-banter"
+        >${settings.rivalBanterEnabled ? 'Activadas' : 'Silenciadas'}</button>
+      </div>
+      <div class="setting-row">
+        <div>
           <div class="setting-title">Velocidad de la IA</div>
           <div class="setting-desc">Pausa antes de cada jugada rival.</div>
         </div>
@@ -401,6 +415,10 @@ export function renderModal(
 
   container.querySelector('[data-testid="toggle-sound"]')?.addEventListener('click', () => {
     callbacks.onToggleSound();
+  });
+
+  container.querySelector('[data-testid="toggle-banter"]')?.addEventListener('click', () => {
+    callbacks.onToggleBanter();
   });
 
   container

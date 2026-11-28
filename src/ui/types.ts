@@ -21,6 +21,7 @@ export interface UiSettings {
   readonly personality: PersonalityId;
   readonly soundEnabled: boolean;
   readonly soundVolume: number;
+  readonly rivalBanterEnabled: boolean;
 }
 
 export type { AiRuntimeMode };
@@ -37,8 +38,14 @@ export interface EventLogEntry {
 export interface SpeechBubble {
   readonly seatId: SeatId;
   readonly text: string;
+  readonly flavorText?: string;
   readonly tone: 'envido' | 'flor' | 'truco' | 'mazo' | 'neutral';
   readonly seq: number;
+}
+
+export interface OpponentThinkingState {
+  readonly active: boolean;
+  readonly text: string | null;
 }
 
 export interface HandScoreBreakdown {
@@ -81,6 +88,7 @@ export interface AnimationCue {
     readonly key: string;
     readonly seatId: SeatId;
     readonly cardId: string;
+    readonly wasDragged?: boolean;
   } | null;
   readonly resolvedTrick: {
     readonly trickIndex: 0 | 1 | 2;

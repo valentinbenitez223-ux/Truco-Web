@@ -4,8 +4,8 @@ import {
   createMatch,
   DEFAULT_RULES_CONFIG,
   DomainEvent,
+  getTrucoStrength,
   MatchState,
-  nextFloat,
   PlayerObservation,
   RulesConfig,
   toPlayerObservation,
@@ -63,10 +63,27 @@ import {
   UserPreferences,
 } from '../storage/index.js';
 import {
+  animateBubbleFadeOutElement,
   cancelActiveAnimations,
   capturePreRenderRects,
   runPostRenderAnimations,
 } from './animations.js';
+import {
+  AmbientMoment,
+  BanterSessionState,
+  BotPacingResult,
+  CallFlavorCategory,
+  computeBotPacingDelay,
+  createInitialBanterState,
+  pickAmbientBanterLine,
+  pickCallFlavorLine,
+  pickCompetitiveClosingQuote,
+  pickCompetitiveGreeting,
+  pickThinkingMurmur,
+  readBanterPreference,
+  stepBanterCooldown,
+  writeBanterPreference,
+} from './banter.js';
 import { renderSharedSvgDefs } from './card-svg.js';
 import { formatDomainEvents } from './event-formatter.js';
 import { renderMatchOverView } from './match-over-view.js';
@@ -83,6 +100,7 @@ import {
   EventLogEntry,
   HandScoreBreakdown,
   MatchScoreBreakdown,
+  OpponentThinkingState,
   ScreenId,
   SetupTab,
   SpeechBubble,
@@ -193,7 +211,16 @@ export class GameController {
   private publicMatchEvents: PublicAiEvent[] = [];
   private botTimerId: number | null = null;
   private bubbleTimerId: number | null = null;
+  private bubbleExitTimerId: number | null = null;
+  private exitingOppBubbleSeq: number | null = null;
+  private exitingPlayerBubbleSeq: number | null = null;
   private turnGeneration = 0;
+
+  private banterState: BanterSessionState = createInitialBanterState(1);
+  private opponentThinking: OpponentThinkingState = { active: false, text: null };
+  private pendingBotPacing: BotPacingResult | null = null;
+  private hadRecentCallOrReveal = false;
+  private nextCardWasDragged = false;
 
   private eventSeq = { value: 0 };
   private eventLogs: EventLogEntry[] = [];
@@ -240,6 +267,7 @@ export class GameController {
       personality: prefs.personality,
       soundEnabled: prefs.soundEnabled,
       soundVolume: prefs.soundVolume,
+      rivalBanterEnabled: readBanterPreference(),
     };
     this.matchAiConfig = {
       difficulty: prefs.difficulty,
@@ -322,6 +350,7 @@ export class GameController {
       // Snapshot takes precedence over query params on reload
       this.restoreFromSnapshot(activeSnapshot, true);
       this.persistedSeq = 1;
+      this.prepareOpponentTurnThinking();
       this.render();
       this.scheduleBotIfNeeded();
       return;
@@ -616,6 +645,10 @@ export class GameController {
 
     this.eventLogs = snapshot.eventLogs.slice();
     this.eventSeq = { value: snapshot.eventSeq };
+    this.banterState = createInitialBanterState(snapshot.botRngState);
+    this.opponentThinking = { active: false, text: null };
+    this.pendingBotPacing = null;
+    this.hadRecentCallOrReveal = false;
     this.oppBubble = null;
     this.playerBubble = null;
     this.pendingAnimHints = {
@@ -632,16 +665,28 @@ export class GameController {
     }
   }
 
+  private cancelBubbleTimers(): void {
+    if (this.bubbleTimerId !== null) {
+      window.clearTimeout(this.bubbleTimerId);
+      this.bubbleTimerId = null;
+    }
+    if (this.bubbleExitTimerId !== null) {
+      window.clearTimeout(this.bubbleExitTimerId);
+      this.bubbleExitTimerId = null;
+    }
+    this.exitingOppBubbleSeq = null;
+    this.exitingPlayerBubbleSeq = null;
+  }
+
   private clearTimers(): void {
     this.aiClient.cancelPending();
     if (this.botTimerId !== null) {
       window.clearTimeout(this.botTimerId);
       this.botTimerId = null;
     }
-    if (this.bubbleTimerId !== null) {
-      window.clearTimeout(this.bubbleTimerId);
-      this.bubbleTimerId = null;
-    }
+    this.cancelBubbleTimers();
+    this.opponentThinking = { active: false, text: null };
+    this.pendingBotPacing = null;
   }
 
   private nextMatchSeed(): number {
@@ -680,6 +725,10 @@ export class GameController {
 
     this.aiTurnCounter = 0;
     this.botRngState = (seed ^ 0x9e3779b9) >>> 0 || 1;
+    this.banterState = createInitialBanterState(seed);
+    this.hadRecentCallOrReveal = false;
+    this.opponentThinking = { active: false, text: null };
+    this.pendingBotPacing = null;
     this.publicMatchEvents = [];
 
     this.screen = 'table';
@@ -698,6 +747,7 @@ export class GameController {
     };
 
     this.ingestEvents(events, state.handNumber);
+    this.prepareOpponentTurnThinking();
     this.render();
     this.enqueuePersistSnapshot(true);
     this.scheduleBotIfNeeded();
@@ -859,6 +909,7 @@ export class GameController {
     }
     const snapshot = this.pausedMatch;
     this.restoreFromSnapshot(snapshot, true);
+    this.prepareOpponentTurnThinking();
     this.render();
     this.enqueuePersistSnapshot(true);
     this.scheduleBotIfNeeded();
@@ -944,10 +995,14 @@ export class GameController {
     this.render();
   }
 
-  private dispatchAction(action: Action): void {
+  private dispatchAction(action: Action, options?: { readonly wasDragged?: boolean }): void {
     if (!this.matchState || this.matchState.phase === 'MATCH_OVER') {
       return;
     }
+
+    this.nextCardWasDragged = options?.wasDragged === true;
+    this.opponentThinking = { active: false, text: null };
+    this.pendingBotPacing = null;
 
     const prevScores: readonly [number, number] = [
       this.matchState.teams[0].score,
@@ -959,8 +1014,10 @@ export class GameController {
 
     if (action.type === 'START_NEXT_HAND') {
       this.handBreakdown = createEmptyHandBreakdown();
+      this.cancelBubbleTimers();
       this.oppBubble = null;
       this.playerBubble = null;
+      this.hadRecentCallOrReveal = false;
       this.matchBreakdown = {
         ...this.matchBreakdown,
         handsPlayed: this.matchBreakdown.handsPlayed + 1,
@@ -970,6 +1027,7 @@ export class GameController {
     const handForEvents =
       action.type === 'START_NEXT_HAND' ? result.state.handNumber : prevHandNumber;
     this.ingestEvents(result.events, handForEvents, prevScores);
+    this.nextCardWasDragged = false;
 
     if (result.state.phase === 'MATCH_OVER') {
       this.clearTimers();
@@ -1001,6 +1059,7 @@ export class GameController {
       return;
     }
 
+    this.prepareOpponentTurnThinking();
     this.render();
     this.enqueuePersistSnapshot(true);
     this.scheduleBotIfNeeded();
@@ -1073,6 +1132,166 @@ export class GameController {
     }
   }
 
+  private getRivalCallFlavorCategory(events: readonly DomainEvent[]): CallFlavorCategory | null {
+    for (const event of events) {
+      if (event.type === 'TRUCO_CALLED' && event.seatId === 1) {
+        return event.level === 1 ? 'truco' : event.level === 2 ? 'retruco' : 'vale4';
+      }
+      if (event.type === 'ENVIDO_CALLED' && event.seatId === 1) {
+        return event.call === 'ENVIDO'
+          ? 'envido'
+          : event.call === 'REAL_ENVIDO'
+            ? 'real_envido'
+            : 'falta_envido';
+      }
+      if (event.type === 'FLOR_DECLARED' && event.seatId === 1) {
+        return 'flor';
+      }
+      if (event.type === 'FLOR_ESCALATED' && event.seatId === 1) {
+        return 'contraflor';
+      }
+      if (event.type === 'TRUCO_ACCEPTED' && event.seatId === 1) {
+        return 'accept';
+      }
+      if (
+        (event.type === 'TRUCO_REJECTED' ||
+          event.type === 'ENVIDO_REJECTED' ||
+          event.type === 'FLOR_ACHICO') &&
+        event.seatId === 1
+      ) {
+        return 'reject';
+      }
+      if (event.type === 'WENT_TO_MAZO' && event.seatId === 1) {
+        return 'mazo';
+      }
+    }
+    return null;
+  }
+
+  private detectAmbientMoment(events: readonly DomainEvent[]): {
+    readonly moment: AmbientMoment;
+    readonly probOverride?: number;
+  } | null {
+    const state = this.matchState;
+    for (const event of events) {
+      if (event.type === 'WENT_TO_MAZO' && event.seatId === 0) {
+        return { moment: 'player_mazo', probOverride: 0.48 };
+      }
+      if (event.type === 'ENVIDO_ACCEPTED' && state) {
+        const s0 = state.seats[0]?.declaredEnvido;
+        const s1 = state.seats[1]?.declaredEnvido;
+        if (s0 !== null && s0 !== undefined && s1 !== null && s1 !== undefined && Math.abs(s0 - s1) <= 2) {
+          return {
+            moment: event.winnerTeam === 1 ? 'close_envido_won' : 'close_envido_lost',
+            probOverride: 0.55,
+          };
+        }
+      }
+      if (event.type === 'TRICK_RESOLVED' && event.winnerTeam !== 'TIE' && state) {
+        const trick = state.tricks[event.trickIndex];
+        const botPlay = trick?.plays.find((p) => p.seatId === 1);
+        const humanPlay = trick?.plays.find((p) => p.seatId === 0);
+        const botStrong = botPlay !== undefined && getTrucoStrength(botPlay.card) >= 11;
+        const humanStrong = humanPlay !== undefined && getTrucoStrength(humanPlay.card) >= 11;
+        if (event.winnerTeam === 1 && (botStrong || humanStrong || event.trickIndex >= 1)) {
+          return { moment: 'won_trick', probOverride: botStrong ? 0.45 : 0.32 };
+        }
+        if (event.winnerTeam === 0 && (humanStrong || event.trickIndex >= 1)) {
+          return { moment: 'lost_trick', probOverride: 0.32 };
+        }
+      }
+      if (event.type === 'HAND_STARTED' && state && event.handNumber > 1) {
+        const target = state.config.targetScore;
+        if (state.teams[0].score >= target - 4 || state.teams[1].score >= target - 4) {
+          return { moment: 'decisive_hand', probOverride: 0.52 };
+        }
+      }
+    }
+    return null;
+  }
+
+  private scheduleBubbleAutoHide(hasRichBubble: boolean): void {
+    this.cancelBubbleTimers();
+    if (!this.oppBubble && !this.playerBubble) {
+      return;
+    }
+    const gen = this.turnGeneration;
+    const hideDelayMs = hasRichBubble ? 2900 : 2400;
+
+    this.bubbleTimerId = window.setTimeout(() => {
+      this.bubbleTimerId = null;
+      if (gen !== this.turnGeneration || !this.matchState) {
+        return;
+      }
+      const phase = this.matchState.phase;
+      if (phase !== 'PLAYING' && phase !== 'HAND_OVER') {
+        return;
+      }
+
+      const targetOppSeq = this.oppBubble?.seq ?? null;
+      const targetPlayerSeq = this.playerBubble?.seq ?? null;
+      if (targetOppSeq === null && targetPlayerSeq === null) {
+        return;
+      }
+
+      this.exitingOppBubbleSeq = targetOppSeq;
+      this.exitingPlayerBubbleSeq = targetPlayerSeq;
+
+      if (targetOppSeq !== null) {
+        const oppEl = this.screenRoot.querySelector<HTMLElement>(
+          `[data-testid="opponent-bubble"][data-bubble-seq="${targetOppSeq}"]`,
+        );
+        if (oppEl) {
+          animateBubbleFadeOutElement(oppEl);
+        }
+      }
+      if (targetPlayerSeq !== null) {
+        const playerEl = this.screenRoot.querySelector<HTMLElement>(
+          `[data-testid="player-bubble"][data-bubble-seq="${targetPlayerSeq}"]`,
+        );
+        if (playerEl) {
+          animateBubbleFadeOutElement(playerEl);
+        }
+      }
+
+      this.bubbleExitTimerId = window.setTimeout(() => {
+        this.bubbleExitTimerId = null;
+        if (gen !== this.turnGeneration || !this.matchState) {
+          return;
+        }
+        if (
+          targetOppSeq !== null &&
+          this.oppBubble?.seq === targetOppSeq &&
+          this.exitingOppBubbleSeq === targetOppSeq
+        ) {
+          this.oppBubble = null;
+          this.exitingOppBubbleSeq = null;
+          this.screenRoot
+            .querySelector<HTMLElement>(
+              `[data-testid="opponent-bubble"][data-bubble-seq="${targetOppSeq}"]`,
+            )
+            ?.remove();
+        }
+        if (
+          targetPlayerSeq !== null &&
+          this.playerBubble?.seq === targetPlayerSeq &&
+          this.exitingPlayerBubbleSeq === targetPlayerSeq
+        ) {
+          this.playerBubble = null;
+          this.exitingPlayerBubbleSeq = null;
+          const el = this.screenRoot.querySelector<HTMLElement>(
+            `[data-testid="player-bubble"][data-bubble-seq="${targetPlayerSeq}"]`,
+          );
+          if (el?.parentElement?.classList.contains('player-bubble-wrap')) {
+            el.parentElement.remove();
+          } else {
+            el?.remove();
+          }
+        }
+      }, 220);
+    }, hideDelayMs);
+  }
+
   private ingestEvents(
     events: readonly DomainEvent[],
     handNumber: number,
@@ -1088,15 +1307,104 @@ export class GameController {
       this.eventLogs = [...this.eventLogs, ...formatted.logEntries];
     }
 
+    const banterEnabled = this.settings.rivalBanterEnabled;
+    const personality = this.matchAiConfig.personality;
+    const callCategory = this.getRivalCallFlavorCategory(events);
+
     let freshOppSeq: number | null = null;
     let freshPlayerSeq: number | null = null;
+    let hasRichBubble = false;
+
     for (const bubble of formatted.bubbles) {
       if (bubble.seatId === 1) {
-        this.oppBubble = bubble;
-        freshOppSeq = bubble.seq;
+        let enrichedBubble = bubble;
+        if (callCategory !== null) {
+          const picked = pickCallFlavorLine(this.banterState, personality, callCategory, banterEnabled);
+          this.banterState = picked.nextState;
+          if (picked.line) {
+            enrichedBubble = { ...bubble, flavorText: picked.line };
+            hasRichBubble = true;
+          }
+        }
+        this.oppBubble = enrichedBubble;
+        freshOppSeq = enrichedBubble.seq;
       } else {
         this.playerBubble = bubble;
         freshPlayerSeq = bubble.seq;
+      }
+    }
+
+    // Competitive opening greeting on hand 1 or contextual ambient phrase when bot has no call bubble
+    const isMatchOpening = events.some(
+      (e) => e.type === 'HAND_STARTED' && e.handNumber === 1,
+    );
+    if (freshOppSeq === null) {
+      if (
+        isMatchOpening &&
+        banterEnabled &&
+        this.activeMatchContext.mode !== 'quick' &&
+        this.activeMatchContext.opponentId
+      ) {
+        this.eventSeq.value += 1;
+        const greetingText = pickCompetitiveGreeting(
+          this.activeMatchContext.opponentId,
+          personality,
+        );
+        this.oppBubble = {
+          seatId: 1,
+          text: greetingText,
+          tone: 'neutral',
+          seq: this.eventSeq.value,
+        };
+        freshOppSeq = this.oppBubble.seq;
+        hasRichBubble = true;
+      } else {
+        const ambient = this.detectAmbientMoment(events);
+        if (ambient) {
+          const picked = pickAmbientBanterLine(
+            this.banterState,
+            personality,
+            ambient.moment,
+            banterEnabled,
+            ambient.probOverride,
+          );
+          this.banterState = picked.nextState;
+          if (picked.line) {
+            this.eventSeq.value += 1;
+            this.oppBubble = {
+              seatId: 1,
+              text: picked.line,
+              tone: 'neutral',
+              seq: this.eventSeq.value,
+            };
+            freshOppSeq = this.oppBubble.seq;
+            hasRichBubble = true;
+          }
+        } else if (events.some((e) => e.type === 'CARD_PLAYED')) {
+          this.banterState = stepBanterCooldown(this.banterState);
+        }
+      }
+    }
+
+    for (const event of events) {
+      if (
+        event.type === 'ENVIDO_CALLED' ||
+        event.type === 'ENVIDO_SCORE_DECLARED' ||
+        event.type === 'ENVIDO_SON_BUENAS' ||
+        event.type === 'ENVIDO_ACCEPTED' ||
+        event.type === 'ENVIDO_REJECTED' ||
+        event.type === 'FLOR_DECLARED' ||
+        event.type === 'FLOR_ESCALATED' ||
+        event.type === 'FLOR_SCORE_DECLARED' ||
+        event.type === 'FLOR_SON_BUENAS' ||
+        event.type === 'FLOR_ACCEPTED' ||
+        event.type === 'FLOR_ACHICO' ||
+        event.type === 'TRUCO_CALLED' ||
+        event.type === 'TRUCO_ACCEPTED' ||
+        event.type === 'TRUCO_REJECTED'
+      ) {
+        this.hadRecentCallOrReveal = true;
+        break;
       }
     }
 
@@ -1117,6 +1425,7 @@ export class GameController {
             key: lastPlayedCardKey,
             seatId: event.seatId,
             cardId: event.card.id,
+            wasDragged: event.seatId === 0 && this.nextCardWasDragged,
           };
           break;
         case 'TRICK_RESOLVED':
@@ -1205,22 +1514,8 @@ export class GameController {
       callout,
     };
 
-    if (formatted.bubbles.length > 0) {
-      if (this.bubbleTimerId !== null) {
-        window.clearTimeout(this.bubbleTimerId);
-      }
-      const gen = this.turnGeneration;
-      this.bubbleTimerId = window.setTimeout(() => {
-        if (gen !== this.turnGeneration || !this.matchState) {
-          return;
-        }
-        const phase = this.matchState.phase;
-        if (phase === 'PLAYING' || phase === 'HAND_OVER') {
-          this.oppBubble = null;
-          this.playerBubble = null;
-          this.render();
-        }
-      }, 2400);
+    if (freshOppSeq !== null || freshPlayerSeq !== null) {
+      this.scheduleBubbleAutoHide(hasRichBubble);
     }
 
     const humanLabel =
@@ -1288,13 +1583,14 @@ export class GameController {
     });
   }
 
-  private nextCosmeticDelayMs(): number {
-    if (this.settings.speed === 'fast') {
-      return 200;
+  private toggleBanter(nextValue?: boolean): void {
+    const enabled = nextValue !== undefined ? nextValue : !this.settings.rivalBanterEnabled;
+    this.settings = { ...this.settings, rivalBanterEnabled: enabled };
+    writeBanterPreference(enabled);
+    if (!enabled && this.opponentThinking.active) {
+      this.opponentThinking = { active: true, text: null };
     }
-    const step = nextFloat(this.botRngState);
-    this.botRngState = step.nextState;
-    return Math.round(550 + step.value * 450);
+    this.render();
   }
 
   private getRivalLabel(): string {
@@ -1337,6 +1633,44 @@ export class GameController {
     return null;
   }
 
+  private prepareOpponentTurnThinking(): void {
+    if (
+      !this.matchState ||
+      this.matchState.activeSeatId !== 1 ||
+      this.matchState.phase === 'HAND_OVER' ||
+      this.matchState.phase === 'MATCH_OVER'
+    ) {
+      this.opponentThinking = { active: false, text: null };
+      this.pendingBotPacing = null;
+      return;
+    }
+
+    const decisionKind =
+      this.matchState.phase === 'PLAYING' ? 'play_card' : 'respond_call';
+    const pacing = computeBotPacingDelay({
+      speed: this.settings.speed,
+      decisionKind,
+      hadRecentCallOrReveal: this.hadRecentCallOrReveal,
+      personality: this.matchAiConfig.personality,
+      rngState: this.botRngState,
+    });
+    this.botRngState = pacing.nextRngState;
+    this.pendingBotPacing = pacing;
+    this.hadRecentCallOrReveal = false;
+
+    let murmurText: string | null = null;
+    if (this.settings.speed === 'normal') {
+      const murmur = pickThinkingMurmur(
+        this.banterState,
+        this.matchAiConfig.personality,
+        this.settings.rivalBanterEnabled,
+      );
+      this.banterState = murmur.nextState;
+      murmurText = murmur.text;
+    }
+    this.opponentThinking = { active: true, text: murmurText };
+  }
+
   private scheduleBotIfNeeded(): void {
     if (!this.matchState) {
       return;
@@ -1353,11 +1687,16 @@ export class GameController {
       this.botTimerId = null;
     }
 
+    if (!this.pendingBotPacing) {
+      this.prepareOpponentTurnThinking();
+    }
+
     const gen = this.turnGeneration;
     this.aiTurnCounter += 1;
     const baseSeed = this.lastUsedSeed ?? 1;
     const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
-    const targetDelayMs = this.nextCosmeticDelayMs();
+    const targetDelayMs = this.pendingBotPacing?.totalDelayMs ?? 200;
+    this.pendingBotPacing = null;
     const botObservation: PlayerObservation = toPlayerObservation(this.matchState, 1);
     const aiConfig = {
       difficulty: this.matchAiConfig.difficulty,
@@ -1466,6 +1805,7 @@ export class GameController {
                 personality: preferences.personality,
                 soundEnabled: preferences.soundEnabled,
                 soundVolume: preferences.soundVolume,
+                rivalBanterEnabled: this.settings.rivalBanterEnabled,
               };
             } else {
               this.settings = {
@@ -1691,12 +2031,16 @@ export class GameController {
           this.render();
         },
         onToggleSound: () => this.toggleSound(),
+        onToggleBanter: () => this.toggleBanter(),
         onChangeVolume: (volume) => this.changeVolume(volume),
         onChangeSpeed: (speed) => {
           this.settings = { ...this.settings, speed };
           this.persistPreferences();
           if (this.screen === 'table') {
             this.enqueuePersistSnapshot(true);
+            if (speed === 'fast' && this.opponentThinking.active) {
+              this.opponentThinking = { active: true, text: null };
+            }
           }
           this.render();
         },
@@ -1845,6 +2189,7 @@ export class GameController {
         this.pendingAnimHints,
         {
           onAction: (action) => this.dispatchAction(action),
+          onPlayCardDrag: (action) => this.dispatchAction(action, { wasDragged: true }),
           onOpenMazoConfirm: () => this.openModal('mazo_confirm'),
           onToggleMute: () => this.toggleSound(),
           onOpenHelp: () => this.openModal('help'),
@@ -1852,6 +2197,7 @@ export class GameController {
           onOpenScoreboard: () => this.openModal('scoreboard'),
         },
         this.getCompetitiveTableInfo(),
+        this.opponentThinking,
       );
       runPostRenderAnimations(this.screenRoot, preRects, cue);
       this.pendingAnimHints = {
@@ -1868,6 +2214,16 @@ export class GameController {
       };
     } else if (this.screen === 'match_over' && this.matchState) {
       const obs = toPlayerObservation(this.matchState, 0);
+      const closingQuote =
+        this.settings.rivalBanterEnabled &&
+        this.activeMatchContext.mode !== 'quick' &&
+        this.activeMatchContext.opponentId
+          ? pickCompetitiveClosingQuote(
+              this.activeMatchContext.opponentId,
+              this.matchAiConfig.personality,
+              obs.matchWinner === 1,
+            )
+          : null;
       renderMatchOverView(
         this.screenRoot,
         obs,
@@ -1883,6 +2239,7 @@ export class GameController {
         },
         this.lastCompetitiveReport,
         this.competitionSaved,
+        closingQuote,
       );
     }
 

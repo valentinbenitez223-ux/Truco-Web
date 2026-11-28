@@ -1,6 +1,7 @@
 import { Action, PlayerObservation, TrickState } from '../engine/index.js';
 import { AiRuntimeMode } from '../ai/types.js';
 import { getCardLandingTilt } from './animations.js';
+import { attachHandCardDrag } from './card-drag.js';
 import { getCardAriaLabel, isBravoCard, renderCardBackSvg, renderCardSvg } from './card-svg.js';
 import { formatPendingBanner, getVisibleActionButtons } from './event-formatter.js';
 import {
@@ -12,6 +13,7 @@ import { renderOfflineBadge } from './pwa-ui.js';
 import {
   EventLogEntry,
   HandScoreBreakdown,
+  OpponentThinkingState,
   SpeechBubble,
   TableAnimationHints,
 } from './types.js';
@@ -23,6 +25,7 @@ export interface TableCompetitiveInfo {
 
 export interface TableCallbacks {
   readonly onAction: (action: Action) => void;
+  readonly onPlayCardDrag?: (action: Action) => void;
   readonly onOpenMazoConfirm: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenHelp: () => void;
@@ -207,6 +210,42 @@ function renderPhysicalDeck(): string {
   `;
 }
 
+function renderSpeechBubbleHtml(
+  bubble: SpeechBubble,
+  testId: string,
+  isSelf: boolean,
+  isFresh: boolean,
+): string {
+  const subline = bubble.flavorText
+    ? `<span class="bubble-subline">${escapeHtml(bubble.flavorText)}</span>`
+    : '';
+  return `
+    <div
+      class="speech-bubble ${isSelf ? 'is-self' : ''} tone-${bubble.tone} ${isFresh ? 'is-fresh-bubble' : ''}"
+      data-testid="${testId}"
+      data-bubble-seq="${bubble.seq}"
+    >
+      <span class="bubble-call">${escapeHtml(bubble.text)}</span>
+      ${subline}
+    </div>
+  `;
+}
+
+function renderThinkingHtml(thinking: OpponentThinkingState, hasBubble: boolean): string {
+  if (!thinking.active) {
+    return '';
+  }
+  const dots =
+    '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
+  if (hasBubble) {
+    return `<div class="thinking-mini-pill" data-testid="opponent-thinking" aria-label="El rival está pensando">${dots}</div>`;
+  }
+  const textHtml = thinking.text
+    ? `<span class="thinking-text">${escapeHtml(thinking.text)}</span>`
+    : '';
+  return `<div class="thinking-pill" data-testid="opponent-thinking" aria-label="El rival está pensando">${textHtml}${dots}</div>`;
+}
+
 export function renderTableView(
   container: HTMLElement,
   obs: PlayerObservation,
@@ -222,6 +261,7 @@ export function renderTableView(
   animHints: TableAnimationHints,
   callbacks: TableCallbacks,
   competitiveInfo: TableCompetitiveInfo | null = null,
+  opponentThinking: OpponentThinkingState = { active: false, text: null },
 ): void {
   const seatOpp = obs.seats[1];
   const oppBacks = Array.from({ length: seatOpp?.cardsRemaining ?? 0 }, () =>
@@ -351,9 +391,10 @@ export function renderTableView(
           <div class="bubble-slot">
             ${
               oppBubble
-                ? `<div class="speech-bubble tone-${oppBubble.tone} ${isOppBubbleFresh ? 'is-fresh-bubble' : ''}" data-testid="opponent-bubble">${oppBubble.text}</div>`
+                ? renderSpeechBubbleHtml(oppBubble, 'opponent-bubble', false, isOppBubbleFresh)
                 : ''
             }
+            ${renderThinkingHtml(opponentThinking, oppBubble !== null)}
           </div>
         </section>
 
@@ -373,7 +414,7 @@ export function renderTableView(
           </div>
           ${
             playerBubble
-              ? `<div class="player-bubble-wrap"><div class="speech-bubble is-self tone-${playerBubble.tone} ${isPlayerBubbleFresh ? 'is-fresh-bubble' : ''}" data-testid="player-bubble">${playerBubble.text}</div></div>`
+              ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(playerBubble, 'player-bubble', true, isPlayerBubbleFresh)}</div>`
               : ''
           }
         </main>
@@ -456,5 +497,20 @@ export function renderTableView(
         callbacks.onAction(playAction);
       }
     });
+  });
+
+  attachHandCardDrag(container, (cardId) => {
+    const playAction = obs.legalActions.find(
+      (a): a is Extract<Action, { type: 'PLAY_CARD' }> =>
+        a.type === 'PLAY_CARD' && a.cardId === cardId,
+    );
+    if (!playAction) {
+      return;
+    }
+    if (callbacks.onPlayCardDrag) {
+      callbacks.onPlayCardDrag(playAction);
+    } else {
+      callbacks.onAction(playAction);
+    }
   });
 }

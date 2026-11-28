@@ -6,7 +6,7 @@ import {
   TrickOutcome,
   TrucoLevel,
 } from '../engine/index.js';
-import { CARD_RANK, CARD_STRENGTH, cardIdToIndex, indexToCard } from './hand-table.js';
+import { CARD_STRENGTH, cardIdToIndex, indexToCard } from './hand-table.js';
 
 export type FastAction =
   | { readonly kind: 'PLAY'; readonly cardIdx: number }
@@ -157,7 +157,20 @@ function isLockedByFourInThird(sim: FastSimState, seatId: number): boolean {
     return false;
   }
   const hand = sim.hands[seatId]!;
-  return hand.length === 1 && CARD_RANK[hand[0]!] === 4;
+  if (hand.length === 1 && CARD_STRENGTH[hand[0]!] === 1) {
+    return true;
+  }
+  const myTeam = sim.teamOfSeat[seatId]!;
+  for (let i = 0; i < sim.trickPlays.length; i += 1) {
+    const play = sim.trickPlays[i]!;
+    if (
+      CARD_STRENGTH[play.cardIdx] === 1 &&
+      (play.seatId === seatId || sim.teamOfSeat[play.seatId] !== myTeam)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function determineHandWinnerFast(outcomes: readonly TrickOutcome[], manoTeam: TeamId): TeamId | null {

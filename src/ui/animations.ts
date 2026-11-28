@@ -1,9 +1,12 @@
+import { cancelActiveCardDrag } from './card-drag.js';
 import { AnimationCue, CalloutCue } from './types.js';
 
 export interface PreRenderRects {
   readonly handCards: ReadonlyMap<string, DOMRect>;
   readonly oppOrigin: DOMRect | null;
   readonly deckOrigin: DOMRect | null;
+  readonly prevOppBubbleSeq: number | null;
+  readonly prevPlayerBubbleSeq: number | null;
 }
 
 const activeAnimations = new Set<Animation>();
@@ -37,6 +40,7 @@ function trackAnimation(anim: Animation | undefined): void {
  * Cancels all in-flight WAAPI animations cleanly before a rapid re-render.
  */
 export function cancelActiveAnimations(): void {
+  cancelActiveCardDrag();
   if (calloutTimerId !== null && typeof window !== 'undefined') {
     window.clearTimeout(calloutTimerId);
     calloutTimerId = null;
@@ -76,10 +80,20 @@ export function capturePreRenderRects(screenRoot: HTMLElement): PreRenderRects {
   });
   const oppEl = screenRoot.querySelector<HTMLElement>('.opp-cards');
   const deckEl = screenRoot.querySelector<HTMLElement>('[data-testid="table-deck"]');
+  const oppBubbleEl = screenRoot.querySelector<HTMLElement>('[data-testid="opponent-bubble"]');
+  const playerBubbleEl = screenRoot.querySelector<HTMLElement>('[data-testid="player-bubble"]');
+  const parseSeq = (el: HTMLElement | null): number | null => {
+    const raw = el?.dataset.bubbleSeq;
+    if (!raw) return null;
+    const n = Number.parseInt(raw, 10);
+    return Number.isFinite(n) ? n : null;
+  };
   return {
     handCards,
     oppOrigin: oppEl ? oppEl.getBoundingClientRect() : null,
     deckOrigin: deckEl ? deckEl.getBoundingClientRect() : null,
+    prevOppBubbleSeq: parseSeq(oppBubbleEl),
+    prevPlayerBubbleSeq: parseSeq(playerBubbleEl),
   };
 }
 
@@ -193,24 +207,35 @@ function runCardSlapAnimation(
 
   animateElement(
     cardEl,
-    [
-      {
-        opacity: 0.85,
-        transform: `translate(${dx}px, ${dy}px) scale(1.08) rotate(0deg)`,
-      },
-      {
-        opacity: 1,
-        transform: 'translate(0px, 0px) scale(1.05) rotate(var(--card-tilt, 0deg))',
-        offset: 0.78,
-      },
-      {
-        opacity: 1,
-        transform: 'translate(0px, 0px) scale(1) rotate(var(--card-tilt, 0deg))',
-      },
-    ],
+    played.wasDragged
+      ? [
+          {
+            opacity: 0.94,
+            transform: `translate(${dx}px, ${dy}px) scale(1.06) rotate(0deg)`,
+          },
+          {
+            opacity: 1,
+            transform: 'translate(0px, 0px) scale(1) rotate(var(--card-tilt, 0deg))',
+          },
+        ]
+      : [
+          {
+            opacity: 0.85,
+            transform: `translate(${dx}px, ${dy}px) scale(1.08) rotate(0deg)`,
+          },
+          {
+            opacity: 1,
+            transform: 'translate(0px, 0px) scale(1.05) rotate(var(--card-tilt, 0deg))',
+            offset: 0.78,
+          },
+          {
+            opacity: 1,
+            transform: 'translate(0px, 0px) scale(1) rotate(var(--card-tilt, 0deg))',
+          },
+        ],
     {
-      duration: 245,
-      easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)',
+      duration: played.wasDragged ? 195 : 245,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     },
   );
 }
@@ -285,13 +310,13 @@ function runKineticCallout(
     animateElement(
       pill,
       [
-        { opacity: 0, transform: 'scale(0.62) translateY(8px)' },
-        { opacity: 1, transform: 'scale(1.08) translateY(-2px)', offset: 0.24 },
-        { opacity: 1, transform: 'scale(1) translateY(0px)', offset: 0.42 },
-        { opacity: 1, transform: 'scale(1) translateY(0px)', offset: 0.78 },
-        { opacity: 0, transform: 'scale(0.95) translateY(-8px)' },
+        { opacity: 0, transform: 'scale(0.68) translateY(10px)' },
+        { opacity: 1, transform: 'scale(1.06) translateY(-1px)', offset: 0.22 },
+        { opacity: 1, transform: 'scale(1) translateY(0px)', offset: 0.4 },
+        { opacity: 1, transform: 'scale(1) translateY(0px)', offset: 0.74 },
+        { opacity: 0, transform: 'scale(0.92) translateY(-10px)' },
       ],
-      { duration: 840, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      { duration: 880, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
     );
 
     if (callout.heavy) {
@@ -318,12 +343,76 @@ function runKineticCallout(
     if (layer.isConnected) {
       layer.innerHTML = '';
     }
-  }, reduced ? 540 : 860);
+  }, reduced ? 540 : 900);
+}
+
+function runBubbleEntryOrCrossFade(
+  el: HTMLElement | null,
+  prevSeq: number | null,
+  reduced: boolean,
+): void {
+  if (!el) {
+    return;
+  }
+  const seqRaw = el.dataset.bubbleSeq;
+  const currentSeq = seqRaw ? Number.parseInt(seqRaw, 10) : null;
+  if (currentSeq === null || currentSeq === prevSeq) {
+    return;
+  }
+  const isCrossFade = prevSeq !== null && prevSeq !== currentSeq;
+  if (reduced) {
+    animateElement(el, [{ opacity: 0 }, { opacity: 1 }], {
+      duration: 90,
+      easing: 'linear',
+    });
+    return;
+  }
+  if (isCrossFade) {
+    animateElement(
+      el,
+      [
+        { opacity: 0.28, transform: 'translateY(4px) scale(0.96)' },
+        { opacity: 1, transform: 'translateY(0px) scale(1)' },
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+    return;
+  }
+  animateElement(
+    el,
+    [
+      { opacity: 0, transform: 'translateY(8px) scale(0.92)' },
+      { opacity: 1, transform: 'translateY(0px) scale(1)' },
+    ],
+    { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+  );
+}
+
+/**
+ * Triggers a smooth 220ms fade-out in-place for an expiring speech bubble.
+ */
+export function animateBubbleFadeOutElement(el: HTMLElement): void {
+  const reduced = prefersReducedMotion();
+  el.classList.add('is-exiting-bubble');
+  animateElement(
+    el,
+    reduced
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [
+          { opacity: 1, transform: 'translateY(0px) scale(1)' },
+          { opacity: 0, transform: 'translateY(-4px) scale(0.95)' },
+        ],
+    {
+      duration: reduced ? 90 : 220,
+      easing: reduced ? 'linear' : 'cubic-bezier(0.4, 0, 0.2, 1)',
+      fill: 'forwards',
+    },
+  );
 }
 
 /**
  * Executes post-render physical animations (staggered deal, FLIP card slap,
- * trick resolution pulse, kinetic callouts, and subtle micro-shake).
+ * trick resolution pulse, kinetic callouts, and organic speech bubble transitions).
  */
 export function runPostRenderAnimations(
   screenRoot: HTMLElement,
@@ -344,4 +433,15 @@ export function runPostRenderAnimations(
   if (cue.callout) {
     runKineticCallout(screenRoot, cue.callout, reduced);
   }
+
+  runBubbleEntryOrCrossFade(
+    screenRoot.querySelector<HTMLElement>('[data-testid="opponent-bubble"]'),
+    preRects.prevOppBubbleSeq,
+    reduced,
+  );
+  runBubbleEntryOrCrossFade(
+    screenRoot.querySelector<HTMLElement>('[data-testid="player-bubble"]'),
+    preRects.prevPlayerBubbleSeq,
+    reduced,
+  );
 }

@@ -37,7 +37,7 @@ export const DEFAULT_RULES_CONFIG: Readonly<RulesConfig> = {
   faltaEnvidoMode: 'estandar_malas_partido',
   mazoPrimeraValeDos: true,
   florScoringMode: 'standard_ar_1v1',
-  allowTrucoOnFourInThird: true,
+  allowTrucoOnFourInThird: false,
   playerCount: 2,
 };
 
