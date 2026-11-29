@@ -3088,16 +3088,25 @@
   opacity: 0.65;
 }
 
-/* Subscreens Shared Sticky Header */
+/* Subscreens Shared Sticky Header (Art Deco Criollo) */
+.subscreen-page,
+.learn-screen.has-subscreen-header {
+  background:
+    radial-gradient(ellipse at 50% 8%, rgba(25, 108, 74, 0.14) 0%, transparent 45%),
+    linear-gradient(180deg, #160e0a 0%, #0d0806 60%, #070403 100%);
+}
+
 .subscreen-header {
   position: sticky;
   top: 0;
   z-index: 30;
   width: 100%;
   padding: calc(var(--safe-top) + 8px) max(12px, var(--safe-right)) 8px max(12px, var(--safe-left));
-  background: rgba(16, 11, 8, 0.97);
-  border-bottom: 1px solid var(--border-subtle);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, rgba(15, 10, 7, 0.97) 100%);
+  border-bottom: 1px solid rgba(214, 164, 62, 0.3);
+  box-shadow:
+    inset 0 -1px 0 rgba(246, 220, 141, 0.08),
+    0 6px 18px rgba(0, 0, 0, 0.52);
 }
 
 .subscreen-header-inner {
@@ -3114,15 +3123,21 @@
   min-height: 44px;
   padding: 6px 12px;
   font-size: 0.84rem;
+  border-color: var(--deco-bronze-border);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-bottom) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 180, 0.1),
+    inset 0 0 0 2px rgba(184, 144, 74, 0.08);
 }
 
 .subscreen-title {
   margin: 0;
   text-align: center;
   font-family: var(--font-display);
-  font-size: 1.2rem;
+  font-size: 1.24rem;
   font-weight: 800;
-  color: var(--accent-gold);
+  letter-spacing: 0.03em;
+  color: var(--deco-gold-light);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3150,8 +3165,8 @@
   min-height: 44px;
   padding: 6px 12px;
   border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
+  border: 1px solid var(--deco-bronze-border);
+  background: linear-gradient(180deg, rgba(33, 25, 20, 0.9) 0%, rgba(15, 10, 7, 0.96) 100%);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 0.82rem;
@@ -3236,7 +3251,12 @@
 .academy-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--deco-bronze-border);
+  background: rgba(13, 9, 7, 0.86);
+  box-shadow: inset 0 0 0 1px rgba(246, 220, 141, 0.06);
 }
 
 .rules-subchips {
@@ -3250,8 +3270,8 @@
   min-height: 40px;
   padding: 5px 6px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-panel);
+  border: 1px solid var(--deco-bronze-soft);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-bottom) 100%);
   color: var(--text-muted);
   font-family: var(--font-ui);
   font-size: 0.76rem;
@@ -3263,10 +3283,11 @@
 }
 
 .rules-chip-btn.is-selected {
-  background: var(--surface-elevated);
-  border-color: var(--accent-gold);
-  color: var(--accent-gold-strong);
+  background: radial-gradient(ellipse at 50% 20%, var(--deco-emerald-top) 0%, var(--deco-emerald-deep) 100%);
+  border-color: rgba(246, 220, 141, 0.65);
+  color: var(--deco-gold-light);
   font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(246, 220, 141, 0.22);
 }
 
 .ranks-list {
@@ -3282,14 +3303,17 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-panel);
+  border: 1px solid var(--deco-bronze-soft);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-bottom) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 235, 175, 0.06);
 }
 
 .rank-card.is-current {
-  background: linear-gradient(180deg, rgba(22, 89, 63, 0.45) 0%, rgba(13, 58, 40, 0.55) 100%);
-  border-color: var(--accent-gold);
-  box-shadow: 0 0 0 1px rgba(240, 195, 81, 0.25);
+  background: radial-gradient(ellipse at 25% 30%, var(--deco-emerald-top) 0%, var(--deco-emerald-deep) 100%);
+  border-color: rgba(246, 220, 141, 0.75);
+  box-shadow:
+    inset 0 0 0 2px rgba(246, 220, 141, 0.2),
+    0 6px 14px rgba(0, 0, 0, 0.42);
 }
 
 .rank-card-left {
@@ -3597,13 +3621,37 @@
 .standings-card,
 .active-tournament-card,
 .tournament-builder-card {
-  border-radius: 13px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-panel);
-  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--deco-bronze-border);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-mid) 56%, var(--deco-ebony-bottom) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 235, 175, 0.08),
+    inset 0 0 0 2px rgba(184, 144, 74, 0.08),
+    0 8px 20px rgba(0, 0, 0, 0.46);
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ranked-challenge-card {
+  background:
+    radial-gradient(circle at 86% 16%, rgba(25, 108, 74, 0.24) 0%, transparent 56%),
+    linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-mid) 56%, var(--deco-ebony-bottom) 100%);
+}
+
+.ranked-stats-card .btn-cta,
+.ranked-challenge-card .btn-cta,
+.active-tournament-card .btn-cta,
+.tournament-builder-card .btn-cta {
+  background: linear-gradient(180deg, #ecc565 0%, #d49d35 54%, #ad781b 100%);
+  border: 1px solid #f7dc8e;
+  color: #1c1104;
+  text-shadow: 0 1px 0 rgba(255, 240, 190, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 220, 0.58),
+    inset 0 -1px 0 rgba(88, 52, 8, 0.5),
+    0 6px 14px rgba(0, 0, 0, 0.45);
 }
 
 .ranked-stats-grid {
@@ -3620,8 +3668,8 @@
   gap: 2px;
   padding: 6px 4px;
   border-radius: 9px;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-subtle);
+  background: rgba(15, 10, 7, 0.72);
+  border: 1px solid var(--deco-bronze-soft);
   text-align: center;
 }
 
@@ -3746,11 +3794,12 @@
 }
 
 .cup-card {
+  position: relative;
   min-height: 100px;
   padding: 8px 5px;
   border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
+  border: 1px solid var(--deco-bronze-soft);
+  background: linear-gradient(180deg, rgba(33, 25, 20, 0.92) 0%, rgba(15, 10, 7, 0.96) 100%);
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
@@ -3759,13 +3808,16 @@
   gap: 3px;
   text-align: center;
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 232, 180, 0.08);
   transition: border-color 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
 }
 
 .cup-card.is-selected {
-  background: linear-gradient(180deg, var(--felt-center) 0%, var(--felt-mid) 100%);
-  border-color: var(--border-gold-muted);
-  box-shadow: inset 0 0 0 1px rgba(240, 195, 81, 0.25);
+  background: radial-gradient(ellipse at 50% 18%, var(--deco-emerald-top) 0%, var(--deco-emerald-mid) 56%, var(--deco-emerald-deep) 100%);
+  border-color: rgba(246, 220, 141, 0.72);
+  box-shadow:
+    inset 0 0 0 2px rgba(246, 220, 141, 0.22),
+    0 6px 14px rgba(0, 0, 0, 0.45);
 }
 
 .cup-card:active {
@@ -3944,19 +3996,19 @@
   position: sticky;
   top: 0;
   height: 31px;
-  background: #1b1410;
-  color: var(--text-muted);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-mid) 100%);
+  color: var(--deco-gold-light);
   font-weight: 700;
   text-align: left;
   padding: 6px;
-  border-bottom: 1px solid var(--border-gold-muted);
+  border-bottom: 1px solid rgba(214, 164, 62, 0.45);
   z-index: 3;
 }
 
 .standings-table td {
   padding: 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  background: var(--surface-panel);
+  background: rgba(15, 10, 7, 0.92);
 }
 
 .standings-table tr.is-human-row td {
@@ -3964,11 +4016,11 @@
   top: 31px;
   bottom: 0;
   z-index: 2;
-  background: #143628;
-  color: var(--text-primary);
+  background: #124833;
+  color: #f8f2e2;
   font-weight: 800;
-  border-top: 1px solid var(--border-gold-muted);
-  border-bottom: 1px solid var(--border-gold-muted);
+  border-top: 1px solid rgba(246, 220, 141, 0.56);
+  border-bottom: 1px solid rgba(246, 220, 141, 0.56);
 }
 
 .standings-table tr.is-clickable-row {
@@ -4502,9 +4554,23 @@
 :root[data-contrast='high'] .standings-card,
 :root[data-contrast='high'] .active-tournament-card,
 :root[data-contrast='high'] .tournament-builder-card,
-:root[data-contrast='high'] .bracket-match-card {
+:root[data-contrast='high'] .bracket-match-card,
+:root[data-contrast='high'] .academy-tabs,
+:root[data-contrast='high'] .rules-chip-btn,
+:root[data-contrast='high'] .learn-hero-banner,
+:root[data-contrast='high'] .hierarchy-visual-row,
+:root[data-contrast='high'] .envido-example-card,
+:root[data-contrast='high'] .calls-group-card,
+:root[data-contrast='high'] .tutorial-complete-card {
   background: #080a0c;
   border-color: #ffe14d;
+}
+
+:root[data-contrast='high'] .academy-tabs .mode-tab-btn.is-active,
+:root[data-contrast='high'] .rules-chip-btn.is-selected {
+  background: #0f3829;
+  border-color: #ffe14d;
+  color: #ffe14d;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4971,11 +5037,31 @@
   color: var(--accent-gold-strong);
 }
 
+.academy-tabs .mode-tab-btn {
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.academy-tabs .mode-tab-btn.is-active {
+  background: radial-gradient(ellipse at 50% 20%, var(--deco-emerald-top) 0%, var(--deco-emerald-deep) 100%);
+  border-color: rgba(246, 220, 141, 0.65);
+  color: var(--deco-gold-light);
+  box-shadow: inset 0 0 0 1px rgba(246, 220, 141, 0.22);
+}
+
 .learn-hero-banner {
-  padding: 12px 14px;
+  padding: 13px 14px;
   border-radius: 14px;
-  border: 1px solid var(--brass-trim);
-  background: radial-gradient(ellipse at 25% 40%, var(--felt-center) 0%, var(--chrome-bg) 90%);
+  border: 1px solid var(--deco-bronze-border);
+  background:
+    radial-gradient(circle at 22% 28%, rgba(25, 108, 74, 0.36) 0%, transparent 62%),
+    linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-mid) 56%, var(--deco-ebony-bottom) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 235, 175, 0.08),
+    inset 0 0 0 2px rgba(184, 144, 74, 0.08);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -5018,8 +5104,8 @@
   gap: 10px;
   padding: 7px 10px;
   border-radius: 11px;
-  border: 1px solid var(--chrome-border);
-  background: rgba(14, 10, 8, 0.65);
+  border: 1px solid var(--deco-bronze-soft);
+  background: linear-gradient(180deg, rgba(33, 25, 20, 0.85) 0%, rgba(15, 10, 7, 0.94) 100%);
 }
 
 .hierarchy-tier-badge {
@@ -5081,8 +5167,9 @@
 .tutorial-complete-card {
   padding: 12px;
   border-radius: 13px;
-  border: 1px solid var(--chrome-border);
-  background: rgba(14, 10, 8, 0.75);
+  border: 1px solid var(--deco-bronze-border);
+  background: linear-gradient(180deg, var(--deco-ebony-top) 0%, var(--deco-ebony-bottom) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 235, 175, 0.06);
   display: flex;
   flex-direction: column;
   gap: 8px;
