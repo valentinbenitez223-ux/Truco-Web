@@ -64,7 +64,7 @@ select {
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
-  padding: 0 0 calc(var(--safe-bottom) + 12px) 0;
+  padding: 0;
 }
 
 .match-over-screen {

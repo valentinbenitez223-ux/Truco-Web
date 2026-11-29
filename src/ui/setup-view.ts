@@ -124,11 +124,11 @@ function renderQuickTabBody(
         </div>
       </div>
 
-      <div class="setup-panel-card">
+      <div class="setup-panel-card quick-config-card">
         ${renderFormatSelectors(config.targetScore, config.withFlor)}
-      </div>
 
-      <div class="setup-panel-card quick-rival-box">
+        <hr class="config-divider" aria-hidden="true" />
+
         <div class="setup-ai-grid">
           <div class="setup-field">
             <label for="difficulty-select">Dificultad</label>
@@ -175,6 +175,9 @@ function renderQuickTabBody(
         <button type="submit" class="${startButtonClass}" data-testid="start-match-btn">
           ${startButtonLabel}
         </button>
+        <p class="quick-cta-summary" data-testid="quick-cta-summary">
+          ${activeDiffSpec.name} · ${activePersSpec.name} · ${config.targetScore} · ${config.withFlor ? 'Con flor' : 'Sin flor'}
+        </p>
       </div>
     </form>
   `;
