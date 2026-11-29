@@ -1,5 +1,8 @@
 import { PlayerObservation } from '../engine/index.js';
-import { CompetitivePostMatchReport } from '../competition/index.js';
+import {
+  CompetitivePostMatchReport,
+  TOTAL_LEAGUE_PARTICIPANTS,
+} from '../competition/index.js';
 import { StatsSummary } from '../storage/index.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { MatchScoreBreakdown } from './types.js';
@@ -38,7 +41,7 @@ function renderCompetitiveBanner(report: CompetitivePostMatchReport): string {
   const bonusDetail =
     report.bonusEloDelta > 0 ? ` (incluye +${report.bonusEloDelta} bonus de copa)` : '';
 
-  let subline = `Puesto en la Liga: <strong>#${report.rankAfter} / 32</strong>`;
+  let subline = `Puesto en la Liga: <strong>#${report.rankAfter} / ${TOTAL_LEAGUE_PARTICIPANTS}</strong>`;
   if (report.mode === 'ranked' && report.backgroundSimulatedCount > 0) {
     subline += ` · ${report.backgroundSimulatedCount} cruces de fecha simulados`;
   } else if (report.mode === 'tournament') {
@@ -47,7 +50,7 @@ function renderCompetitiveBanner(report: CompetitivePostMatchReport): string {
     } else if (report.tournamentOutcome === 'advanced') {
       subline = `Avanzaste a <strong>${escapeHtml(report.nextRoundLabel ?? 'la siguiente ronda')}</strong>`;
     } else {
-      subline = `Eliminado de la Copa · Puesto Liga <strong>#${report.rankAfter} / 32</strong>`;
+      subline = `Eliminado de la Copa · Puesto Liga <strong>#${report.rankAfter} / ${TOTAL_LEAGUE_PARTICIPANTS}</strong>`;
     }
   }
 

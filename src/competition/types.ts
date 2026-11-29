@@ -35,6 +35,28 @@ export interface BotIdentityConfig {
   readonly personality: PersonalityId;
 }
 
+export interface H2HRecord {
+  readonly a: number;
+  readonly b: number;
+}
+
+export type H2HMap = Readonly<Record<string, H2HRecord>>;
+
+export interface RivalryEntry {
+  readonly opponentId: string;
+  readonly opponentName: string;
+  readonly opponentElo: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly totalMatches: number;
+  readonly netDiff: number;
+}
+
+export interface PlayerRivalries {
+  readonly padre: RivalryEntry | null;
+  readonly hijo: RivalryEntry | null;
+}
+
 export interface LeagueParticipant {
   readonly schemaVersion: typeof COMPETITION_SCHEMA_VERSION;
   readonly playerId: string;
@@ -75,6 +97,8 @@ export interface LeagueState {
   readonly playerId: string;
   readonly humanDisplayName: string;
   readonly participants: readonly LeagueParticipant[];
+  readonly h2h: H2HMap;
+  readonly lastOpponentByPlayerId?: Readonly<Record<string, string>>;
   readonly recentOpponentIds: readonly string[];
   readonly nextOpponentId: string;
   readonly matchdayNumber: number;

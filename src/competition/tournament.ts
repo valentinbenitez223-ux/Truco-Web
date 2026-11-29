@@ -6,6 +6,7 @@ import {
   getHumanParticipant,
   getParticipantById,
   getParticipantRank,
+  recordH2HResult,
 } from './league.js';
 import { simulateBotVsBotMatch } from './match-simulator.js';
 import {
@@ -76,12 +77,12 @@ function selectTournamentParticipants(
   let curRng = rngState;
 
   let chosenBots: LeagueParticipant[];
-  if (size >= 32) {
+  if (bots.length <= size - 1) {
     chosenBots = [...bots];
   } else {
     const needed = size - 1;
     const sortedByElo = [...bots].sort((a, b) => b.elo - a.elo);
-    const prestigeCount = size === 8 ? 2 : 4;
+    const prestigeCount = size === 8 ? 2 : size === 16 ? 4 : 8;
     const selected = sortedByElo.slice(0, prestigeCount);
     const chosenIds = new Set(selected.map((b) => b.playerId));
 
@@ -351,6 +352,7 @@ function resolveOtherMatchesInRound(
         if (p.playerId === sim.updatedB.playerId) return sim.updatedB;
         return p;
       }),
+      h2h: recordH2HResult(curLeague.h2h, pA.playerId, pB.playerId, sim.winnerId),
       updatedAt: nowMs,
     };
 

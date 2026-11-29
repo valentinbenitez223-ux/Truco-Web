@@ -4,19 +4,163 @@ import { simulateBotVsBotMatch } from './match-simulator.js';
 import {
   createInitialParticipants,
   generateDeterministicPlayerId,
+  hydrateParticipantDisplayName,
   sanitizeDisplayName,
 } from './roster.js';
 import {
   COMPETITION_SCHEMA_VERSION,
   CompetitivePostMatchReport,
+  H2HMap,
   LeagueParticipant,
   LeagueState,
+  PlayerRivalries,
   RankedMatchSummary,
+  RivalryEntry,
 } from './types.js';
 
 const MAX_RECENT_RESULTS = 15;
 const MAX_PROCESSED_IDS = 100;
-const BACKGROUND_MATCHES_PER_MATCHDAY = 4;
+
+export function makeH2HKey(
+  id1: string,
+  id2: string,
+): { readonly key: string; readonly firstId: string; readonly secondId: string } {
+  if (id1 < id2) {
+    return { key: `${id1}|${id2}`, firstId: id1, secondId: id2 };
+  }
+  return { key: `${id2}|${id1}`, firstId: id2, secondId: id1 };
+}
+
+export function recordH2HResult(
+  h2h: H2HMap,
+  playerAId: string,
+  playerBId: string,
+  winnerId: string,
+): H2HMap {
+  if (playerAId === playerBId || (winnerId !== playerAId && winnerId !== playerBId)) {
+    return h2h;
+  }
+  const { key, firstId } = makeH2HKey(playerAId, playerBId);
+  const existing = h2h[key] ?? { a: 0, b: 0 };
+  const winnerIsFirst = winnerId === firstId;
+  return {
+    ...h2h,
+    [key]: {
+      a: existing.a + (winnerIsFirst ? 1 : 0),
+      b: existing.b + (winnerIsFirst ? 0 : 1),
+    },
+  };
+}
+
+export function getH2HRecord(
+  h2h: H2HMap,
+  playerId: string,
+  opponentId: string,
+): { readonly wins: number; readonly losses: number } {
+  if (playerId === opponentId) {
+    return { wins: 0, losses: 0 };
+  }
+  const { key, firstId } = makeH2HKey(playerId, opponentId);
+  const rec = h2h[key];
+  if (!rec) {
+    return { wins: 0, losses: 0 };
+  }
+  return playerId === firstId
+    ? { wins: rec.a, losses: rec.b }
+    : { wins: rec.b, losses: rec.a };
+}
+
+function isBetterRivalry(candidate: RivalryEntry, currentBest: RivalryEntry | null): boolean {
+  if (!currentBest) return true;
+  if (candidate.netDiff !== currentBest.netDiff) {
+    return candidate.netDiff > currentBest.netDiff;
+  }
+  if (candidate.totalMatches !== currentBest.totalMatches) {
+    return candidate.totalMatches > currentBest.totalMatches;
+  }
+  if (candidate.opponentElo !== currentBest.opponentElo) {
+    return candidate.opponentElo > currentBest.opponentElo;
+  }
+  return candidate.opponentId.localeCompare(currentBest.opponentId) < 0;
+}
+
+/**
+ * Computes direct rivalries ("lo tiene de padre" and "lo tiene de hijo") for any
+ * participant in the 64-player league using the canonical sparse H2H matrix.
+ * Requires net difference >= 2; otherwise returns null.
+ */
+export function getRivalries(
+  playerId: string,
+  h2h: H2HMap,
+  participants: readonly LeagueParticipant[],
+): PlayerRivalries {
+  const byId = new Map<string, LeagueParticipant>(
+    participants.map((p) => [p.playerId, p]),
+  );
+
+  let bestPadre: RivalryEntry | null = null;
+  let bestHijo: RivalryEntry | null = null;
+
+  for (const [key, rec] of Object.entries(h2h)) {
+    const sep = key.indexOf('|');
+    if (sep <= 0 || sep >= key.length - 1) continue;
+    const idA = key.slice(0, sep);
+    const idB = key.slice(sep + 1);
+
+    let opponentId: string;
+    let wins: number;
+    let losses: number;
+    if (idA === playerId) {
+      opponentId = idB;
+      wins = rec.a;
+      losses = rec.b;
+    } else if (idB === playerId) {
+      opponentId = idA;
+      wins = rec.b;
+      losses = rec.a;
+    } else {
+      continue;
+    }
+
+    const opp = byId.get(opponentId);
+    if (!opp) continue;
+
+    const totalMatches = wins + losses;
+    const disadvantage = losses - wins;
+    if (disadvantage >= 2) {
+      const entry: RivalryEntry = {
+        opponentId,
+        opponentName: hydrateParticipantDisplayName(opp),
+        opponentElo: opp.elo,
+        wins,
+        losses,
+        totalMatches,
+        netDiff: disadvantage,
+      };
+      if (isBetterRivalry(entry, bestPadre)) {
+        bestPadre = entry;
+      }
+    }
+
+    const advantage = wins - losses;
+    if (advantage >= 2) {
+      const entry: RivalryEntry = {
+        opponentId,
+        opponentName: hydrateParticipantDisplayName(opp),
+        opponentElo: opp.elo,
+        wins,
+        losses,
+        totalMatches,
+        netDiff: advantage,
+      };
+      if (isBetterRivalry(entry, bestHijo)) {
+        bestHijo = entry;
+      }
+    }
+  }
+
+  return { padre: bestPadre, hijo: bestHijo };
+}
 
 export function getSortedStandings(league: LeagueState): LeagueParticipant[] {
   return [...league.participants].sort(
@@ -114,6 +258,8 @@ export function createInitialLeagueState(
     playerId,
     humanDisplayName: cleanName,
     participants,
+    h2h: {},
+    lastOpponentByPlayerId: {},
     recentOpponentIds: [],
     nextOpponentId: picked.opponentId,
     matchdayNumber: 1,
@@ -200,6 +346,7 @@ export function applyParticipantMatchToLeague(
     league: {
       ...league,
       participants: nextParticipants,
+      h2h: recordH2HResult(league.h2h, playerAId, playerBId, winnerId),
       updatedAt: nowMs,
     },
     deltaA: res.deltaA,
@@ -271,9 +418,9 @@ export interface RecordRankedMatchOutput {
 }
 
 /**
- * Records a completed Ranked match for the human player, updates Elos,
- * simulates 4 background AI-vs-AI matches so the league stays alive,
- * and picks the next matched opponent.
+ * Records a completed Ranked match for the human player, updates Elos & H2H,
+ * simulates a full matchday of 31 simultaneous AI-vs-AI matches across the remaining 62 bots
+ * (paired by close Elo while avoiding consecutive rematches), and picks the next opponent.
  */
 export function recordRankedMatchResult(
   league: LeagueState,
@@ -313,43 +460,63 @@ export function recordRankedMatchResult(
     input.nowMs,
   );
 
-  // Simulate 4 background AI vs AI matches among remaining bots near each other in Elo
+  // Simulate full matchday (31 simultaneous AI-vs-AI matches across all 62 remaining bots)
   let curRng = league.rngState;
-  const availableBots = afterMain.league.participants
-    .filter((p) => !p.isHuman && p.playerId !== input.opponentId)
-    .sort((a, b) => a.elo - b.elo);
+  let curH2h = afterMain.league.h2h;
+  const prevLastOpp = league.lastOpponentByPlayerId ?? {};
+  const nextLastOpp: Record<string, string> = {
+    ...prevLastOpp,
+    [league.playerId]: input.opponentId,
+    [input.opponentId]: league.playerId,
+  };
 
-  const usedIds = new Set<string>();
+  const unpairedBots = afterMain.league.participants
+    .filter((p) => !p.isHuman && p.playerId !== input.opponentId)
+    .sort((a, b) => a.elo - b.elo || a.playerId.localeCompare(b.playerId));
+
   const updates = new Map<string, LeagueParticipant>();
   let simulatedCount = 0;
 
-  // Deterministic Fisher-Yates shuffle on candidate start offsets
-  const candidatePairs: [LeagueParticipant, LeagueParticipant][] = [];
-  for (let i = 0; i + 1 < availableBots.length; i += 2) {
-    candidatePairs.push([availableBots[i]!, availableBots[i + 1]!]);
-  }
-  for (let i = candidatePairs.length - 1; i > 0; i -= 1) {
-    const step = nextFloat(curRng);
-    curRng = step.nextState;
-    const j = Math.floor(step.value * (i + 1));
-    const tmp = candidatePairs[i]!;
-    candidatePairs[i] = candidatePairs[j]!;
-    candidatePairs[j] = tmp;
-  }
-
-  for (const [botA, botB] of candidatePairs) {
-    if (simulatedCount >= BACKGROUND_MATCHES_PER_MATCHDAY) {
-      break;
+  while (unpairedBots.length >= 2) {
+    const botA = unpairedBots.shift()!;
+    const avoidId = prevLastOpp[botA.playerId];
+    const nonRematchIndices: number[] = [];
+    for (let i = 0; i < unpairedBots.length; i += 1) {
+      if (unpairedBots[i]!.playerId !== avoidId) {
+        nonRematchIndices.push(i);
+        if (nonRematchIndices.length >= 2) break;
+      }
     }
-    if (usedIds.has(botA.playerId) || usedIds.has(botB.playerId)) {
+
+    let chosenIdx = 0;
+    if (nonRematchIndices.length === 1) {
+      chosenIdx = nonRematchIndices[0]!;
+    } else if (nonRematchIndices.length >= 2) {
+      const idx0 = nonRematchIndices[0]!;
+      const idx1 = nonRematchIndices[1]!;
+      const diff0 = Math.abs(unpairedBots[idx0]!.elo - botA.elo);
+      const diff1 = Math.abs(unpairedBots[idx1]!.elo - botA.elo);
+      if (diff1 - diff0 <= 90) {
+        const step = nextFloat(curRng);
+        curRng = step.nextState;
+        chosenIdx = step.value < 0.65 ? idx0 : idx1;
+      } else {
+        chosenIdx = idx0;
+      }
+    }
+
+    const [botB] = unpairedBots.splice(chosenIdx, 1);
+    if (!botB) {
       continue;
     }
-    usedIds.add(botA.playerId);
-    usedIds.add(botB.playerId);
+
     const simRes = simulateBotVsBotMatch(botA, botB, input.targetScore, curRng, input.nowMs);
     curRng = simRes.nextRngState;
     updates.set(simRes.updatedA.playerId, simRes.updatedA);
     updates.set(simRes.updatedB.playerId, simRes.updatedB);
+    curH2h = recordH2HResult(curH2h, botA.playerId, botB.playerId, simRes.winnerId);
+    nextLastOpp[botA.playerId] = botB.playerId;
+    nextLastOpp[botB.playerId] = botA.playerId;
     simulatedCount += 1;
   }
 
@@ -370,6 +537,8 @@ export function recordRankedMatchResult(
   let nextLeague: LeagueState = {
     ...afterMain.league,
     participants: participantsAfterBg,
+    h2h: curH2h,
+    lastOpponentByPlayerId: nextLastOpp,
     recentOpponentIds,
     nextOpponentId: nextPicked.opponentId,
     matchdayNumber: league.matchdayNumber + 1,

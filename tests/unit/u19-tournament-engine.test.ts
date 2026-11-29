@@ -37,6 +37,10 @@ describe('U-19: Tournament Engine (8, 16, 32), seeding, simulation & bonuses', (
       });
       expect(tournament.rounds).toHaveLength(spec.rounds);
       expect(tournament.rounds[0]!.matches).toHaveLength(spec.r0Matches);
+      // Verify unique entrants = exact spec.size (prevents Copa 32 overflow in 64-player league)
+      const round0Ids = tournament.rounds[0]!.matches.flatMap((m) => [m.playerAId, m.playerBId]);
+      expect(round0Ids).toHaveLength(spec.size);
+      expect(new Set(round0Ids).size).toBe(spec.size);
       expect(tournament.rounds[spec.rounds - 1]!.matches).toHaveLength(1);
       expect(getCurrentHumanTournamentMatch(tournament)).not.toBeNull();
     }
@@ -96,6 +100,13 @@ describe('U-19: Tournament Engine (8, 16, 32), seeding, simulation & bonuses', (
       expect(tournament.humanBonusElo).toBe(expectedBonus);
       expect(tournament.humanBonusCredited).toBe(true);
       expect(getHumanParticipant(league).tournamentsWon).toBe(1);
+
+      // Every completed bracket match (size - 1 matches) recorded into league.h2h
+      const totalH2hMatches = Object.values(league.h2h).reduce(
+        (acc, rec) => acc + rec.a + rec.b,
+        0,
+      );
+      expect(totalH2hMatches).toBe(size - 1);
     }
   });
 
@@ -153,5 +164,15 @@ describe('U-19: Tournament Engine (8, 16, 32), seeding, simulation & bonuses', (
     expect(Math.max(finalMatch.scoreA!, finalMatch.scoreB!)).toBe(30);
     // Human Elo must not be double-credited
     expect(getHumanParticipant(finished.league).elo).toBe(eloBeforeSimRest);
+    // Remaining bot matches recorded into h2h and champion got tournamentsWon incremented
+    const champ = finished.league.participants.find(
+      (p) => p.playerId === finished.tournament.championId,
+    )!;
+    expect(champ.tournamentsWon).toBe(1);
+    const totalH2hMatches = Object.values(finished.league.h2h).reduce(
+      (acc, rec) => acc + rec.a + rec.b,
+      0,
+    );
+    expect(totalH2hMatches).toBe(15);
   });
 });

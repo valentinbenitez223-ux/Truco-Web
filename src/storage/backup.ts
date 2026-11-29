@@ -2,7 +2,10 @@ import { RulesConfig } from '../engine/index.js';
 import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/index.js';
 import { DifficultyId } from '../ai/types.js';
 import { LeagueState, TournamentState } from '../competition/types.js';
-import { isValidLeagueState, isValidTournamentState } from './competition-storage.js';
+import {
+  isValidTournamentState,
+  migrateLeagueState,
+} from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
 import {
   isBotSpeed,
@@ -301,10 +304,11 @@ export function validateBackupPayload(raw: unknown): BackupValidationResult {
 
   let league: LeagueState | undefined;
   if (raw.league !== undefined) {
-    if (!isValidLeagueState(raw.league)) {
+    const migratedLeague = migrateLeagueState(raw.league);
+    if (!migratedLeague) {
       return { ok: false, error: 'La tabla de Ranking del respaldo contiene datos inválidos.' };
     }
-    league = raw.league;
+    league = migratedLeague;
   }
 
   let activeTournament: TournamentState | null | undefined;
@@ -351,7 +355,7 @@ export async function exportBackupJson(
     adapter.getActiveTournament().catch(() => null),
   ]);
 
-  const league = isValidLeagueState(rawLeague) ? rawLeague : undefined;
+  const league = migrateLeagueState(rawLeague, now.getTime()) ?? undefined;
   const activeTournament =
     rawTournament === null
       ? undefined

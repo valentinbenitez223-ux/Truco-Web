@@ -14,6 +14,7 @@ import {
   getParticipantRank,
   getSortedStandings,
   getTournamentRewardPreview,
+  hydrateParticipantDisplayName,
   LeagueState,
   TournamentSize,
   TournamentState,
@@ -331,7 +332,7 @@ export function renderRankedView(
       return `
         <tr class="${rowClass}" ${rowTestId}>
           <td class="col-pos">${idx + 1}</td>
-          <td class="col-name">${escapeHtml(p.displayName)} ${cups}</td>
+          <td class="col-name">${escapeHtml(hydrateParticipantDisplayName(p))} ${cups}</td>
           <td class="col-rec">${p.wins}–${p.losses}</td>
           <td class="col-elo"><strong>${p.elo}</strong></td>
           ${showTrendCol ? renderTrendCell(p.lastEloDelta) : ''}
@@ -349,7 +350,7 @@ export function renderRankedView(
             <div class="ranked-stats-grid">
               <div class="ranked-stat-item">
                 <span class="stat-label">Puesto</span>
-                <strong class="stat-value" data-testid="ranked-player-pos">#${rank} / 32</strong>
+                <strong class="stat-value" data-testid="ranked-player-pos">#${rank} / ${league.participants.length}</strong>
               </div>
               <div class="ranked-stat-item">
                 <span class="stat-label">Elo máx.</span>
@@ -392,7 +393,7 @@ export function renderRankedView(
             <div class="challenge-header">
               <div class="challenge-rival-info">
                 <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
-                <div class="challenge-match-elo">${escapeHtml(rival.displayName)} · ${rival.elo} Elo</div>
+                <div class="challenge-match-elo">${escapeHtml(hydrateParticipantDisplayName(rival))} · ${rival.elo} Elo</div>
                 <div class="challenge-rival-style">${rivalDiff} · ${rivalPers}</div>
               </div>
               <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiv.name}</span>
@@ -414,7 +415,7 @@ export function renderRankedView(
           <div class="standings-card">
             <div class="standings-header">
               <h2>Tabla de la Liga</h2>
-              <span class="standings-hint">32 jugadores</span>
+              <span class="standings-hint">${standings.length} jugadores</span>
             </div>
             <div class="standings-scroll-wrap">
               <table class="standings-table" data-testid="standings-table">
