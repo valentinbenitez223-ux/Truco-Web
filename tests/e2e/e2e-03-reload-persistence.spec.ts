@@ -141,6 +141,7 @@ for (const vp of RELOAD_VIEWPORTS) {
       page.on('pageerror', (err) => pageErrors.push(err.message));
 
       await page.goto('/?seed=42&speed=fast&difficulty=normal');
+      await page.getByTestId('menu-quick-btn').click();
       await page.getByTestId('target-15').click();
       await page.getByTestId('start-match-btn').click();
       await expect(page.getByTestId('table-screen')).toBeVisible();
@@ -198,6 +199,7 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/?seed=42&speed=fast');
+    await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('target-15').click();
     await page.getByTestId('start-match-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
@@ -268,22 +270,27 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
 
     await page.getByTestId('modal-close-btn').click();
 
-    // Change preferences in Configuración Global and verify they survive reload
+    // Change preferences in Ajustes and verify they survive reload
     await page.getByTestId('setup-settings-btn').click();
-    await expect(page.getByTestId('modal-settings')).toBeVisible();
+    await expect(page.getByTestId('settings-screen')).toBeVisible();
     await page.getByTestId('toggle-high-contrast').click();
     await page.getByTestId('toggle-sound').click();
     await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'false');
-    await page.getByTestId('modal-close-btn').click();
+    await page.getByTestId('settings-back-btn').click();
+
+    await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('difficulty-select').selectOption('dificil');
+    await page.getByTestId('modal-close-btn').click();
 
     await page.goto('/');
+    await page.getByTestId('menu-quick-btn').click();
     await expect(page.getByTestId('difficulty-select')).toHaveValue('dificil');
+    await page.getByTestId('modal-close-btn').click();
     await page.getByTestId('setup-settings-btn').click();
     await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'false');
-    await page.getByTestId('modal-close-btn').click();
+    await page.getByTestId('settings-back-btn').click();
 
     const themeMirror = await page.evaluate(() => ({
       lsTheme: localStorage.getItem('truco_theme'),
@@ -301,7 +308,7 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
     await page.getByTestId('setup-settings-btn').click();
     await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'false');
     await expect(page.getByTestId('toggle-sound')).toHaveAttribute('aria-checked', 'true');
-    await page.getByTestId('modal-close-btn').click();
+    await page.getByTestId('settings-back-btn').click();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

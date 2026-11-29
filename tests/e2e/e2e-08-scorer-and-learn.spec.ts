@@ -74,17 +74,26 @@ test.describe('E2E-08: Anotador de Mesa, Centro de Aprendizaje (4 Manos) y Secue
     await page.setViewportSize({ width: 360, height: 640 });
     await page.goto('/?seed=77&speed=fast');
 
-    // Abrir Centro de Aprendizaje y recorrer sus 3 pestañas visuales
+    // Abrir Academia y recorrer sus 3 sub-pestañas (Tutoriales, Reglamento, Rangos)
     await page.getByTestId('open-learn-btn').click();
     await expect(page.getByTestId('learn-screen')).toBeVisible();
-    await expect(page.getByTestId('learn-hierarchy-section')).toBeVisible();
+    await expect(page.getByTestId('academy-tutorials-section')).toBeVisible();
     await checkZeroOverflow(page);
+
+    await page.getByTestId('academy-tab-rules').click();
+    await expect(page.getByTestId('learn-hierarchy-section')).toBeVisible();
 
     await page.getByTestId('learn-tab-envido').click();
     await expect(page.getByTestId('learn-envido-section')).toBeVisible();
 
     await page.getByTestId('learn-tab-calls').click();
     await expect(page.getByTestId('learn-calls-section')).toBeVisible();
+
+    await page.getByTestId('academy-tab-ranks').click();
+    await expect(page.getByTestId('academy-ranks-section')).toBeVisible();
+    await expect(page.getByTestId('rank-card-plata')).toHaveAttribute('aria-current', 'true');
+
+    await page.getByTestId('academy-tab-tutorials').click();
 
     // Iniciar Partida Guiada de 4 manos
     await page.getByTestId('start-tutorial-btn').click();
@@ -121,8 +130,11 @@ test.describe('E2E-08: Anotador de Mesa, Centro de Aprendizaje (4 Manos) y Secue
     await expect(page.getByTestId('stats-matches-played')).toHaveText('0');
     await page.getByTestId('modal-close-btn').click();
 
-    await page.getByTestId('nav-mode-ranked').click();
     await expect(page.getByTestId('ranked-player-elo')).toHaveText('1100 Elo');
+    await page.getByTestId('menu-rank-badge').click();
+    await expect(page.getByTestId('academy-ranks-section')).toBeVisible();
+    await page.getByTestId('learn-back-btn').click();
+    await expect(page.getByTestId('setup-screen')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

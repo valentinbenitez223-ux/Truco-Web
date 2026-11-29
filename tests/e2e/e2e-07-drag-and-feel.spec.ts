@@ -13,6 +13,7 @@ test.describe('E2E-07: Drag & Drop, ritmo humano, indicador de pensamiento y glo
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/?seed=42&speed=fast');
+    await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('start-match-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
 
@@ -43,6 +44,14 @@ test.describe('E2E-07: Drag & Drop, ritmo humano, indicador de pensamiento y glo
     await expect(page.locator('[data-testid="trick-col-0"] .trick-card')).toHaveCount(0);
 
     // 2) Arrastrar al centro del paño juega la carta en la Baza 1
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const card = document.querySelector('[data-testid="hand-card"]:not([disabled])');
+          return card ? card.getAnimations().every((a) => a.playState !== 'running') : false;
+        }),
+      )
+      .toBe(true);
     const cardBox2 = await firstCard.boundingBox();
     expect(cardBox2).not.toBeNull();
     const start2X = cardBox2!.x + cardBox2!.width / 2;
@@ -83,6 +92,7 @@ test.describe('E2E-07: Drag & Drop, ritmo humano, indicador de pensamiento y glo
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/?seed=77&speed=normal&personality=bluffer');
+    await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('start-match-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
 

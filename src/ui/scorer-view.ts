@@ -146,7 +146,7 @@ export function renderScorerView(
       <div class="scorer-shell">
         <header class="scorer-top-bar">
           <button type="button" class="btn btn-secondary scorer-back-btn" data-testid="scorer-back-btn">
-            ← Menú
+            ← Volver
           </button>
           <div class="segmented scorer-target-seg" role="group" aria-label="Puntaje objetivo">
             <button

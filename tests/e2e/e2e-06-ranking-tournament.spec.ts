@@ -45,35 +45,34 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     });
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // Verify Quick Match CTA "Jugar ahora" is visible without scroll on 375x667 and 390x844
+    // Verify Main Menu (6 buttons + header) fits 100% without vertical or horizontal scroll on 375x667
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto('/?seed=77&speed=fast');
-    const ctaBox375 = await page.getByTestId('start-match-btn').boundingBox();
-    expect(ctaBox375).not.toBeNull();
-    expect(ctaBox375!.y).toBeGreaterThanOrEqual(0);
-    expect(ctaBox375!.y + ctaBox375!.height).toBeLessThanOrEqual(667);
+    await expect(page.getByTestId('setup-screen')).toBeVisible();
+    const menuMetrics = await page.evaluate(() => ({
+      scrollW: document.documentElement.scrollWidth,
+      innerW: window.innerWidth,
+      scrollH: document.documentElement.scrollHeight,
+      innerH: window.innerHeight,
+    }));
+    expect(menuMetrics.scrollW).toBeLessThanOrEqual(menuMetrics.innerW);
+    expect(menuMetrics.scrollH).toBeLessThanOrEqual(menuMetrics.innerH + 1);
 
-    const headerBoxQuick = await page.getByTestId('setup-shared-header').boundingBox();
-    const tabBoxQuick = await page.getByTestId('nav-mode-quick').boundingBox();
-    expect(headerBoxQuick).not.toBeNull();
-    expect(tabBoxQuick).not.toBeNull();
+    for (const btnId of [
+      'menu-quick-btn',
+      'nav-mode-ranked',
+      'nav-mode-tournaments',
+      'open-learn-btn',
+      'open-scorer-btn',
+      'setup-settings-btn',
+    ]) {
+      const box = await page.getByTestId(btnId).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(667);
+    }
 
-    // Verify zero layout shift between tabs on 375x667
-    await page.getByTestId('nav-mode-ranked').click();
-    const headerBoxRanked = await page.getByTestId('setup-shared-header').boundingBox();
-    const tabBoxRanked = await page.getByTestId('nav-mode-quick').boundingBox();
-    expect(headerBoxRanked).toEqual(headerBoxQuick);
-    expect(tabBoxRanked).toEqual(tabBoxQuick);
-
-    await page.getByTestId('nav-mode-tournaments').click();
-    const headerBoxTourn = await page.getByTestId('setup-shared-header').boundingBox();
-    const tabBoxTourn = await page.getByTestId('nav-mode-quick').boundingBox();
-    expect(headerBoxTourn).toEqual(headerBoxQuick);
-    expect(tabBoxTourn).toEqual(tabBoxQuick);
-
-    await page.getByTestId('nav-mode-quick').click();
-
-    // Verify zero overflow across 320px, 375px, 390px, 430px
+    // Verify zero horizontal overflow across 320px, 375px, 390px, 430px
     for (const width of [320, 375, 390, 430]) {
       await page.setViewportSize({ width, height: 667 });
       const overflow = await page.evaluate(() => ({
@@ -83,13 +82,29 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
       expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
     }
 
+    // Verify Quick Match modal -> Ajustes -> Volver returns directly to Quick Match modal
     await page.setViewportSize({ width: 1280, height: 720 });
-    await expect(page.getByTestId('nav-mode-quick')).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('menu-quick-btn').click();
+    await expect(page.getByTestId('modal-quick_match')).toBeVisible();
+    await expect(page.getByTestId('quick-inherited-rules')).toContainText('Personalidad: Aleatoria');
+    await page.getByTestId('quick-open-settings-btn').click();
+    await expect(page.getByTestId('settings-screen')).toBeVisible();
+    await page.getByTestId('settings-back-btn').click();
+    await expect(page.getByTestId('modal-quick_match')).toBeVisible();
+    await page.getByTestId('modal-close-btn').click();
 
+    // Edit display name smoothly in menu top bar without losing focus
+    const nameInput = page.getByTestId('player-name-input');
+    await nameInput.fill('Mateo Criollo');
+    await expect(nameInput).toBeFocused();
+    await nameInput.press('Enter');
+    await expect(page.getByTestId('ranked-player-elo')).toHaveText('1100 Elo');
+
+    // Open Ranking screen and verify 32 rows, progress bar, projections and read-only rules badge
     await page.getByTestId('nav-mode-ranked').click();
     await expect(page.getByTestId('ranked-panel')).toBeVisible();
     await expect(page.locator('[data-testid="standings-table"] tbody tr')).toHaveCount(32);
-    await expect(page.getByTestId('ranked-player-elo')).toHaveText('1100 Elo');
+    await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
     await expect(page.getByTestId('elo-progress-bar')).toBeVisible();
     await expect(page.getByTestId('ranked-elo-projection')).toContainText('Victoria +');
     await expect(page.getByTestId('ranked-elo-projection')).toContainText('Derrota -');
@@ -99,16 +114,13 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
       .allTextContents();
     expect(tableCols.map((c) => c.trim())).toEqual(['#', 'Jugador', 'G–P', 'Elo']);
 
-    // Edit display name smoothly without losing focus
-    const nameInput = page.getByTestId('player-name-input');
-    await nameInput.fill('Mateo Criollo');
-    await expect(nameInput).toBeFocused();
-    await nameInput.press('Enter');
-    await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
-
-    // Configure 15-pt ranked match using unified segmented control and start
-    await page.getByTestId('target-15').click();
-    await expect(page.getByTestId('target-15')).toHaveAttribute('aria-pressed', 'true');
+    // Configure 15-pt rule via Ajustes from Ranking read-only badge and verify <- Volver returns to Ranking
+    await page.getByTestId('ranked-rules-badge').click();
+    await expect(page.getByTestId('settings-screen')).toBeVisible();
+    await page.getByTestId('settings-target-15').click();
+    await page.getByTestId('settings-back-btn').click();
+    await expect(page.getByTestId('ranked-panel')).toBeVisible();
+    await expect(page.getByTestId('ranked-rules-badge')).toContainText('15 pts');
     await page.getByTestId('start-ranked-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();
     await expect(page.getByTestId('match-mode-badge')).toHaveText('Ranking');
@@ -132,10 +144,11 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
 
     // Reload and confirm persistence in Ranked League
     await page.reload();
-    await page.getByTestId('nav-mode-ranked').click();
     await expect(page.getByTestId('player-name-input')).toHaveValue('Mateo Criollo');
     const persistedElo = (await page.getByTestId('ranked-player-elo').textContent()) ?? '';
     expect(persistedElo).not.toBe('1100 Elo');
+    await page.getByTestId('nav-mode-ranked').click();
+    await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -164,8 +177,12 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
 
     await page.getByTestId('tournament-size-8').click();
     await expect(page.getByTestId('start-tournament-btn')).toHaveText('Jugar Copa 8');
-    await page.getByTestId('target-15').click();
-    await expect(page.getByTestId('target-15')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('tournament-rules-badge').click();
+    await expect(page.getByTestId('settings-screen')).toBeVisible();
+    await page.getByTestId('settings-target-15').click();
+    await page.getByTestId('settings-back-btn').click();
+    await expect(page.getByTestId('tournaments-screen')).toBeVisible();
+    await expect(page.getByTestId('tournament-rules-badge')).toContainText('15 pts');
     await page.getByTestId('start-tournament-btn').click();
 
     await expect(page.getByTestId('tournament-screen')).toBeVisible();

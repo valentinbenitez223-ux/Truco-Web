@@ -1,11 +1,26 @@
 import { SeatId } from '../engine/index.js';
 import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 
-export type ScreenId = 'setup' | 'tournament' | 'table' | 'match_over' | 'scorer' | 'learn';
+export type ScreenId =
+  | 'setup'
+  | 'ranked'
+  | 'tournaments'
+  | 'settings'
+  | 'tournament'
+  | 'table'
+  | 'match_over'
+  | 'scorer'
+  | 'learn';
 
 export type SetupTab = 'quick' | 'ranked' | 'tournaments';
 
-export type LearnTab = 'hierarchy' | 'envido' | 'calls';
+export type AcademyTab = 'tutorials' | 'rules' | 'ranks';
+
+export type RulesSubTab = 'hierarchy' | 'envido' | 'calls';
+
+export type LearnTab = RulesSubTab;
+
+export type QuickPersonalityMode = 'aleatoria' | PersonalityId;
 
 export interface TutorialCoachPrompt {
   readonly handNumber: number;
@@ -27,6 +42,7 @@ export interface ShowdownBannerState {
 
 export type ActiveModal =
   | 'none'
+  | 'quick_match'
   | 'help'
   | 'settings'
   | 'scoreboard'
@@ -39,6 +55,7 @@ export interface UiSettings {
   readonly speed: BotSpeed;
   readonly difficulty: DifficultyId;
   readonly personality: PersonalityId;
+  readonly quickPersonality: QuickPersonalityMode;
   readonly soundEnabled: boolean;
   readonly soundVolume: number;
   readonly rivalBanterEnabled: boolean;

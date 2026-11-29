@@ -1,6 +1,9 @@
+import { isPersonalityId } from '../ai/index.js';
 import { DivisionSpec } from '../competition/index.js';
 import { renderOfflineBadge } from './pwa-ui.js';
-import { SetupTab } from './types.js';
+import { QuickPersonalityMode } from './types.js';
+
+export const QUICK_PERSONALITY_STORAGE_KEY = 'truco_quick_personality';
 
 export function escapeHtml(text: string): string {
   return text
@@ -10,22 +13,38 @@ export function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+export function readQuickPersonalityPreference(): QuickPersonalityMode {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return 'aleatoria';
+    }
+    const raw = localStorage.getItem(QUICK_PERSONALITY_STORAGE_KEY);
+    if (!raw || raw === 'aleatoria') {
+      return 'aleatoria';
+    }
+    return isPersonalityId(raw) ? raw : 'aleatoria';
+  } catch {
+    return 'aleatoria';
+  }
+}
+
+export function writeQuickPersonalityPreference(mode: QuickPersonalityMode): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(QUICK_PERSONALITY_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage quota or private mode errors cleanly
+  }
+}
+
 export function renderStatsIconSvg(): string {
   return `
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M4 20h16"></path>
       <rect x="6" y="12" width="3" height="5" rx="0.8"></rect>
       <rect x="11" y="7" width="3" height="10" rx="0.8"></rect>
       <rect x="16" y="4" width="3" height="13" rx="0.8"></rect>
-    </svg>
-  `;
-}
-
-export function renderGearIconSvg(): string {
-  return `
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3"></circle>
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.08H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
     </svg>
   `;
 }
@@ -39,137 +58,116 @@ function renderPencilIconSvg(): string {
   `;
 }
 
-function renderScorerIconSvg(): string {
-  return `
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <line x1="6" y1="5" x2="6" y2="19"></line>
-      <line x1="12" y1="5" x2="12" y2="19"></line>
-      <line x1="18" y1="5" x2="18" y2="19"></line>
-      <line x1="3" y1="9" x2="21" y2="15"></line>
-    </svg>
-  `;
-}
-
-function renderLearnIconSvg(): string {
-  return `
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-      <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-    </svg>
-  `;
-}
-
-export interface SharedHeaderParams {
+export interface MenuTopBarParams {
   readonly playerName: string;
   readonly humanElo: number;
   readonly humanDivision: DivisionSpec;
-  readonly activeTab: SetupTab;
   readonly isOffline: boolean;
-  readonly hasLiveTournament: boolean;
 }
 
-export function renderSetupSharedHeader(params: SharedHeaderParams): string {
-  const { playerName, humanElo, humanDivision, activeTab, isOffline, hasLiveTournament } = params;
+export function renderMenuTopBar(params: MenuTopBarParams): string {
+  const { playerName, humanElo, humanDivision, isOffline } = params;
   const offlineBadgeHtml = renderOfflineBadge(isOffline);
 
   return `
-    <header class="setup-sticky-header" data-testid="setup-shared-header">
-      <div class="setup-header-inner">
-        <div class="setup-header-top">
-          <div class="header-profile-box" data-testid="setup-profile-pill">
-            <div class="header-name-row">
-              <label for="player-name-input" class="sr-only">Tu apodo</label>
-              <input
-                id="player-name-input"
-                type="text"
-                maxlength="24"
-                class="player-name-input is-header-input"
-                data-testid="player-name-input"
-                value="${escapeHtml(playerName)}"
-                aria-label="Nombre de jugador"
-                placeholder="Tu apodo"
-              />
-              <button
-                type="button"
-                class="nick-edit-btn"
-                data-testid="edit-player-name-btn"
-                aria-label="Editar apodo"
-                title="Editar apodo"
-              >${renderPencilIconSvg()}</button>
-            </div>
-            <div class="header-profile-meta">
-              <span class="header-elo-val" data-testid="ranked-player-elo">${humanElo} Elo</span>
-              <span class="div-pill div-${humanDivision.id}" data-testid="ranked-player-division">${humanDivision.badgeSymbol} ${humanDivision.name}</span>
-              ${offlineBadgeHtml}
-            </div>
-          </div>
-
-          <div class="setup-header-actions">
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Estadísticas y respaldo"
-              data-testid="open-stats-btn"
-              title="Estadísticas y respaldo"
-            >${renderStatsIconSvg()}</button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Configuración"
-              data-testid="setup-settings-btn"
-              title="Configuración"
-            >${renderGearIconSvg()}</button>
-          </div>
+    <header class="menu-top-bar" data-testid="setup-shared-header">
+      <div class="header-profile-box menu-profile-pill" data-testid="setup-profile-pill">
+        <div class="header-name-row">
+          <label for="player-name-input" class="sr-only">Tu apodo</label>
+          <input
+            id="player-name-input"
+            type="text"
+            maxlength="24"
+            class="player-name-input is-header-input"
+            data-testid="player-name-input"
+            value="${escapeHtml(playerName)}"
+            aria-label="Nombre de jugador"
+            placeholder="Tu apodo"
+          />
+          <button
+            type="button"
+            class="nick-edit-btn"
+            data-testid="edit-player-name-btn"
+            aria-label="Editar apodo"
+            title="Editar apodo"
+          >${renderPencilIconSvg()}</button>
         </div>
-
-        <div class="setup-secondary-bar">
-          <div class="setup-brand-mark">
-            <h1 class="setup-brand-title">Truco Argentino</h1>
-          </div>
-          <div class="setup-secondary-tools" aria-label="Herramientas y aprendizaje">
-            <button type="button" class="secondary-tool-btn" data-testid="open-scorer-btn">
-              ${renderScorerIconSvg()}
-              <span>Anotador</span>
-            </button>
-            <button type="button" class="secondary-tool-btn" data-testid="open-learn-btn">
-              ${renderLearnIconSvg()}
-              <span>Aprender</span>
-            </button>
-          </div>
+        <div class="header-profile-meta">
+          <span class="header-elo-val" data-testid="ranked-player-elo">${humanElo} Elo</span>
+          <button
+            type="button"
+            class="div-pill div-${humanDivision.id} menu-rank-pill-btn"
+            data-testid="menu-rank-badge"
+            aria-label="Ver rango ${humanDivision.name} en Academia"
+            title="Ver rangos en Academia"
+          >${humanDivision.badgeSymbol} ${humanDivision.name}</button>
+          ${offlineBadgeHtml}
         </div>
+      </div>
 
-        <nav class="setup-mode-tabs" role="tablist" aria-label="Modos de juego">
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'quick' ? 'is-active' : ''}"
-            data-testid="nav-mode-quick"
-            aria-selected="${activeTab === 'quick' ? 'true' : 'false'}"
-          >
-            <span class="tab-text-full">Partida Rápida</span>
-            <span class="tab-text-short">Rápida</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'ranked' ? 'is-active' : ''}"
-            data-testid="nav-mode-ranked"
-            aria-selected="${activeTab === 'ranked' ? 'true' : 'false'}"
-          >Ranking</button>
-          <button
-            type="button"
-            role="tab"
-            class="mode-tab-btn ${activeTab === 'tournaments' ? 'is-active' : ''}"
-            data-testid="nav-mode-tournaments"
-            aria-selected="${activeTab === 'tournaments' ? 'true' : 'false'}"
-          >Torneos${hasLiveTournament ? ' <span class="tab-dot" aria-hidden="true"></span>' : ''}</button>
-        </nav>
+      <button
+        type="button"
+        class="icon-btn menu-stats-btn"
+        aria-label="Estadísticas y respaldo"
+        data-testid="open-stats-btn"
+        title="Estadísticas y respaldo"
+      >${renderStatsIconSvg()}</button>
+    </header>
+  `;
+}
+
+export function renderSubscreenHeader(
+  title: string,
+  backTestId: string,
+  rightHtml = '',
+): string {
+  return `
+    <header class="subscreen-header" data-testid="subscreen-header">
+      <div class="subscreen-header-inner">
+        <button type="button" class="btn btn-secondary subscreen-back-btn" data-testid="${backTestId}">
+          ← Volver
+        </button>
+        <h1 class="subscreen-title">${escapeHtml(title)}</h1>
+        <div class="subscreen-header-right">${rightHtml}</div>
       </div>
     </header>
   `;
 }
 
-export function renderFormatSelectors(targetScore: 15 | 30, withFlor: boolean): string {
+export function renderReadOnlyRulesBadge(
+  targetScore: 15 | 30,
+  withFlor: boolean,
+  testId: string,
+): string {
+  const florLabel = withFlor ? 'Con Flor' : 'Sin Flor';
+  return `
+    <button
+      type="button"
+      class="rules-readonly-badge"
+      data-testid="${testId}"
+      aria-label="Reglas activas: ${targetScore} puntos, ${florLabel}. Tocar para cambiar en Ajustes"
+    >
+      <span>${targetScore} pts · ${florLabel}</span>
+      <span class="rules-badge-action">Ajustes ⚙</span>
+    </button>
+  `;
+}
+
+export function renderFormatSelectors(
+  targetScore: 15 | 30,
+  withFlor: boolean,
+  testIds: {
+    readonly target15?: string;
+    readonly target30?: string;
+    readonly florOff?: string;
+    readonly florOn?: string;
+  } = {},
+): string {
+  const t15 = testIds.target15 ?? 'target-15';
+  const t30 = testIds.target30 ?? 'target-30';
+  const fOff = testIds.florOff ?? 'flor-off';
+  const fOn = testIds.florOn ?? 'flor-on';
+
   return `
     <div class="format-selectors-grid">
       <fieldset class="setup-field">
@@ -178,14 +176,14 @@ export function renderFormatSelectors(targetScore: 15 | 30, withFlor: boolean): 
           <button
             type="button"
             class="seg-btn ${targetScore === 15 ? 'is-selected' : ''}"
-            data-testid="target-15"
+            data-testid="${t15}"
             aria-label="15 puntos"
             aria-pressed="${targetScore === 15 ? 'true' : 'false'}"
           >15</button>
           <button
             type="button"
             class="seg-btn ${targetScore === 30 ? 'is-selected' : ''}"
-            data-testid="target-30"
+            data-testid="${t30}"
             aria-label="30 puntos"
             aria-pressed="${targetScore === 30 ? 'true' : 'false'}"
           >30</button>
@@ -198,14 +196,14 @@ export function renderFormatSelectors(targetScore: 15 | 30, withFlor: boolean): 
           <button
             type="button"
             class="seg-btn ${!withFlor ? 'is-selected' : ''}"
-            data-testid="flor-off"
+            data-testid="${fOff}"
             aria-label="Sin Flor"
             aria-pressed="${!withFlor ? 'true' : 'false'}"
           >Sin</button>
           <button
             type="button"
             class="seg-btn ${withFlor ? 'is-selected' : ''}"
-            data-testid="flor-on"
+            data-testid="${fOn}"
             aria-label="Con Flor"
             aria-pressed="${withFlor ? 'true' : 'false'}"
           >Con</button>
@@ -218,17 +216,28 @@ export function renderFormatSelectors(targetScore: 15 | 30, withFlor: boolean): 
 export function bindFormatSelectorListeners(
   container: HTMLElement,
   onUpdate: (patch: { targetScore?: 15 | 30; withFlor?: boolean }) => void,
+  testIds: {
+    readonly target15?: string;
+    readonly target30?: string;
+    readonly florOff?: string;
+    readonly florOn?: string;
+  } = {},
 ): void {
-  container.querySelector('[data-testid="target-15"]')?.addEventListener('click', () => {
+  const t15 = testIds.target15 ?? 'target-15';
+  const t30 = testIds.target30 ?? 'target-30';
+  const fOff = testIds.florOff ?? 'flor-off';
+  const fOn = testIds.florOn ?? 'flor-on';
+
+  container.querySelector(`[data-testid="${t15}"]`)?.addEventListener('click', () => {
     onUpdate({ targetScore: 15 });
   });
-  container.querySelector('[data-testid="target-30"]')?.addEventListener('click', () => {
+  container.querySelector(`[data-testid="${t30}"]`)?.addEventListener('click', () => {
     onUpdate({ targetScore: 30 });
   });
-  container.querySelector('[data-testid="flor-off"]')?.addEventListener('click', () => {
+  container.querySelector(`[data-testid="${fOff}"]`)?.addEventListener('click', () => {
     onUpdate({ withFlor: false });
   });
-  container.querySelector('[data-testid="flor-on"]')?.addEventListener('click', () => {
+  container.querySelector(`[data-testid="${fOn}"]`)?.addEventListener('click', () => {
     onUpdate({ withFlor: true });
   });
 }

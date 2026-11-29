@@ -1,10 +1,13 @@
 import { Card } from '../engine/index.js';
+import { DIVISIONS, DivisionSpec, getDivisionForElo } from '../competition/index.js';
 import { getCardAriaLabel, renderCardSvg } from './card-svg.js';
-import { LearnTab } from './types.js';
+import { renderSubscreenHeader } from './setup-components.js';
+import { AcademyTab, RulesSubTab } from './types.js';
 
 export interface LearnCallbacks {
   readonly onBack: () => void;
-  readonly onChangeTab: (tab: LearnTab) => void;
+  readonly onChangeAcademyTab: (tab: AcademyTab) => void;
+  readonly onChangeRulesSubTab: (subTab: RulesSubTab) => void;
   readonly onStartTutorial: () => void;
   readonly onPlayFirstMatch: () => void;
 }
@@ -252,9 +255,112 @@ function renderCallsTab(): string {
   `;
 }
 
+function formatRankRange(div: DivisionSpec): string {
+  if (div.maxElo === null) {
+    return `${div.minElo}+ Elo`;
+  }
+  return `${div.minElo} – ${div.maxElo} Elo`;
+}
+
+function renderTutorialsPanel(): string {
+  return `
+    <section class="learn-section" data-testid="academy-tutorials-section">
+      <section class="learn-hero-banner">
+        <div class="learn-hero-copy">
+          <span class="tourn-kicker">Paso a paso sobre el paño</span>
+          <h2>Partida guiada interactiva (4 manos)</h2>
+          <p>Aprendé las cartas, el Envido, la Parda y el Retruco jugando 4 manos con ayuda en pantalla.</p>
+        </div>
+        <button type="button" class="btn btn-cta learn-start-btn" data-testid="start-tutorial-btn">
+          Empezar partida guiada
+        </button>
+      </section>
+
+      <div class="calls-group-card">
+        <h3>Lo que vas a practicar</h3>
+        <ul class="tutorial-summary-list">
+          <li><strong>Mano 1 — Jerarquía:</strong> ganar bazas cuidando tus bravas.</li>
+          <li><strong>Mano 2 — El Envido:</strong> sumar 20 + dos cartas del mismo palo en 1.ª.</li>
+          <li><strong>Mano 3 — La Parda:</strong> desempatar tras empardar la primera baza.</li>
+          <li><strong>Mano 4 — Truco y Retruco:</strong> subir la apuesta siendo dueño del Quiero.</li>
+        </ul>
+      </div>
+    </section>
+  `;
+}
+
+function renderRulesPanel(rulesSubTab: RulesSubTab): string {
+  const innerHtml =
+    rulesSubTab === 'envido'
+      ? renderEnvidoTab()
+      : rulesSubTab === 'calls'
+        ? renderCallsTab()
+        : renderHierarchyTab();
+
+  return `
+    <section class="learn-section" data-testid="academy-rules-section">
+      <div class="rules-subchips" role="group" aria-label="Secciones del reglamento">
+        <button
+          type="button"
+          class="rules-chip-btn ${rulesSubTab === 'hierarchy' ? 'is-selected' : ''}"
+          data-testid="learn-tab-hierarchy"
+          aria-pressed="${rulesSubTab === 'hierarchy' ? 'true' : 'false'}"
+        >Jerarquía</button>
+        <button
+          type="button"
+          class="rules-chip-btn ${rulesSubTab === 'envido' ? 'is-selected' : ''}"
+          data-testid="learn-tab-envido"
+          aria-pressed="${rulesSubTab === 'envido' ? 'true' : 'false'}"
+        >Envido</button>
+        <button
+          type="button"
+          class="rules-chip-btn ${rulesSubTab === 'calls' ? 'is-selected' : ''}"
+          data-testid="learn-tab-calls"
+          aria-pressed="${rulesSubTab === 'calls' ? 'true' : 'false'}"
+        >Cantos y Puntos</button>
+      </div>
+      ${innerHtml}
+    </section>
+  `;
+}
+
+function renderRanksPanel(humanElo: number): string {
+  const currentDiv = getDivisionForElo(humanElo);
+  const rankCardsHtml = DIVISIONS.map((div) => {
+    const isCurrent = div.id === currentDiv.id;
+    return `
+      <article
+        class="rank-card ${isCurrent ? 'is-current' : ''}"
+        data-testid="rank-card-${div.id}"
+        aria-current="${isCurrent ? 'true' : 'false'}"
+      >
+        <div class="rank-card-left">
+          <span class="div-pill div-${div.id}">${div.badgeSymbol} ${div.name}</span>
+          <span class="rank-card-subtitle">${div.subtitle}</span>
+        </div>
+        <div class="rank-card-right">
+          <span class="rank-card-range">${formatRankRange(div)}</span>
+          ${isCurrent ? `<span class="rank-current-tag">Tu rango · ${humanElo} Elo</span>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  return `
+    <section class="learn-section" data-testid="academy-ranks-section">
+      <p class="learn-lead">Divisiones oficiales de la Liga local según tu Elo acumulado.</p>
+      <div class="ranks-list">
+        ${rankCardsHtml}
+      </div>
+    </section>
+  `;
+}
+
 export function renderLearnView(
   container: HTMLElement,
-  activeTab: LearnTab,
+  academyTab: AcademyTab,
+  rulesSubTab: RulesSubTab,
+  humanElo: number,
   tutorialCompleted: boolean,
   callbacks: LearnCallbacks,
 ): void {
@@ -279,7 +385,7 @@ export function renderLearnView(
               Repetir partida guiada
             </button>
             <button type="button" class="btn btn-secondary" data-testid="tutorial-back-menu-btn">
-              Volver al menú
+              Volver a Academia
             </button>
           </div>
         </div>
@@ -299,55 +405,38 @@ export function renderLearnView(
   }
 
   const bodyHtml =
-    activeTab === 'envido'
-      ? renderEnvidoTab()
-      : activeTab === 'calls'
-        ? renderCallsTab()
-        : renderHierarchyTab();
+    academyTab === 'rules'
+      ? renderRulesPanel(rulesSubTab)
+      : academyTab === 'ranks'
+        ? renderRanksPanel(humanElo)
+        : renderTutorialsPanel();
 
   container.innerHTML = `
-    <main class="learn-screen" data-testid="learn-screen">
+    <main class="learn-screen has-subscreen-header" data-testid="learn-screen">
+      ${renderSubscreenHeader('Academia', 'learn-back-btn')}
       <div class="learn-shell">
-        <header class="learn-header">
-          <button type="button" class="btn btn-secondary learn-back-btn" data-testid="learn-back-btn">
-            ← Menú
-          </button>
-          <h1>Aprender a jugar</h1>
-        </header>
-
-        <section class="learn-hero-banner">
-          <div class="learn-hero-copy">
-            <span class="tourn-kicker">Paso a paso sobre el paño</span>
-            <h2>Partida guiada interactiva (4 manos)</h2>
-            <p>Aprendé las cartas, el Envido, la Parda y el Retruco jugando 4 manos con ayuda en pantalla.</p>
-          </div>
-          <button type="button" class="btn btn-cta learn-start-btn" data-testid="start-tutorial-btn">
-            Empezar partida guiada
-          </button>
-        </section>
-
-        <nav class="learn-tabs" role="tablist" aria-label="Guía de reglas">
+        <nav class="academy-tabs" role="tablist" aria-label="Secciones de Academia">
           <button
             type="button"
             role="tab"
-            class="mode-tab-btn ${activeTab === 'hierarchy' ? 'is-active' : ''}"
-            data-testid="learn-tab-hierarchy"
-            aria-selected="${activeTab === 'hierarchy' ? 'true' : 'false'}"
-          >Jerarquía</button>
+            class="mode-tab-btn ${academyTab === 'tutorials' ? 'is-active' : ''}"
+            data-testid="academy-tab-tutorials"
+            aria-selected="${academyTab === 'tutorials' ? 'true' : 'false'}"
+          >Tutoriales</button>
           <button
             type="button"
             role="tab"
-            class="mode-tab-btn ${activeTab === 'envido' ? 'is-active' : ''}"
-            data-testid="learn-tab-envido"
-            aria-selected="${activeTab === 'envido' ? 'true' : 'false'}"
-          >Envido</button>
+            class="mode-tab-btn ${academyTab === 'rules' ? 'is-active' : ''}"
+            data-testid="academy-tab-rules"
+            aria-selected="${academyTab === 'rules' ? 'true' : 'false'}"
+          >Reglamento</button>
           <button
             type="button"
             role="tab"
-            class="mode-tab-btn ${activeTab === 'calls' ? 'is-active' : ''}"
-            data-testid="learn-tab-calls"
-            aria-selected="${activeTab === 'calls' ? 'true' : 'false'}"
-          >Cantos y Puntos</button>
+            class="mode-tab-btn ${academyTab === 'ranks' ? 'is-active' : ''}"
+            data-testid="academy-tab-ranks"
+            aria-selected="${academyTab === 'ranks' ? 'true' : 'false'}"
+          >Rangos</button>
         </nav>
 
         ${bodyHtml}
@@ -358,16 +447,25 @@ export function renderLearnView(
   container.querySelector('[data-testid="learn-back-btn"]')?.addEventListener('click', () => {
     callbacks.onBack();
   });
+  container.querySelector('[data-testid="academy-tab-tutorials"]')?.addEventListener('click', () => {
+    callbacks.onChangeAcademyTab('tutorials');
+  });
+  container.querySelector('[data-testid="academy-tab-rules"]')?.addEventListener('click', () => {
+    callbacks.onChangeAcademyTab('rules');
+  });
+  container.querySelector('[data-testid="academy-tab-ranks"]')?.addEventListener('click', () => {
+    callbacks.onChangeAcademyTab('ranks');
+  });
   container.querySelector('[data-testid="start-tutorial-btn"]')?.addEventListener('click', () => {
     callbacks.onStartTutorial();
   });
   container.querySelector('[data-testid="learn-tab-hierarchy"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('hierarchy');
+    callbacks.onChangeRulesSubTab('hierarchy');
   });
   container.querySelector('[data-testid="learn-tab-envido"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('envido');
+    callbacks.onChangeRulesSubTab('envido');
   });
   container.querySelector('[data-testid="learn-tab-calls"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('calls');
+    callbacks.onChangeRulesSubTab('calls');
   });
 }

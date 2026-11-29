@@ -14,6 +14,7 @@ import {
   AiWorkerClient,
   getDifficultySpec,
   getPersonalitySpec,
+  PERSONALITY_ORDER,
   toPublicAiEvents,
 } from '../ai/index.js';
 import {
@@ -36,6 +37,7 @@ import {
   recordPlayerTournamentMatch,
   recordRankedMatchResult,
   simulateRemainingTournament,
+  TournamentSize,
   TournamentState,
   updateHumanDisplayName,
 } from '../competition/index.js';
@@ -95,27 +97,37 @@ import { renderMatchOverView } from './match-over-view.js';
 import { renderModal } from './modals.js';
 import { renderPwaOverlays } from './pwa-ui.js';
 import {
+  readQuickPersonalityPreference,
+  writeQuickPersonalityPreference,
+} from './setup-components.js';
+import {
   readScorerState,
   renderScorerView,
   sanitizeScorerTeamName,
   ScorerState,
   writeScorerState,
 } from './scorer-view.js';
-import { renderSetupView, TournamentDraftConfig } from './setup-view.js';
+import {
+  renderMainMenuView,
+  renderRankedView,
+  renderSettingsView,
+  renderTournamentsView,
+} from './setup-view.js';
 import { renderTableView, TableCompetitiveInfo } from './table-view.js';
 import { renderTournamentView } from './tournament-view.js';
 import {
+  AcademyTab,
   ActiveModal,
   AnimationCue,
   BackupFeedback,
   CalloutCue,
   EventLogEntry,
   HandScoreBreakdown,
-  LearnTab,
   MatchScoreBreakdown,
   OpponentThinkingState,
+  QuickPersonalityMode,
+  RulesSubTab,
   ScreenId,
-  SetupTab,
   ShowdownBannerState,
   SpeechBubble,
   TableAnimationHints,
@@ -216,8 +228,10 @@ export class GameController {
 
   private config: RulesConfig;
   private settings: UiSettings;
-  private setupTab: SetupTab = 'quick';
   private screen: ScreenId = 'setup';
+  private returnScreen: ScreenId = 'setup';
+  private returnToQuickModal = false;
+  private quickMatchTargetScore: 15 | 30;
   private activeModal: ActiveModal = 'none';
   private focusBeforeModal: HTMLElement | null = null;
 
@@ -229,7 +243,7 @@ export class GameController {
   // Competitive state (League + Tournament)
   private league: LeagueState;
   private activeTournament: TournamentState | null;
-  private tournamentDraft: TournamentDraftConfig;
+  private tournamentDraftSize: TournamentSize = 8;
   private selectedBracketRound = 0;
   private selectedBracketMatchId: string | null = null;
   private activeMatchContext: ActiveMatchContext = { mode: 'quick' };
@@ -268,8 +282,9 @@ export class GameController {
   private wakeLockSentinel: WakeLockSentinelLike | null = null;
   private wakeLockActive = false;
 
-  // Centro de Aprendizaje & Partida Guiada (isolated from persistence/stats/Elo)
-  private learnTab: LearnTab = 'hierarchy';
+  // Centro de Aprendizaje / Academia & Partida Guiada (isolated from persistence/stats/Elo)
+  private academyTab: AcademyTab = 'tutorials';
+  private rulesSubTab: RulesSubTab = 'hierarchy';
   private tutorialController: TutorialController | null = null;
   private tutorialCompleted = false;
 
@@ -311,11 +326,13 @@ export class GameController {
 
     const prefs = options.initialPreferences;
     this.config = { ...DEFAULT_RULES_CONFIG, ...prefs.rules, playerCount: 2 };
+    this.quickMatchTargetScore = this.config.targetScore;
     this.settings = {
       highContrast: prefs.highContrast,
       speed: prefs.speed,
       difficulty: prefs.difficulty,
       personality: prefs.personality,
+      quickPersonality: readQuickPersonalityPreference(),
       soundEnabled: prefs.soundEnabled,
       soundVolume: prefs.soundVolume,
       rivalBanterEnabled: readBanterPreference(),
@@ -329,11 +346,6 @@ export class GameController {
     this.league =
       options.initialLeague ?? createInitialLeagueState(fallbackSeed, Date.now());
     this.activeTournament = options.initialTournament ?? null;
-    this.tournamentDraft = {
-      size: 8,
-      targetScore: this.config.targetScore,
-      withFlor: this.config.withFlor,
-    };
     if (this.activeTournament) {
       this.selectedBracketRound = Math.min(
         this.activeTournament.rounds.length - 1,
@@ -418,7 +430,11 @@ export class GameController {
       this.settings = { ...this.settings, difficulty: options.urlOverrides.initialDifficulty };
     }
     if (options.urlOverrides.initialPersonality !== null) {
-      this.settings = { ...this.settings, personality: options.urlOverrides.initialPersonality };
+      this.settings = {
+        ...this.settings,
+        personality: options.urlOverrides.initialPersonality,
+        quickPersonality: options.urlOverrides.initialPersonality,
+      };
     }
     this.matchAiConfig = {
       difficulty: this.settings.difficulty,
@@ -792,19 +808,51 @@ export class GameController {
     this.scorerState = readScorerState();
     this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
     this.scorerConfirmReset = false;
+    this.returnScreen = 'setup';
     this.activeModal = 'none';
     this.screen = 'scorer';
     this.render();
     void this.acquireScorerWakeLock();
   }
 
-  private openLearnScreen(): void {
+  private openLearnScreen(initialTab: AcademyTab = 'tutorials'): void {
     this.clearTimers();
     this.tutorialCompleted = false;
+    if (this.screen !== 'learn') {
+      this.returnScreen = this.screen === 'table' ? 'setup' : this.screen;
+    }
+    this.academyTab = initialTab;
     this.activeModal = 'none';
     this.screen = 'learn';
     void this.releaseScorerWakeLock();
     this.render();
+  }
+
+  private openSettingsScreen(fromQuickModal = false): void {
+    if (this.screen !== 'settings') {
+      this.returnScreen = this.screen === 'table' ? 'setup' : this.screen;
+    }
+    this.returnToQuickModal = fromQuickModal;
+    this.activeModal = 'none';
+    this.screen = 'settings';
+    this.render();
+  }
+
+  private goBackFromSettings(): void {
+    const dest = this.returnScreen === 'settings' ? 'setup' : this.returnScreen;
+    const reopenQuick = this.returnToQuickModal && dest === 'setup';
+    this.returnToQuickModal = false;
+    this.screen = dest;
+    if (reopenQuick) {
+      this.quickMatchTargetScore = this.config.targetScore;
+      this.activeModal = 'quick_match';
+    }
+    this.render();
+  }
+
+  private openQuickMatchModal(): void {
+    this.quickMatchTargetScore = this.config.targetScore;
+    this.openModal('quick_match');
   }
 
   private startGuidedTutorial(): void {
@@ -971,11 +1019,21 @@ export class GameController {
     this.scheduleBotIfNeeded();
   }
 
-  private startQuickMatch(): void {
+  private resolveQuickMatchPersonality(): PersonalityId {
+    if (this.settings.quickPersonality !== 'aleatoria') {
+      return this.settings.quickPersonality;
+    }
+    const idx = Math.floor(Math.random() * PERSONALITY_ORDER.length);
+    return PERSONALITY_ORDER[idx] ?? 'equilibrado';
+  }
+
+  private startQuickMatch(useQuickModalTarget = true): void {
+    const targetScore = useQuickModalTarget ? this.quickMatchTargetScore : this.config.targetScore;
+    const chosenPersonality = this.resolveQuickMatchPersonality();
     this.launchTableMatch(
-      { ...this.config, playerCount: 2 },
+      { ...this.config, targetScore, playerCount: 2 },
       this.settings.difficulty,
-      this.settings.personality,
+      chosenPersonality,
       { mode: 'quick' },
     );
   }
@@ -1019,9 +1077,9 @@ export class GameController {
   private startNewTournament(): void {
     const seed = this.nextMatchSeed();
     const res = createTournament(this.league, {
-      size: this.tournamentDraft.size,
-      targetScore: this.tournamentDraft.targetScore,
-      withFlor: this.tournamentDraft.withFlor,
+      size: this.tournamentDraftSize,
+      targetScore: this.config.targetScore,
+      withFlor: this.config.withFlor,
       seed,
       nowMs: Date.now(),
     });
@@ -1115,8 +1173,7 @@ export class GameController {
   private finishAndClearTournament(): void {
     this.activeTournament = null;
     this.selectedBracketMatchId = null;
-    this.setupTab = 'tournaments';
-    this.screen = 'setup';
+    this.screen = 'tournaments';
     this.enqueuePersistTournament();
     this.render();
   }
@@ -1143,12 +1200,11 @@ export class GameController {
     const snapshot = this.buildSnapshot(false);
     this.pausedMatch = snapshot;
     const mode = this.activeMatchContext.mode;
-    this.setupTab = mode === 'ranked' ? 'ranked' : mode === 'tournament' ? 'tournaments' : 'quick';
     this.matchState = null;
     this.currentMatchId = null;
     this.publicMatchEvents = [];
     this.activeModal = 'none';
-    this.screen = 'setup';
+    this.screen = mode === 'ranked' ? 'ranked' : mode === 'tournament' ? 'tournaments' : 'setup';
     this.render();
     if (snapshot) {
       this.enqueuePersistSnapshot(false, snapshot);
@@ -1197,27 +1253,27 @@ export class GameController {
     if (mode === 'tournament' && this.activeTournament) {
       this.screen = 'tournament';
     } else {
-      this.setupTab = mode === 'ranked' ? 'ranked' : 'quick';
-      this.screen = 'setup';
+      this.screen = mode === 'ranked' ? 'ranked' : 'setup';
     }
     this.render();
   }
 
-  private backToMenu(targetTab?: SetupTab): void {
+  private backToMenu(targetScreen?: 'setup' | 'ranked' | 'tournaments'): void {
     this.clearTimers();
     this.turnGeneration += 1;
     this.matchState = null;
     this.currentMatchId = null;
     this.publicMatchEvents = [];
     this.activeModal = 'none';
-    if (targetTab) {
-      this.setupTab = targetTab;
+    if (targetScreen) {
+      this.screen = targetScreen;
     } else if (this.activeMatchContext.mode === 'ranked') {
-      this.setupTab = 'ranked';
+      this.screen = 'ranked';
     } else if (this.activeMatchContext.mode === 'tournament') {
-      this.setupTab = 'tournaments';
+      this.screen = 'tournaments';
+    } else {
+      this.screen = 'setup';
     }
-    this.screen = 'setup';
     this.render();
   }
 
@@ -2347,13 +2403,20 @@ export class GameController {
               this.seedOverride ?? randomSeed32(),
             );
             this.activeTournament = await loadActiveTournament(this.storage);
-            if (this.screen === 'setup') {
+            if (
+              this.screen === 'setup' ||
+              this.screen === 'ranked' ||
+              this.screen === 'tournaments' ||
+              this.screen === 'settings'
+            ) {
               this.config = { ...preferences.rules, playerCount: 2 };
+              this.quickMatchTargetScore = this.config.targetScore;
               this.settings = {
                 highContrast: preferences.highContrast,
                 speed: preferences.speed,
                 difficulty: preferences.difficulty,
                 personality: preferences.personality,
+                quickPersonality: this.settings.quickPersonality,
                 soundEnabled: preferences.soundEnabled,
                 soundVolume: preferences.soundVolume,
                 rivalBanterEnabled: this.settings.rivalBanterEnabled,
@@ -2581,6 +2644,17 @@ export class GameController {
       this.pwa.getState(),
       {
         onClose: () => this.closeModal(),
+        onChangeDifficulty: (difficulty) => {
+          this.settings = { ...this.settings, difficulty };
+          this.persistPreferences();
+          this.renderModalLayer();
+        },
+        onChangeQuickTarget: (targetScore) => {
+          this.quickMatchTargetScore = targetScore;
+          this.renderModalLayer();
+        },
+        onStartQuickMatch: () => this.startQuickMatch(true),
+        onOpenSettingsFromQuick: () => this.openSettingsScreen(true),
         onToggleHighContrast: () => {
           this.settings = { ...this.settings, highContrast: !this.settings.highContrast };
           this.applyThemeAttribute();
@@ -2636,6 +2710,7 @@ export class GameController {
       this.activeMatchContext.mode,
       activeSettingsSummary,
       this.config,
+      this.quickMatchTargetScore,
     );
   }
 
@@ -2643,43 +2718,29 @@ export class GameController {
     cancelActiveAnimations();
     const pwaState = this.pwa.getState();
     if (this.screen === 'setup') {
-      renderSetupView(
+      renderMainMenuView(
         this.screenRoot,
-        this.config,
         this.settings,
         this.pausedMatch,
         pwaState,
-        this.setupTab,
         this.league,
         this.activeTournament,
-        this.tournamentDraft,
         {
-          onChangeTab: (tab) => {
-            this.setupTab = tab;
+          onOpenQuickMatch: () => this.openQuickMatchModal(),
+          onOpenRanked: () => {
+            this.screen = 'ranked';
             this.render();
           },
-          onUpdateConfig: (patch) => {
-            this.config = { ...this.config, ...patch, playerCount: 2 };
-            this.persistPreferences();
+          onOpenTournaments: () => {
+            this.screen = 'tournaments';
             this.render();
           },
-          onChangeDifficulty: (difficulty) => {
-            this.settings = { ...this.settings, difficulty };
-            this.persistPreferences();
-            this.render();
-          },
-          onChangePersonality: (personality) => {
-            this.settings = { ...this.settings, personality };
-            this.persistPreferences();
-            this.render();
-          },
-          onOpenHelp: () => this.openModal('help'),
-          onOpenSettings: () => this.openModal('settings'),
-          onOpenStats: () => this.openModal('stats'),
+          onOpenAcademia: () => this.openLearnScreen('tutorials'),
+          onOpenRanks: () => this.openLearnScreen('ranks'),
           onOpenScorer: () => this.openScorerScreen(),
-          onOpenLearn: () => this.openLearnScreen(),
+          onOpenSettings: () => this.openSettingsScreen(false),
+          onOpenStats: () => this.openModal('stats'),
           onResumeMatch: () => this.resumePausedMatch(),
-          onStartMatch: () => this.startQuickMatch(),
           onChangePlayerName: (rawName) => {
             const nextLeague = updateHumanDisplayName(this.league, rawName, Date.now());
             if (nextLeague !== this.league) {
@@ -2688,9 +2749,31 @@ export class GameController {
               this.render();
             }
           },
-          onStartRankedMatch: () => this.startRankedMatch(),
-          onUpdateTournamentDraft: (patch) => {
-            this.tournamentDraft = { ...this.tournamentDraft, ...patch };
+        },
+      );
+    } else if (this.screen === 'ranked') {
+      renderRankedView(this.screenRoot, this.config, this.league, {
+        onBack: () => {
+          this.screen = 'setup';
+          this.render();
+        },
+        onOpenSettings: () => this.openSettingsScreen(false),
+        onStartRankedMatch: () => this.startRankedMatch(),
+      });
+    } else if (this.screen === 'tournaments') {
+      renderTournamentsView(
+        this.screenRoot,
+        this.config,
+        this.activeTournament,
+        this.tournamentDraftSize,
+        {
+          onBack: () => {
+            this.screen = 'setup';
+            this.render();
+          },
+          onOpenSettings: () => this.openSettingsScreen(false),
+          onSelectSize: (size) => {
+            this.tournamentDraftSize = size;
             this.render();
           },
           onStartTournament: () => this.startNewTournament(),
@@ -2698,6 +2781,45 @@ export class GameController {
           onDiscardTournament: () => this.discardActiveTournament(),
         },
       );
+    } else if (this.screen === 'settings') {
+      renderSettingsView(this.screenRoot, this.config, this.settings, pwaState, {
+        onBack: () => this.goBackFromSettings(),
+        onUpdateConfig: (patch) => {
+          this.config = { ...this.config, ...patch, playerCount: 2 };
+          this.quickMatchTargetScore = this.config.targetScore;
+          this.persistPreferences();
+          this.render();
+        },
+        onChangeQuickPersonality: (mode: QuickPersonalityMode) => {
+          writeQuickPersonalityPreference(mode);
+          this.settings = {
+            ...this.settings,
+            quickPersonality: mode,
+            personality: mode === 'aleatoria' ? this.settings.personality : mode,
+          };
+          this.persistPreferences();
+          this.render();
+        },
+        onToggleHighContrast: () => {
+          this.settings = { ...this.settings, highContrast: !this.settings.highContrast };
+          this.applyThemeAttribute();
+          this.persistPreferences();
+          this.render();
+        },
+        onToggleSound: () => this.toggleSound(),
+        onToggleBanter: () => this.toggleBanter(),
+        onChangeVolume: (volume) => this.changeVolume(volume),
+        onChangeSpeed: (speed) => {
+          this.settings = { ...this.settings, speed };
+          this.persistPreferences();
+          this.render();
+        },
+        onOpenStats: () => this.openModal('stats'),
+        onPromptInstall: () => {
+          void this.pwa.promptInstall();
+        },
+        onOpenIosInstall: () => this.openModal('ios_install'),
+      });
     } else if (this.screen === 'scorer') {
       renderScorerView(
         this.screenRoot,
@@ -2782,22 +2904,34 @@ export class GameController {
         },
       );
     } else if (this.screen === 'learn') {
-      renderLearnView(this.screenRoot, this.learnTab, this.tutorialCompleted, {
-        onBack: () => {
-          this.tutorialCompleted = false;
-          this.screen = 'setup';
-          this.render();
+      const human = getHumanParticipant(this.league);
+      renderLearnView(
+        this.screenRoot,
+        this.academyTab,
+        this.rulesSubTab,
+        human.elo,
+        this.tutorialCompleted,
+        {
+          onBack: () => {
+            this.tutorialCompleted = false;
+            this.screen = this.returnScreen === 'learn' ? 'setup' : this.returnScreen;
+            this.render();
+          },
+          onChangeAcademyTab: (tab) => {
+            this.academyTab = tab;
+            this.render();
+          },
+          onChangeRulesSubTab: (subTab) => {
+            this.rulesSubTab = subTab;
+            this.render();
+          },
+          onStartTutorial: () => this.startGuidedTutorial(),
+          onPlayFirstMatch: () => {
+            this.tutorialCompleted = false;
+            this.startQuickMatch(false);
+          },
         },
-        onChangeTab: (tab) => {
-          this.learnTab = tab;
-          this.render();
-        },
-        onStartTutorial: () => this.startGuidedTutorial(),
-        onPlayFirstMatch: () => {
-          this.tutorialCompleted = false;
-          this.startQuickMatch();
-        },
-      });
+      );
     } else if (this.screen === 'tournament' && this.activeTournament) {
       renderTournamentView(
         this.screenRoot,

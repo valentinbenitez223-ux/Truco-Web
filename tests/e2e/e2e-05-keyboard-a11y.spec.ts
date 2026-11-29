@@ -18,6 +18,7 @@ test.describe('E2E-05: Teclado y Accesibilidad WCAG 2.2 AA', () => {
     });
 
     await page.goto('/?seed=77&speed=fast');
+    await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('target-15').click();
     await page.getByTestId('start-match-btn').click();
     await expect(page.getByTestId('table-screen')).toBeVisible();

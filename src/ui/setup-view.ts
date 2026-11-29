@@ -1,11 +1,10 @@
 import { Card, RulesConfig } from '../engine/index.js';
 import {
-  DIFFICULTY_ORDER,
   DIFFICULTY_SPECS,
   PERSONALITY_ORDER,
   PERSONALITY_SPECS,
 } from '../ai/index.js';
-import { DifficultyId, PersonalityId } from '../ai/types.js';
+import { BotSpeed } from '../ai/types.js';
 import {
   calculateMatchEloChange,
   getDivisionForElo,
@@ -22,38 +21,57 @@ import {
 import { PwaUiState } from '../pwa/register-sw.js';
 import { ActiveMatchSnapshot } from '../storage/index.js';
 import { renderCardSvg } from './card-svg.js';
+import { bindSettingsBodyListeners, renderSettingsBody } from './modals.js';
 import {
   bindFormatSelectorListeners,
   escapeHtml,
   renderFormatSelectors,
-  renderSetupSharedHeader,
+  renderMenuTopBar,
+  renderReadOnlyRulesBadge,
+  renderSubscreenHeader,
 } from './setup-components.js';
-import { SetupTab, UiSettings } from './types.js';
+import { QuickPersonalityMode, UiSettings } from './types.js';
 
-export interface TournamentDraftConfig {
-  readonly size: TournamentSize;
-  readonly targetScore: 15 | 30;
-  readonly withFlor: boolean;
-}
-
-export interface SetupCallbacks {
-  readonly onChangeTab: (tab: SetupTab) => void;
-  readonly onUpdateConfig: (patch: Partial<RulesConfig>) => void;
-  readonly onChangeDifficulty: (difficulty: DifficultyId) => void;
-  readonly onChangePersonality: (personality: PersonalityId) => void;
-  readonly onOpenHelp: () => void;
+export interface MainMenuCallbacks {
+  readonly onOpenQuickMatch: () => void;
+  readonly onOpenRanked: () => void;
+  readonly onOpenTournaments: () => void;
+  readonly onOpenAcademia: () => void;
+  readonly onOpenRanks: () => void;
+  readonly onOpenScorer: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenStats: () => void;
-  readonly onOpenScorer: () => void;
-  readonly onOpenLearn: () => void;
   readonly onResumeMatch: () => void;
-  readonly onStartMatch: () => void;
   readonly onChangePlayerName: (name: string) => void;
+}
+
+export interface RankedViewCallbacks {
+  readonly onBack: () => void;
+  readonly onOpenSettings: () => void;
   readonly onStartRankedMatch: () => void;
-  readonly onUpdateTournamentDraft: (patch: Partial<TournamentDraftConfig>) => void;
+}
+
+export interface TournamentsViewCallbacks {
+  readonly onBack: () => void;
+  readonly onOpenSettings: () => void;
+  readonly onSelectSize: (size: TournamentSize) => void;
   readonly onStartTournament: () => void;
   readonly onContinueTournament: () => void;
   readonly onDiscardTournament: () => void;
+}
+
+export interface SettingsScreenCallbacks {
+  readonly onBack: () => void;
+  readonly onUpdateConfig: (patch: Partial<RulesConfig>) => void;
+  readonly onChangeQuickPersonality: (mode: QuickPersonalityMode) => void;
+  readonly onToggleHighContrast: () => void;
+  readonly onToggleSound: () => void;
+  readonly onToggleBanter: () => void;
+  readonly onChangeVolume: (volume: number) => void;
+  readonly onChangeSpeed: (speed: BotSpeed) => void;
+  readonly onOpenStats: () => void;
+  readonly onPromptInstall: () => void;
+  readonly onOpenIosInstall: () => void;
 }
 
 const HERO_CARDS: readonly Card[] = [
@@ -88,102 +106,181 @@ function renderCupTrophySvg(tier: TournamentSize): string {
   `;
 }
 
-function renderQuickTabBody(
-  config: RulesConfig,
+export function renderMainMenuView(
+  container: HTMLElement,
   settings: UiSettings,
   pausedMatch: ActiveMatchSnapshot | null,
-): string {
+  pwaState: PwaUiState,
+  league: LeagueState,
+  activeTournament: TournamentState | null,
+  callbacks: MainMenuCallbacks,
+): void {
+  const human = getHumanParticipant(league);
+  const humanDiv = getDivisionForElo(human.elo);
+  const hasLiveTournament =
+    activeTournament !== null && activeTournament.status !== 'completed';
+
   const heroFanHtml = HERO_CARDS.map(
     (card, i) => `<div class="hero-card hero-card-${i}">${renderCardSvg(card)}</div>`,
   ).join('');
 
-  const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
-    const spec = DIFFICULTY_SPECS[id];
-    return `<option value="${id}" ${settings.difficulty === id ? 'selected' : ''}>${spec.name}</option>`;
-  }).join('');
-  const activeDiffSpec = DIFFICULTY_SPECS[settings.difficulty];
+  const pausedMode = pausedMatch?.matchContext?.mode ?? 'quick';
+  const pausedTitle =
+    pausedMode === 'ranked'
+      ? `Ranking · vs ${escapeHtml(pausedMatch?.matchContext?.opponentName ?? 'Rival')}`
+      : pausedMode === 'tournament'
+        ? `${escapeHtml(pausedMatch?.matchContext?.roundLabel ?? 'Torneo')} · vs ${escapeHtml(pausedMatch?.matchContext?.opponentName ?? 'Rival')}`
+        : DIFFICULTY_SPECS[pausedMatch?.rival.difficulty ?? settings.difficulty].shortLabel;
 
-  const personalityOptions = PERSONALITY_ORDER.map((id) => {
-    const spec = PERSONALITY_SPECS[id];
-    return `<option value="${id}" ${settings.personality === id ? 'selected' : ''}>${spec.name}</option>`;
-  }).join('');
-  const activePersSpec = PERSONALITY_SPECS[settings.personality];
-
-  const startButtonLabel = pausedMatch ? 'Nueva partida rápida' : 'Jugar ahora';
-  const startButtonClass = pausedMatch
-    ? 'btn btn-cta quick-main-cta is-compact-cta'
-    : 'btn btn-cta quick-main-cta';
-
-  return `
-    <form class="setup-form" data-testid="setup-form">
-      <div class="quick-card-banner" aria-hidden="true">
-        <div class="setup-hero-fan">${heroFanHtml}</div>
-        <div class="quick-banner-copy">
-          <span class="quick-banner-title">Mano a mano</span>
-          <span class="quick-banner-sub">Reglamento oficial ASART</span>
-        </div>
-      </div>
-
-      <div class="setup-panel-card quick-config-card">
-        ${renderFormatSelectors(config.targetScore, config.withFlor)}
-
-        <hr class="config-divider" aria-hidden="true" />
-
-        <div class="setup-ai-grid">
-          <div class="setup-field">
-            <label for="difficulty-select">Dificultad</label>
-            <select
-              id="difficulty-select"
-              class="setup-select"
-              data-testid="difficulty-select"
-            >
-              ${difficultyOptions}
-            </select>
-          </div>
-
-          <div class="setup-field">
-            <label for="personality-select">Personalidad</label>
-            <select
-              id="personality-select"
-              class="setup-select"
-              data-testid="personality-select"
-            >
-              ${personalityOptions}
-            </select>
-          </div>
-        </div>
-
-        <details class="rival-info-disclosure">
-          <summary class="rival-summary-line">
-            <span class="rival-summary-text">
-              <strong>${activeDiffSpec.name} · ${activePersSpec.name}:</strong> ${activeDiffSpec.description}
-            </span>
-            <span class="rival-summary-toggle" aria-hidden="true">Detalle ▾</span>
-          </summary>
-          <div class="rival-disclosure-body">
-            <p class="rival-desc-line" data-testid="difficulty-desc">
-              <strong>${activeDiffSpec.name}:</strong> ${activeDiffSpec.description}
-            </p>
-            <p class="rival-desc-sub" data-testid="personality-desc">
-              <strong>Estilo ${activePersSpec.name}:</strong> ${activePersSpec.description}
-            </p>
-          </div>
-        </details>
-      </div>
-
-      <div class="setup-footer-actions">
-        <button type="submit" class="${startButtonClass}" data-testid="start-match-btn">
-          ${startButtonLabel}
+  const resumeBlock = pausedMatch
+    ? `
+      <div class="resume-banner is-menu-compact" data-testid="resume-banner">
+        <button type="button" class="btn btn-cta btn-resume-compact" data-testid="resume-match-btn">
+          Reanudar (${pausedMatch.matchState.teams[0].score}–${pausedMatch.matchState.teams[1].score} · M${pausedMatch.matchState.handNumber} · ${pausedTitle})
         </button>
-        <p class="quick-cta-summary" data-testid="quick-cta-summary">
-          ${activeDiffSpec.name} · ${activePersSpec.name} · ${config.targetScore} · ${config.withFlor ? 'Con flor' : 'Sin flor'}
-        </p>
       </div>
-    </form>
+    `
+    : '';
+
+  container.innerHTML = `
+    <main class="menu-screen ${pausedMatch ? 'has-paused-match' : ''}" data-testid="setup-screen">
+      <div class="menu-shell">
+        ${renderMenuTopBar({
+          playerName: league.humanDisplayName,
+          humanElo: human.elo,
+          humanDivision: humanDiv,
+          isOffline: pwaState.isOffline,
+        })}
+
+        <header class="menu-hero">
+          <div class="menu-hero-fan" aria-hidden="true">${heroFanHtml}</div>
+          <div class="menu-hero-titles">
+            <h1 class="menu-title">Truco Argentino</h1>
+            <p class="menu-subtitle">Mano a mano · Reglamento ASART</p>
+          </div>
+        </header>
+
+        ${resumeBlock}
+
+        <nav class="menu-nav-stack" aria-label="Menú principal">
+          <button type="button" class="menu-btn is-primary" data-testid="menu-quick-btn">
+            <span class="menu-btn-label">Partida Rápida</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-ranked">
+            <span class="menu-btn-label">Ranking</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-tournaments">
+            <span class="menu-btn-label">Torneo${hasLiveTournament ? ' <span class="tab-dot" aria-hidden="true"></span>' : ''}</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button type="button" class="menu-btn is-utility" data-testid="open-learn-btn">
+            <span class="menu-btn-label">Academia</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button type="button" class="menu-btn is-utility" data-testid="open-scorer-btn">
+            <span class="menu-btn-label">Anotador</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+
+          <button type="button" class="menu-btn is-utility" data-testid="setup-settings-btn">
+            <span class="menu-btn-label">Ajustes</span>
+            <span class="menu-btn-chevron" aria-hidden="true">›</span>
+          </button>
+        </nav>
+      </div>
+    </main>
   `;
+
+  let pointerPending = false;
+  container.addEventListener('pointerdown', (e) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      target.closest('button, select, summary') &&
+      !target.closest('[data-testid="edit-player-name-btn"]')
+    ) {
+      pointerPending = true;
+    }
+  });
+  const clearPointerPending = (): void => {
+    window.setTimeout(() => {
+      pointerPending = false;
+    }, 60);
+  };
+  container.addEventListener('pointerup', clearPointerPending);
+  container.addEventListener('pointercancel', clearPointerPending);
+
+  const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
+  if (nameInput) {
+    const commitName = (): void => {
+      callbacks.onChangePlayerName(nameInput.value);
+    };
+    nameInput.addEventListener('change', () => {
+      if (pointerPending) {
+        window.setTimeout(commitName, 50);
+      } else {
+        commitName();
+      }
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitName();
+        if (nameInput.isConnected) {
+          nameInput.blur();
+        }
+      }
+    });
+  }
+
+  container.querySelector('[data-testid="edit-player-name-btn"]')?.addEventListener('click', () => {
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+  });
+  container.querySelector('[data-testid="menu-rank-badge"]')?.addEventListener('click', () => {
+    callbacks.onOpenRanks();
+  });
+  container.querySelector('[data-testid="open-stats-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenStats();
+  });
+  container.querySelector('[data-testid="resume-match-btn"]')?.addEventListener('click', () => {
+    callbacks.onResumeMatch();
+  });
+
+  container.querySelector('[data-testid="menu-quick-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenQuickMatch();
+  });
+  container.querySelector('[data-testid="nav-mode-ranked"]')?.addEventListener('click', () => {
+    callbacks.onOpenRanked();
+  });
+  container.querySelector('[data-testid="nav-mode-tournaments"]')?.addEventListener('click', () => {
+    callbacks.onOpenTournaments();
+  });
+  container.querySelector('[data-testid="open-learn-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenAcademia();
+  });
+  container.querySelector('[data-testid="open-scorer-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenScorer();
+  });
+  container.querySelector('[data-testid="setup-settings-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenSettings();
+  });
 }
 
-function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
+export function renderRankedView(
+  container: HTMLElement,
+  config: RulesConfig,
+  league: LeagueState,
+  callbacks: RankedViewCallbacks,
+): void {
   const human = getHumanParticipant(league);
   const rank = getParticipantRank(league, human.playerId);
   const divProgress = getDivisionProgress(human.elo);
@@ -243,103 +340,121 @@ function renderRankedTabBody(league: LeagueState, config: RulesConfig): string {
     })
     .join('');
 
-  return `
-    <section class="ranked-panel" data-testid="ranked-panel">
-      <div class="ranked-stats-card">
-        <div class="ranked-stats-grid">
-          <div class="ranked-stat-item">
-            <span class="stat-label">Puesto</span>
-            <strong class="stat-value" data-testid="ranked-player-pos">#${rank} / 32</strong>
-          </div>
-          <div class="ranked-stat-item">
-            <span class="stat-label">Elo máx.</span>
-            <strong class="stat-value">${human.peakElo}</strong>
-          </div>
-          <div class="ranked-stat-item">
-            <span class="stat-label">Récord G–P</span>
-            <strong class="stat-value">${human.wins}–${human.losses}</strong>
-          </div>
-          <div class="ranked-stat-item">
-            <span class="stat-label">Copas</span>
-            <strong class="stat-value">${human.tournamentsWon}</strong>
-          </div>
-        </div>
+  container.innerHTML = `
+    <main class="subscreen-page" data-testid="ranked-screen">
+      ${renderSubscreenHeader('Ranking', 'ranked-back-btn')}
+      <div class="subscreen-body">
+        <section class="ranked-panel" data-testid="ranked-panel">
+          <div class="ranked-stats-card">
+            <div class="ranked-stats-grid">
+              <div class="ranked-stat-item">
+                <span class="stat-label">Puesto</span>
+                <strong class="stat-value" data-testid="ranked-player-pos">#${rank} / 32</strong>
+              </div>
+              <div class="ranked-stat-item">
+                <span class="stat-label">Elo máx.</span>
+                <strong class="stat-value">${human.peakElo}</strong>
+              </div>
+              <div class="ranked-stat-item">
+                <span class="stat-label">Récord G–P</span>
+                <strong class="stat-value">${human.wins}–${human.losses}</strong>
+              </div>
+              <div class="ranked-stat-item">
+                <span class="stat-label">Copas</span>
+                <strong class="stat-value">${human.tournamentsWon}</strong>
+              </div>
+            </div>
 
-        <div class="elo-progress-block" data-testid="elo-progress-bar">
-          <div class="elo-progress-head">
-            <span class="elo-progress-current">${divProgress.current.badgeSymbol} ${divProgress.current.name}</span>
-            <span class="elo-progress-copy">${progressCopy}</span>
-            ${
-              divProgress.next
-                ? `<span class="elo-progress-next">${divProgress.next.badgeSymbol} ${divProgress.next.name}</span>`
-                : ''
-            }
+            <div class="elo-progress-block" data-testid="elo-progress-bar">
+              <div class="elo-progress-head">
+                <span class="elo-progress-current">${divProgress.current.badgeSymbol} ${divProgress.current.name}</span>
+                <span class="elo-progress-copy">${progressCopy}</span>
+                ${
+                  divProgress.next
+                    ? `<span class="elo-progress-next">${divProgress.next.badgeSymbol} ${divProgress.next.name}</span>`
+                    : ''
+                }
+              </div>
+              <div
+                class="elo-progress-track"
+                role="progressbar"
+                aria-label="Progreso hacia la siguiente categoría"
+                aria-valuenow="${divProgress.progressPercent}"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <div class="elo-progress-fill" style="width:${divProgress.progressPercent}%"></div>
+              </div>
+            </div>
           </div>
-          <div
-            class="elo-progress-track"
-            role="progressbar"
-            aria-label="Progreso hacia la siguiente categoría"
-            aria-valuenow="${divProgress.progressPercent}"
-            aria-valuemin="0"
-            aria-valuemax="100"
-          >
-            <div class="elo-progress-fill" style="width:${divProgress.progressPercent}%"></div>
+
+          <div class="ranked-challenge-card">
+            <div class="challenge-header">
+              <div class="challenge-rival-info">
+                <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
+                <div class="challenge-match-elo">${escapeHtml(rival.displayName)} · ${rival.elo} Elo</div>
+                <div class="challenge-rival-style">${rivalDiff} · ${rivalPers}</div>
+              </div>
+              <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiv.name}</span>
+            </div>
+
+            <div class="rival-projection-line" data-testid="ranked-elo-projection">
+              <span class="proj-win">Victoria <strong>${winSign}${winEloResult.deltaA}</strong></span>
+              <span class="proj-sep" aria-hidden="true">·</span>
+              <span class="proj-loss">Derrota <strong>${lossSign}${lossEloResult.deltaA}</strong></span>
+            </div>
+
+            ${renderReadOnlyRulesBadge(config.targetScore, config.withFlor, 'ranked-rules-badge')}
+
+            <button type="button" class="btn btn-cta" data-testid="start-ranked-btn">
+              Jugar partido de Ranking
+            </button>
           </div>
-        </div>
+
+          <div class="standings-card">
+            <div class="standings-header">
+              <h2>Tabla de la Liga</h2>
+              <span class="standings-hint">32 jugadores</span>
+            </div>
+            <div class="standings-scroll-wrap">
+              <table class="standings-table" data-testid="standings-table">
+                <thead>
+                  <tr>
+                    <th class="col-pos">#</th>
+                    <th class="col-name">Jugador</th>
+                    <th class="col-rec">G–P</th>
+                    <th class="col-elo">Elo</th>
+                    ${showTrendCol ? '<th class="col-trend" aria-label="Último cambio">Δ</th>' : ''}
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
-
-      <div class="ranked-challenge-card">
-        <div class="challenge-header">
-          <div class="challenge-rival-info">
-            <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
-            <div class="challenge-match-elo">${escapeHtml(rival.displayName)} · ${rival.elo} Elo</div>
-            <div class="challenge-rival-style">${rivalDiff} · ${rivalPers}</div>
-          </div>
-          <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiv.name}</span>
-        </div>
-
-        <div class="rival-projection-line" data-testid="ranked-elo-projection">
-          <span class="proj-win">Victoria <strong>${winSign}${winEloResult.deltaA}</strong></span>
-          <span class="proj-sep" aria-hidden="true">·</span>
-          <span class="proj-loss">Derrota <strong>${lossSign}${lossEloResult.deltaA}</strong></span>
-        </div>
-
-        ${renderFormatSelectors(config.targetScore, config.withFlor)}
-
-        <button type="button" class="btn btn-cta" data-testid="start-ranked-btn">
-          Jugar partido de Ranking
-        </button>
-      </div>
-
-      <div class="standings-card">
-        <div class="standings-header">
-          <h2>Tabla de la Liga</h2>
-          <span class="standings-hint">32 jugadores</span>
-        </div>
-        <div class="standings-scroll-wrap">
-          <table class="standings-table" data-testid="standings-table">
-            <thead>
-              <tr>
-                <th class="col-pos">#</th>
-                <th class="col-name">Jugador</th>
-                <th class="col-rec">G–P</th>
-                <th class="col-elo">Elo</th>
-                ${showTrendCol ? '<th class="col-trend" aria-label="Último cambio">Δ</th>' : ''}
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      </div>
-    </section>
+    </main>
   `;
+
+  container.querySelector('[data-testid="ranked-back-btn"]')?.addEventListener('click', () => {
+    callbacks.onBack();
+  });
+  container.querySelector('[data-testid="ranked-rules-badge"]')?.addEventListener('click', () => {
+    callbacks.onOpenSettings();
+  });
+  container.querySelector('[data-testid="start-ranked-btn"]')?.addEventListener('click', () => {
+    callbacks.onStartRankedMatch();
+  });
 }
 
-function renderTournamentsTabBody(
+export function renderTournamentsView(
+  container: HTMLElement,
+  config: RulesConfig,
   activeTournament: TournamentState | null,
-  draft: TournamentDraftConfig,
-): string {
-  const rewards = getTournamentRewardPreview(draft.size);
+  draftSize: TournamentSize,
+  callbacks: TournamentsViewCallbacks,
+): void {
+  const rewards = getTournamentRewardPreview(draftSize);
 
   const activeCard = activeTournament
     ? `
@@ -392,9 +507,9 @@ function renderTournamentsTabBody(
       (opt) => `
         <button
           type="button"
-          class="cup-card ${draft.size === opt.size ? 'is-selected' : ''}"
+          class="cup-card ${draftSize === opt.size ? 'is-selected' : ''}"
           data-testid="tournament-size-${opt.size}"
-          aria-pressed="${draft.size === opt.size ? 'true' : 'false'}"
+          aria-pressed="${draftSize === opt.size ? 'true' : 'false'}"
         >
           ${renderCupTrophySvg(opt.size)}
           <span class="cup-card-title">Copa ${opt.size}</span>
@@ -405,220 +520,157 @@ function renderTournamentsTabBody(
     )
     .join('');
 
-  return `
-    <section class="tournaments-panel" data-testid="tournaments-panel">
-      ${activeCard}
-
-      <div class="tournament-builder-card">
-        <div class="builder-head-row">
-          <h2 class="builder-title">Armar nueva Copa</h2>
-          <span class="builder-est-badge">Duración estimada</span>
-        </div>
-
-        <div class="cup-size-grid" role="group" aria-label="Tamaño del torneo">
-          ${cupCardsHtml}
-        </div>
-
-        <div class="podium-rewards-box" data-testid="tournament-reward-preview">
-          <span class="podium-rewards-label">Podio Copa ${draft.size}</span>
-          <span class="podium-rewards-values">
-            2.º +${rewards.runnerUp} Elo · Semis +${rewards.semifinal} Elo${rewards.quarterfinal > 0 ? ` · Cuartos +${rewards.quarterfinal} Elo` : ''}
-          </span>
-        </div>
-
-        ${renderFormatSelectors(draft.targetScore, draft.withFlor)}
-
-        <button type="button" class="btn btn-cta tourn-start-cta" data-testid="start-tournament-btn">
-          Jugar Copa ${draft.size}
-        </button>
-      </div>
-    </section>
-  `;
-}
-
-export function renderSetupView(
-  container: HTMLElement,
-  config: RulesConfig,
-  settings: UiSettings,
-  pausedMatch: ActiveMatchSnapshot | null,
-  pwaState: PwaUiState,
-  activeTab: SetupTab,
-  league: LeagueState,
-  activeTournament: TournamentState | null,
-  tournamentDraft: TournamentDraftConfig,
-  callbacks: SetupCallbacks,
-): void {
-  const human = getHumanParticipant(league);
-  const humanDiv = getDivisionForElo(human.elo);
-
-  const pausedMode = pausedMatch?.matchContext?.mode ?? 'quick';
-  const pausedTitle =
-    pausedMode === 'ranked'
-      ? `Ranking · vs ${escapeHtml(pausedMatch?.matchContext?.opponentName ?? 'Rival')}`
-      : pausedMode === 'tournament'
-        ? `${escapeHtml(pausedMatch?.matchContext?.roundLabel ?? 'Torneo')} · vs ${escapeHtml(pausedMatch?.matchContext?.opponentName ?? 'Rival')}`
-        : DIFFICULTY_SPECS[pausedMatch?.rival.difficulty ?? settings.difficulty].shortLabel;
-
-  const resumeBlock = pausedMatch
-    ? `
-      <div class="resume-banner" data-testid="resume-banner">
-        <div class="resume-banner-meta">
-          Partida pausada · Mano ${pausedMatch.matchState.handNumber} · ${pausedTitle}
-        </div>
-        <button type="button" class="btn btn-cta btn-resume" data-testid="resume-match-btn">
-          Reanudar partida (Vos ${pausedMatch.matchState.teams[0].score} – IA ${pausedMatch.matchState.teams[1].score})
-        </button>
-      </div>
-    `
-    : '';
-
-  const hasLiveTournament =
-    activeTournament !== null && activeTournament.status !== 'completed';
-
-  const headerHtml = renderSetupSharedHeader({
-    playerName: league.humanDisplayName,
-    humanElo: human.elo,
-    humanDivision: humanDiv,
-    activeTab,
-    isOffline: pwaState.isOffline,
-    hasLiveTournament,
-  });
-
-  const tabBodyHtml =
-    activeTab === 'ranked'
-      ? renderRankedTabBody(league, config)
-      : activeTab === 'tournaments'
-        ? renderTournamentsTabBody(activeTournament, tournamentDraft)
-        : renderQuickTabBody(config, settings, pausedMatch);
-
   container.innerHTML = `
-    <main class="setup-screen" data-testid="setup-screen">
-      ${headerHtml}
-      <div class="setup-main-body">
-        ${resumeBlock}
-        ${tabBodyHtml}
+    <main class="subscreen-page" data-testid="tournaments-screen">
+      ${renderSubscreenHeader('Torneo', 'tournaments-back-btn')}
+      <div class="subscreen-body">
+        <section class="tournaments-panel" data-testid="tournaments-panel">
+          ${activeCard}
+
+          <div class="tournament-builder-card">
+            <div class="builder-head-row">
+              <h2 class="builder-title">Armar nueva Copa</h2>
+              <span class="builder-est-badge">Duración estimada</span>
+            </div>
+
+            <div class="cup-size-grid" role="group" aria-label="Tamaño del torneo">
+              ${cupCardsHtml}
+            </div>
+
+            <div class="podium-rewards-box" data-testid="tournament-reward-preview">
+              <span class="podium-rewards-label">Podio Copa ${draftSize}</span>
+              <span class="podium-rewards-values">
+                2.º +${rewards.runnerUp} Elo · Semis +${rewards.semifinal} Elo${rewards.quarterfinal > 0 ? ` · Cuartos +${rewards.quarterfinal} Elo` : ''}
+              </span>
+            </div>
+
+            ${renderReadOnlyRulesBadge(config.targetScore, config.withFlor, 'tournament-rules-badge')}
+
+            <button type="button" class="btn btn-cta tourn-start-cta" data-testid="start-tournament-btn">
+              Jugar Copa ${draftSize}
+            </button>
+          </div>
+        </section>
       </div>
     </main>
   `;
 
-  // Defer name commit if pointerdown targeted another interactive element so click is not lost
-  let pointerPending = false;
-  container.addEventListener('pointerdown', (e) => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      target.closest('button, select, summary, [role="tab"]') &&
-      !target.closest('[data-testid="edit-player-name-btn"]')
-    ) {
-      pointerPending = true;
-    }
+  container.querySelector('[data-testid="tournaments-back-btn"]')?.addEventListener('click', () => {
+    callbacks.onBack();
   });
-  const clearPointerPending = (): void => {
-    window.setTimeout(() => {
-      pointerPending = false;
-    }, 60);
-  };
-  container.addEventListener('pointerup', clearPointerPending);
-  container.addEventListener('pointercancel', clearPointerPending);
-
-  const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
-  if (nameInput) {
-    const commitName = (): void => {
-      callbacks.onChangePlayerName(nameInput.value);
-    };
-    nameInput.addEventListener('change', () => {
-      if (pointerPending) {
-        window.setTimeout(commitName, 50);
-      } else {
-        commitName();
-      }
-    });
-    nameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commitName();
-        if (nameInput.isConnected) {
-          nameInput.blur();
-        }
-      }
-    });
-  }
-
-  container.querySelector('[data-testid="edit-player-name-btn"]')?.addEventListener('click', () => {
-    if (nameInput) {
-      nameInput.focus();
-      nameInput.select();
-    }
-  });
-
-  container.querySelector('[data-testid="open-stats-btn"]')?.addEventListener('click', () => {
-    callbacks.onOpenStats();
-  });
-  container.querySelector('[data-testid="setup-settings-btn"]')?.addEventListener('click', () => {
+  container.querySelector('[data-testid="tournament-rules-badge"]')?.addEventListener('click', () => {
     callbacks.onOpenSettings();
   });
-  container.querySelector('[data-testid="open-scorer-btn"]')?.addEventListener('click', () => {
-    callbacks.onOpenScorer();
+  container.querySelector('[data-testid="continue-tournament-btn"]')?.addEventListener('click', () => {
+    callbacks.onContinueTournament();
   });
-  container.querySelector('[data-testid="open-learn-btn"]')?.addEventListener('click', () => {
-    callbacks.onOpenLearn();
+  container.querySelector('[data-testid="discard-tournament-btn"]')?.addEventListener('click', () => {
+    callbacks.onDiscardTournament();
   });
-  container.querySelector('[data-testid="resume-match-btn"]')?.addEventListener('click', () => {
-    callbacks.onResumeMatch();
+  container.querySelector('[data-testid="tournament-size-8"]')?.addEventListener('click', () => {
+    callbacks.onSelectSize(8);
+  });
+  container.querySelector('[data-testid="tournament-size-16"]')?.addEventListener('click', () => {
+    callbacks.onSelectSize(16);
+  });
+  container.querySelector('[data-testid="tournament-size-32"]')?.addEventListener('click', () => {
+    callbacks.onSelectSize(32);
+  });
+  container.querySelector('[data-testid="start-tournament-btn"]')?.addEventListener('click', () => {
+    callbacks.onStartTournament();
+  });
+}
+
+export function renderSettingsView(
+  container: HTMLElement,
+  config: RulesConfig,
+  settings: UiSettings,
+  pwaState: PwaUiState,
+  callbacks: SettingsScreenCallbacks,
+): void {
+  const personalityOptions = [
+    `<option value="aleatoria" ${settings.quickPersonality === 'aleatoria' ? 'selected' : ''}>Aleatoria (sortea en cada partida)</option>`,
+    ...PERSONALITY_ORDER.map((id) => {
+      const spec = PERSONALITY_SPECS[id];
+      return `<option value="${id}" ${settings.quickPersonality === id ? 'selected' : ''}>${spec.name}</option>`;
+    }),
+  ].join('');
+
+  const persHint =
+    settings.quickPersonality === 'aleatoria'
+      ? 'Cada Partida Rápida sortea un estilo criollo distinto.'
+      : PERSONALITY_SPECS[settings.quickPersonality].description;
+
+  const settingsBodyHtml = renderSettingsBody(settings, config, false, pwaState, 'quick');
+
+  container.innerHTML = `
+    <main class="subscreen-page" data-testid="settings-screen">
+      ${renderSubscreenHeader('Ajustes', 'settings-back-btn')}
+      <div class="subscreen-body">
+        <div class="settings-sections">
+          <section class="settings-group">
+            <div class="settings-group-title">Reglas globales de partida</div>
+            ${renderFormatSelectors(config.targetScore, config.withFlor, {
+              target15: 'settings-target-15',
+              target30: 'settings-target-30',
+              florOff: 'settings-flor-off',
+              florOn: 'settings-flor-on',
+            })}
+            <p class="field-hint">Se aplican por defecto a Partida Rápida y directamente a Ranking y Torneo.</p>
+
+            <div class="setup-field">
+              <label for="settings-personality-select">Personalidad en Partida Rápida</label>
+              <select
+                id="settings-personality-select"
+                class="setup-select"
+                data-testid="personality-select"
+              >
+                ${personalityOptions}
+              </select>
+              <span class="field-hint" data-testid="personality-desc">${persHint}</span>
+            </div>
+          </section>
+
+          ${settingsBodyHtml}
+        </div>
+      </div>
+    </main>
+  `;
+
+  container.querySelector('[data-testid="settings-back-btn"]')?.addEventListener('click', () => {
+    callbacks.onBack();
   });
 
-  container.querySelector('[data-testid="nav-mode-quick"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('quick');
-  });
-  container.querySelector('[data-testid="nav-mode-ranked"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('ranked');
-  });
-  container.querySelector('[data-testid="nav-mode-tournaments"]')?.addEventListener('click', () => {
-    callbacks.onChangeTab('tournaments');
-  });
+  bindFormatSelectorListeners(
+    container,
+    (patch) => callbacks.onUpdateConfig(patch),
+    {
+      target15: 'settings-target-15',
+      target30: 'settings-target-30',
+      florOff: 'settings-flor-off',
+      florOn: 'settings-flor-on',
+    },
+  );
 
-  if (activeTab === 'quick') {
-    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateConfig(patch));
-    container
-      .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
-      ?.addEventListener('change', (e) => {
-        const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
-        callbacks.onChangeDifficulty(val);
-      });
-    container
-      .querySelector<HTMLSelectElement>('[data-testid="personality-select"]')
-      ?.addEventListener('change', (e) => {
-        const val = (e.currentTarget as HTMLSelectElement).value as PersonalityId;
-        callbacks.onChangePersonality(val);
-      });
-    container.querySelector('[data-testid="setup-form"]')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      callbacks.onStartMatch();
+  container
+    .querySelector<HTMLSelectElement>('[data-testid="personality-select"]')
+    ?.addEventListener('change', (e) => {
+      const val = (e.currentTarget as HTMLSelectElement).value as QuickPersonalityMode;
+      callbacks.onChangeQuickPersonality(val);
     });
-  } else if (activeTab === 'ranked') {
-    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateConfig(patch));
-    container.querySelector('[data-testid="start-ranked-btn"]')?.addEventListener('click', () => {
-      callbacks.onStartRankedMatch();
-    });
-  } else {
-    container.querySelector('[data-testid="continue-tournament-btn"]')?.addEventListener('click', () => {
-      callbacks.onContinueTournament();
-    });
-    container.querySelector('[data-testid="discard-tournament-btn"]')?.addEventListener('click', () => {
-      callbacks.onDiscardTournament();
-    });
-    container.querySelector('[data-testid="tournament-size-8"]')?.addEventListener('click', () => {
-      callbacks.onUpdateTournamentDraft({ size: 8 });
-    });
-    container.querySelector('[data-testid="tournament-size-16"]')?.addEventListener('click', () => {
-      callbacks.onUpdateTournamentDraft({ size: 16 });
-    });
-    container.querySelector('[data-testid="tournament-size-32"]')?.addEventListener('click', () => {
-      callbacks.onUpdateTournamentDraft({ size: 32 });
-    });
-    bindFormatSelectorListeners(container, (patch) => callbacks.onUpdateTournamentDraft(patch));
-    container.querySelector('[data-testid="start-tournament-btn"]')?.addEventListener('click', () => {
-      callbacks.onStartTournament();
-    });
-  }
+
+  bindSettingsBodyListeners(container, {
+    onToggleHighContrast: callbacks.onToggleHighContrast,
+    onToggleSound: callbacks.onToggleSound,
+    onToggleBanter: callbacks.onToggleBanter,
+    onChangeVolume: callbacks.onChangeVolume,
+    onChangeSpeed: callbacks.onChangeSpeed,
+    onUpdateConfig: callbacks.onUpdateConfig,
+    onOpenStats: callbacks.onOpenStats,
+    onPromptInstall: callbacks.onPromptInstall,
+    onOpenIosInstall: callbacks.onOpenIosInstall,
+    onPauseToMenu: () => undefined,
+    onRestartMatch: () => undefined,
+    onAbandonMatch: () => undefined,
+  });
 }

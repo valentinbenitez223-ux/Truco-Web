@@ -37,6 +37,7 @@ for (const vp of VIEWPORTS) {
       }));
       expect(setupOverflow.scrollW).toBeLessThanOrEqual(setupOverflow.innerW);
 
+      await page.getByTestId('menu-quick-btn').click();
       await page.getByTestId('start-match-btn').click();
       await expect(page.getByTestId('table-screen')).toBeVisible();
 

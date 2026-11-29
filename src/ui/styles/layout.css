@@ -57,7 +57,9 @@ select {
   width: 100%;
 }
 
-/* Setup & Match-Over Responsive Centering + Safe Area iOS Guard */
+/* Setup Menu, Subscreens & Match-Over Responsive Centering + Safe Area iOS Guard */
+.menu-screen,
+.subscreen-page,
 .setup-screen {
   min-height: 100dvh;
   display: flex;
