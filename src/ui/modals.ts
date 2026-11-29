@@ -10,9 +10,20 @@ import {
   DIFFICULTY_SPECS,
   getDifficultySpec,
   getPersonalitySpec,
+  PERSONALITY_SPECS,
 } from '../ai/index.js';
 import { BotSpeed, DifficultyId } from '../ai/types.js';
-import { CompetitiveMode } from '../competition/index.js';
+import {
+  CompetitiveMode,
+  getDivisionForElo,
+  getH2HRecord,
+  getParticipantBio,
+  getParticipantById,
+  getParticipantDisplayName,
+  getParticipantRank,
+  getRivalries,
+  LeagueState,
+} from '../competition/index.js';
 import { PwaUiState } from '../pwa/register-sw.js';
 import { MatchHistoryEntry, StatsSummary } from '../storage/index.js';
 import { renderSuitIconSvg } from './card-svg.js';
@@ -65,6 +76,8 @@ export interface ModalCallbacks {
   readonly onConfirmMazo: () => void;
   readonly onExportBackup: () => void;
   readonly onImportBackupFile: (file: File) => void;
+  readonly onNavigateProfile?: (playerId: string) => void;
+  readonly onBackProfile?: () => void;
 }
 
 const FALTA_MODES: readonly { readonly value: FaltaEnvidoMode; readonly label: string }[] = [
@@ -505,6 +518,164 @@ function renderQuickMatchModalBody(
   `;
 }
 
+function renderDecoDividerSvg(): string {
+  return `
+    <div class="deco-inline-divider" aria-hidden="true">
+      <svg viewBox="0 0 220 14" fill="none">
+        <line x1="8" y1="7" x2="94" y2="7" stroke="rgba(240, 195, 81, 0.45)" stroke-width="1"></line>
+        <line x1="126" y1="7" x2="212" y2="7" stroke="rgba(240, 195, 81, 0.45)" stroke-width="1"></line>
+        <polygon points="110,1.5 115.5,7 110,12.5 104.5,7" stroke="#f6dc8d" stroke-width="1.1" fill="#d6a43e" fill-opacity="0.35"></polygon>
+        <polygon points="99,7 101.5,5 104,7 101.5,9" fill="#d6a43e" fill-opacity="0.72"></polygon>
+        <polygon points="116,7 118.5,5 121,7 118.5,9" fill="#d6a43e" fill-opacity="0.72"></polygon>
+      </svg>
+    </div>
+  `;
+}
+
+function renderPlayerProfileBody(league: LeagueState, playerId: string): string {
+  const participant = getParticipantById(league, playerId);
+  if (!participant) {
+    return '<p class="profile-empty-note">No se encontró el perfil solicitado.</p>';
+  }
+
+  const displayName = getParticipantDisplayName(participant);
+  const rank = getParticipantRank(league, participant.playerId);
+  const totalParticipants = league.participants.length;
+  const division = getDivisionForElo(participant.elo);
+  const bio = participant.isHuman ? null : getParticipantBio(participant.playerId);
+  const rivalries = getRivalries(participant.playerId, league.h2h, league.participants);
+
+  const botMetaHtml =
+    !participant.isHuman && participant.botConfig
+      ? `<div class="profile-style-line" data-testid="profile-bot-style">${escapeHtml(DIFFICULTY_SPECS[participant.botConfig.difficulty].shortLabel)} · ${escapeHtml(PERSONALITY_SPECS[participant.botConfig.personality].name)}</div>`
+      : '';
+
+  const bioHtml =
+    !participant.isHuman && bio
+      ? `
+        ${renderDecoDividerSvg()}
+        <section class="profile-bio-section" data-testid="profile-bio-section" aria-label="Historia del jugador">
+          <h3 class="profile-section-kicker">Historia en el paño</h3>
+          <p class="profile-bio-paragraph">${escapeHtml(bio[0])}</p>
+          <p class="profile-bio-paragraph">${escapeHtml(bio[1])}</p>
+        </section>
+      `
+      : '';
+
+  const h2hWithHumanHtml = !participant.isHuman
+    ? (() => {
+        const rec = getH2HRecord(league.h2h, league.playerId, participant.playerId);
+        const total = rec.wins + rec.losses;
+        const summary =
+          total > 0
+            ? `<strong>${rec.wins}G – ${rec.losses}P</strong>`
+            : '<strong>Sin enfrentamientos todavía</strong>';
+        return `
+          <div class="profile-human-h2h" data-testid="profile-human-h2h">
+            <span class="profile-human-h2h-label">Tu historial contra este rival:</span>
+            <span class="profile-human-h2h-val">${summary}</span>
+          </div>
+        `;
+      })()
+    : '';
+
+  const padreCardHtml = rivalries.padre
+    ? `
+      <button
+        type="button"
+        class="rivalry-card is-padre is-clickable"
+        data-testid="profile-rivalry-padre"
+        data-profile-target="${escapeHtml(rivalries.padre.opponentId)}"
+        aria-label="Ver perfil de ${escapeHtml(rivalries.padre.opponentName)} (${rivalries.padre.wins}–${rivalries.padre.losses})"
+      >
+        <span class="rivalry-kicker">Lo tiene de padre</span>
+        <strong class="rivalry-name">${escapeHtml(rivalries.padre.opponentName)}</strong>
+        <span class="rivalry-meta">${rivalries.padre.wins}–${rivalries.padre.losses} · Ver perfil ›</span>
+      </button>
+    `
+    : `
+      <div class="rivalry-card is-padre is-empty" data-testid="profile-rivalry-padre">
+        <span class="rivalry-kicker">Lo tiene de padre</span>
+        <span class="rivalry-empty-copy">Sin paternidad definida</span>
+      </div>
+    `;
+
+  const hijoCardHtml = rivalries.hijo
+    ? `
+      <button
+        type="button"
+        class="rivalry-card is-hijo is-clickable"
+        data-testid="profile-rivalry-hijo"
+        data-profile-target="${escapeHtml(rivalries.hijo.opponentId)}"
+        aria-label="Ver perfil de ${escapeHtml(rivalries.hijo.opponentName)} (${rivalries.hijo.wins}–${rivalries.hijo.losses})"
+      >
+        <span class="rivalry-kicker">Lo tiene de hijo</span>
+        <strong class="rivalry-name">${escapeHtml(rivalries.hijo.opponentName)}</strong>
+        <span class="rivalry-meta">${rivalries.hijo.wins}–${rivalries.hijo.losses} · Ver perfil ›</span>
+      </button>
+    `
+    : `
+      <div class="rivalry-card is-hijo is-empty" data-testid="profile-rivalry-hijo">
+        <span class="rivalry-kicker">Lo tiene de hijo</span>
+        <span class="rivalry-empty-copy">Sin paternidad definida</span>
+      </div>
+    `;
+
+  return `
+    <div class="profile-modal-body">
+      <header class="profile-header-card">
+        <div class="profile-header-top">
+          <div class="profile-identity">
+            <h3 class="profile-player-name" data-testid="profile-player-name">${escapeHtml(displayName)}</h3>
+            ${botMetaHtml}
+          </div>
+          <span class="div-pill div-${division.id} is-lg">${division.badgeSymbol} ${division.name}</span>
+        </div>
+        <div class="profile-rank-elo-row">
+          <span class="profile-rank-badge" data-testid="profile-player-rank">#${rank} / ${totalParticipants}</span>
+          <span class="profile-elo-pill" data-testid="profile-player-elo">${participant.elo} Elo</span>
+        </div>
+      </header>
+
+      ${bioHtml}
+
+      ${renderDecoDividerSvg()}
+
+      <section class="profile-stats-section" aria-label="Palmarés y estadísticas">
+        <h3 class="profile-section-kicker">Palmarés</h3>
+        <div class="profile-palmares-grid" data-testid="profile-palmares">
+          <div class="profile-stat-tile">
+            <span class="stat-label">Récord G–P</span>
+            <strong class="stat-value">${participant.wins}–${participant.losses}</strong>
+          </div>
+          <div class="profile-stat-tile">
+            <span class="stat-label">Elo máx.</span>
+            <strong class="stat-value">${participant.peakElo}</strong>
+          </div>
+          <div class="profile-stat-tile">
+            <span class="stat-label">Copas</span>
+            <strong class="stat-value">${participant.tournamentsWon}</strong>
+          </div>
+          <div class="profile-stat-tile">
+            <span class="stat-label">Racha actual</span>
+            <strong class="stat-value">${participant.currentStreak}</strong>
+          </div>
+        </div>
+      </section>
+
+      ${h2hWithHumanHtml}
+
+      <section class="profile-rivalries-section" aria-label="Paternidades">
+        <h3 class="profile-section-kicker">Paternidades</h3>
+        <div class="profile-rivalries-grid" data-testid="profile-rivalries">
+          ${padreCardHtml}
+          ${hijoCardHtml}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
 export function bindSettingsBodyListeners(
   container: HTMLElement,
   callbacks: Pick<
@@ -618,6 +789,8 @@ export function renderModal(
   activeRivalSummary?: string,
   config: RulesConfig = DEFAULT_RULES_CONFIG,
   quickTargetScore: 15 | 30 = config.targetScore,
+  league?: LeagueState,
+  profileStack: readonly string[] = [],
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -627,6 +800,7 @@ export function renderModal(
   let title = '';
   let body = '';
   let sizeClass = 'modal-md';
+  let extraDialogClass = '';
 
   switch (modal) {
     case 'quick_match':
@@ -634,6 +808,14 @@ export function renderModal(
       body = renderQuickMatchModalBody(settings, config, quickTargetScore);
       sizeClass = 'modal-sm';
       break;
+    case 'player_profile': {
+      title = 'Perfil de jugador';
+      const targetId = profileStack[profileStack.length - 1];
+      body = league && targetId ? renderPlayerProfileBody(league, targetId) : '';
+      sizeClass = 'modal-md';
+      extraDialogClass = 'is-deco-modal';
+      break;
+    }
     case 'help':
       title = 'Ayuda rápida — Truco Argentino';
       body = renderHelpBody();
@@ -672,16 +854,22 @@ export function renderModal(
       break;
   }
 
+  const backHeaderBtn =
+    modal === 'player_profile' && profileStack.length > 1
+      ? '<button type="button" class="btn btn-secondary modal-back-btn" data-testid="profile-back-btn">← Anterior</button>'
+      : '';
+
   container.innerHTML = `
     <div class="modal-backdrop" data-testid="modal-backdrop">
       <div
-        class="modal-dialog ${sizeClass}"
+        class="modal-dialog ${sizeClass} ${extraDialogClass}"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
         data-testid="modal-${modal}"
       >
-        <div class="modal-header">
+        <div class="modal-header ${backHeaderBtn ? 'has-back-btn' : ''}">
+          ${backHeaderBtn}
           <h2 id="modal-title">${title}</h2>
           <button type="button" class="icon-btn modal-close-btn" aria-label="Cerrar ventana" data-testid="modal-close-btn">✕</button>
         </div>
@@ -721,6 +909,20 @@ export function renderModal(
     });
     container.querySelector('[data-testid="start-match-btn"]')?.addEventListener('click', () => {
       callbacks.onStartQuickMatch?.();
+    });
+  }
+
+  if (modal === 'player_profile') {
+    container.querySelector('[data-testid="profile-back-btn"]')?.addEventListener('click', () => {
+      callbacks.onBackProfile?.();
+    });
+    container.querySelectorAll<HTMLElement>('[data-profile-target]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const targetId = el.dataset.profileTarget;
+        if (targetId) {
+          callbacks.onNavigateProfile?.(targetId);
+        }
+      });
     });
   }
 

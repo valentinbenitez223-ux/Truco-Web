@@ -50,6 +50,7 @@ export interface RankedViewCallbacks {
   readonly onBack: () => void;
   readonly onOpenSettings: () => void;
   readonly onStartRankedMatch: () => void;
+  readonly onOpenPlayerProfile: (playerId: string) => void;
 }
 
 export interface TournamentsViewCallbacks {
@@ -397,16 +398,29 @@ export function renderRankedView(
 
   const rowsHtml = standings
     .map((p, idx) => {
-      const rowClass = p.isHuman ? 'is-human-row' : '';
+      const displayName = hydrateParticipantDisplayName(p);
+      const rowClass = p.isHuman ? 'is-human-row is-clickable-row' : 'is-clickable-row';
       const rowTestId = p.isHuman ? 'data-testid="standings-human-row"' : '';
       const cups =
         p.tournamentsWon > 0
           ? `<span class="cup-tag" title="Torneos ganados">🏆${p.tournamentsWon}</span>`
           : '';
       return `
-        <tr class="${rowClass}" ${rowTestId}>
+        <tr
+          class="${rowClass}"
+          ${rowTestId}
+          data-player-id="${escapeHtml(p.playerId)}"
+          tabindex="0"
+          role="button"
+          aria-label="Ver perfil de ${escapeHtml(displayName)}"
+        >
           <td class="col-pos">${idx + 1}</td>
-          <td class="col-name">${escapeHtml(hydrateParticipantDisplayName(p))} ${cups}</td>
+          <td class="col-name">
+            <span class="standings-name-wrap">
+              <span class="standings-player-name">${escapeHtml(displayName)} ${cups}</span>
+              <span class="standings-row-cue" aria-hidden="true">›</span>
+            </span>
+          </td>
           <td class="col-rec">${p.wins}–${p.losses}</td>
           <td class="col-elo"><strong>${p.elo}</strong></td>
           ${showTrendCol ? renderTrendCell(p.lastEloDelta) : ''}
@@ -465,11 +479,22 @@ export function renderRankedView(
 
           <div class="ranked-challenge-card">
             <div class="challenge-header">
-              <div class="challenge-rival-info">
-                <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
-                <div class="challenge-match-elo">${escapeHtml(hydrateParticipantDisplayName(rival))} · ${rival.elo} Elo</div>
-                <div class="challenge-rival-style">${rivalDiff} · ${rivalPers}</div>
-              </div>
+              <button
+                type="button"
+                class="challenge-rival-btn"
+                data-testid="ranked-next-rival-profile-btn"
+                data-player-id="${escapeHtml(rival.playerId)}"
+                aria-label="Ver perfil de ${escapeHtml(hydrateParticipantDisplayName(rival))}"
+              >
+                <span class="challenge-rival-info">
+                  <span class="challenge-kicker">Fecha ${league.matchdayNumber} · Próximo rival</span>
+                  <span class="challenge-match-elo">
+                    ${escapeHtml(hydrateParticipantDisplayName(rival))} · ${rival.elo} Elo
+                    <span class="challenge-profile-cue" aria-hidden="true">Ver perfil ›</span>
+                  </span>
+                  <span class="challenge-rival-style">${rivalDiff} · ${rivalPers}</span>
+                </span>
+              </button>
               <span class="div-pill div-${rivalDiv.id}">${rivalDiv.badgeSymbol} ${rivalDiv.name}</span>
             </div>
 
@@ -519,6 +544,36 @@ export function renderRankedView(
   });
   container.querySelector('[data-testid="start-ranked-btn"]')?.addEventListener('click', () => {
     callbacks.onStartRankedMatch();
+  });
+  container
+    .querySelector('[data-testid="ranked-next-rival-profile-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.onOpenPlayerProfile(rival.playerId);
+    });
+
+  const tbody = container.querySelector('[data-testid="standings-table"] tbody');
+  tbody?.addEventListener('click', (event) => {
+    const row = (event.target as HTMLElement | null)?.closest<HTMLTableRowElement>(
+      'tr[data-player-id]',
+    );
+    const playerId = row?.dataset.playerId;
+    if (playerId) {
+      callbacks.onOpenPlayerProfile(playerId);
+    }
+  });
+  tbody?.addEventListener('keydown', (event) => {
+    const ke = event as KeyboardEvent;
+    if (ke.key !== 'Enter' && ke.key !== ' ') {
+      return;
+    }
+    const row = (ke.target as HTMLElement | null)?.closest<HTMLTableRowElement>(
+      'tr[data-player-id]',
+    );
+    const playerId = row?.dataset.playerId;
+    if (playerId) {
+      ke.preventDefault();
+      callbacks.onOpenPlayerProfile(playerId);
+    }
   });
 }
 

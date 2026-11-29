@@ -114,6 +114,47 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
       .allTextContents();
     expect(tableCols.map((c) => c.trim())).toEqual(['#', 'Jugador', 'G–P', 'Elo']);
 
+    // Tap #1 bot row -> opens Player Profile modal with bio, palmares, H2H & rivalries
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.locator('[data-testid="standings-table"] tbody tr').first().click();
+    const profileModal = page.getByTestId('modal-player_profile');
+    await expect(profileModal).toBeVisible();
+    await expect(page.getByTestId('profile-player-name')).toContainText('Don Jacinto Ortiz');
+    await expect(page.getByTestId('profile-player-rank')).toHaveText('#1 / 64');
+    await expect(page.locator('[data-testid="profile-bio-section"] p')).toHaveCount(2);
+    await expect(page.getByTestId('profile-palmares')).toBeVisible();
+    await expect(page.getByTestId('profile-human-h2h')).toContainText('Sin enfrentamientos todavía');
+    await expect(page.getByTestId('profile-rivalry-padre')).toBeVisible();
+    await expect(page.getByTestId('profile-rivalry-hijo')).toBeVisible();
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 667 });
+      const modalOverflow = await page.evaluate(() => ({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      }));
+      expect(modalOverflow.scrollW).toBeLessThanOrEqual(modalOverflow.innerW);
+    }
+    await page.getByTestId('modal-close-btn').click();
+    await expect(profileModal).toHaveCount(0);
+
+    // Tap Próximo rival card -> opens rival profile, closes with Escape
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByTestId('ranked-next-rival-profile-btn').click();
+    await expect(profileModal).toBeVisible();
+    await expect(page.locator('[data-testid="profile-bio-section"] p')).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await expect(profileModal).toHaveCount(0);
+
+    // Tap sticky human row -> opens human profile WITHOUT fictional bio or human-vs-human row
+    await page.getByTestId('standings-human-row').click();
+    await expect(profileModal).toBeVisible();
+    await expect(page.getByTestId('profile-player-name')).toHaveText('Mateo Criollo');
+    await expect(page.getByTestId('profile-bio-section')).toHaveCount(0);
+    await expect(page.getByTestId('profile-human-h2h')).toHaveCount(0);
+    await expect(page.getByTestId('profile-palmares')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(profileModal).toHaveCount(0);
+
     // Configure 15-pt rule via Ajustes from Ranking read-only badge and verify <- Volver returns to Ranking
     await page.getByTestId('ranked-rules-badge').click();
     await expect(page.getByTestId('settings-screen')).toBeVisible();

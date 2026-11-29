@@ -43,6 +43,7 @@ export interface ShowdownBannerState {
 export type ActiveModal =
   | 'none'
   | 'quick_match'
+  | 'player_profile'
   | 'help'
   | 'settings'
   | 'scoreboard'

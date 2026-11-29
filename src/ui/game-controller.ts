@@ -233,6 +233,7 @@ export class GameController {
   private returnToQuickModal = false;
   private quickMatchTargetScore: 15 | 30;
   private activeModal: ActiveModal = 'none';
+  private profileStack: string[] = [];
   private focusBeforeModal: HTMLElement | null = null;
 
   private stats: StatsSummary;
@@ -2470,11 +2471,33 @@ export class GameController {
     this.renderModalLayer();
   }
 
+  private openPlayerProfile(playerId: string): void {
+    this.profileStack = [playerId];
+    this.openModal('player_profile');
+  }
+
+  private pushPlayerProfile(playerId: string): void {
+    if (this.profileStack[this.profileStack.length - 1] === playerId) {
+      return;
+    }
+    this.profileStack = [...this.profileStack, playerId];
+    this.renderModalLayer();
+  }
+
+  private popPlayerProfile(): void {
+    if (this.profileStack.length <= 1) {
+      return;
+    }
+    this.profileStack = this.profileStack.slice(0, -1);
+    this.renderModalLayer();
+  }
+
   private closeModal(): void {
     if (this.activeModal === 'none') {
       return;
     }
     this.activeModal = 'none';
+    this.profileStack = [];
     this.renderModalLayer();
     const target = this.focusBeforeModal;
     this.focusBeforeModal = null;
@@ -2706,11 +2729,15 @@ export class GameController {
         },
         onExportBackup: () => this.handleExportBackup(),
         onImportBackupFile: (file) => this.handleImportBackupFile(file),
+        onNavigateProfile: (playerId) => this.pushPlayerProfile(playerId),
+        onBackProfile: () => this.popPlayerProfile(),
       },
       this.activeMatchContext.mode,
       activeSettingsSummary,
       this.config,
       this.quickMatchTargetScore,
+      this.league,
+      this.profileStack,
     );
   }
 
@@ -2759,6 +2786,7 @@ export class GameController {
         },
         onOpenSettings: () => this.openSettingsScreen(false),
         onStartRankedMatch: () => this.startRankedMatch(),
+        onOpenPlayerProfile: (playerId) => this.openPlayerProfile(playerId),
       });
     } else if (this.screen === 'tournaments') {
       renderTournamentsView(
