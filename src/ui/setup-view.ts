@@ -81,6 +81,59 @@ const HERO_CARDS: readonly Card[] = [
   { id: '7_espada', suit: 'espada', rank: 7 },
 ];
 
+function renderDecoCornerSvg(cornerClass: string): string {
+  return `
+    <svg class="menu-corner-orn ${cornerClass}" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M2 22V6L6 2H22" stroke="currentColor" stroke-width="1.35"></path>
+      <path d="M5.5 18V8.5L8.5 5.5H18" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.72"></path>
+      <polygon points="6,6 9.2,6 6,9.2" fill="currentColor" fill-opacity="0.78"></polygon>
+    </svg>
+  `;
+}
+
+function renderHeroCrestFrameSvg(): string {
+  return `
+    <svg class="menu-crest-svg" viewBox="0 0 200 108" fill="none" aria-hidden="true">
+      <path d="M12 54H54M146 54H188" stroke="url(#decoCrestGold)" stroke-width="1" stroke-opacity="0.65"></path>
+      <path d="M24 49H50M150 49H176" stroke="url(#decoCrestGold)" stroke-width="0.75" stroke-opacity="0.35"></path>
+      <path d="M24 59H50M150 59H176" stroke="url(#decoCrestGold)" stroke-width="0.75" stroke-opacity="0.35"></path>
+      <polygon points="100,6 150,54 100,102 50,54" stroke="url(#decoCrestGold)" stroke-width="1.3" fill="rgba(16, 69, 48, 0.22)"></polygon>
+      <polygon points="100,14 142,54 100,94 58,54" stroke="url(#decoCrestGold)" stroke-width="0.85" stroke-opacity="0.68"></polygon>
+      <polygon points="100,2 103.5,6 100,10 96.5,6" fill="#f6dc8d" fill-opacity="0.85"></polygon>
+      <polygon points="100,98 103.5,102 100,106 96.5,102" fill="#f6dc8d" fill-opacity="0.85"></polygon>
+      <defs>
+        <linearGradient id="decoCrestGold" x1="12" y1="6" x2="188" y2="102" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#b8904a" stop-opacity="0.65"></stop>
+          <stop offset="50%" stop-color="#f6dc8d"></stop>
+          <stop offset="100%" stop-color="#b8904a" stop-opacity="0.65"></stop>
+        </linearGradient>
+      </defs>
+    </svg>
+  `;
+}
+
+function renderHeroDividerSvg(): string {
+  return `
+    <svg class="menu-hero-divider-svg" viewBox="0 0 220 14" fill="none" aria-hidden="true">
+      <line x1="8" y1="7" x2="94" y2="7" stroke="url(#decoDivLeft)" stroke-width="1"></line>
+      <line x1="126" y1="7" x2="212" y2="7" stroke="url(#decoDivRight)" stroke-width="1"></line>
+      <polygon points="110,1.5 115.5,7 110,12.5 104.5,7" stroke="#f6dc8d" stroke-width="1.1" fill="#d6a43e" fill-opacity="0.35"></polygon>
+      <polygon points="99,7 101.5,5 104,7 101.5,9" fill="#d6a43e" fill-opacity="0.72"></polygon>
+      <polygon points="116,7 118.5,5 121,7 118.5,9" fill="#d6a43e" fill-opacity="0.72"></polygon>
+      <defs>
+        <linearGradient id="decoDivLeft" x1="8" y1="7" x2="94" y2="7" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#d6a43e" stop-opacity="0"></stop>
+          <stop offset="100%" stop-color="#f6dc8d" stop-opacity="0.78"></stop>
+        </linearGradient>
+        <linearGradient id="decoDivRight" x1="126" y1="7" x2="212" y2="7" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#f6dc8d" stop-opacity="0.78"></stop>
+          <stop offset="100%" stop-color="#d6a43e" stop-opacity="0"></stop>
+        </linearGradient>
+      </defs>
+    </svg>
+  `;
+}
+
 function renderTrendCell(delta: number): string {
   if (delta > 0) {
     return `<td class="col-trend"><span class="elo-delta is-up">▲+${delta}</span></td>`;
@@ -145,6 +198,15 @@ export function renderMainMenuView(
 
   container.innerHTML = `
     <main class="menu-screen ${pausedMatch ? 'has-paused-match' : ''}" data-testid="setup-screen">
+      <div class="menu-bg-pattern" aria-hidden="true"></div>
+      <div class="menu-bg-halo" aria-hidden="true"></div>
+      <div class="menu-ornament-frame" aria-hidden="true">
+        ${renderDecoCornerSvg('is-tl')}
+        ${renderDecoCornerSvg('is-tr')}
+        ${renderDecoCornerSvg('is-bl')}
+        ${renderDecoCornerSvg('is-br')}
+      </div>
+
       <div class="menu-shell">
         ${renderMenuTopBar({
           playerName: league.humanDisplayName,
@@ -154,46 +216,58 @@ export function renderMainMenuView(
         })}
 
         <header class="menu-hero">
-          <div class="menu-hero-fan" aria-hidden="true">${heroFanHtml}</div>
+          <div class="menu-hero-crest">
+            ${renderHeroCrestFrameSvg()}
+            <div class="menu-hero-fan" aria-hidden="true">${heroFanHtml}</div>
+          </div>
           <div class="menu-hero-titles">
             <h1 class="menu-title">Truco Argentino</h1>
             <p class="menu-subtitle">Mano a mano · Reglamento ASART</p>
+            <div class="menu-hero-divider" aria-hidden="true">${renderHeroDividerSvg()}</div>
           </div>
         </header>
 
         ${resumeBlock}
 
-        <nav class="menu-nav-stack" aria-label="Menú principal">
-          <button type="button" class="menu-btn is-primary" data-testid="menu-quick-btn">
-            <span class="menu-btn-label">Partida Rápida</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
+        <div class="menu-nav-panel">
+          <nav class="menu-nav-stack" aria-label="Menú principal">
+            <button type="button" class="menu-btn is-primary" data-testid="menu-quick-btn">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Partida Rápida</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
 
-          <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-ranked">
-            <span class="menu-btn-label">Ranking</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
+            <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-ranked">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Ranking</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
 
-          <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-tournaments">
-            <span class="menu-btn-label">Torneo${hasLiveTournament ? ' <span class="tab-dot" aria-hidden="true"></span>' : ''}</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
+            <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-tournaments">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Torneo${hasLiveTournament ? ' <span class="tab-dot" aria-hidden="true"></span>' : ''}</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
 
-          <button type="button" class="menu-btn is-utility" data-testid="open-learn-btn">
-            <span class="menu-btn-label">Academia</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
+            <button type="button" class="menu-btn is-utility" data-testid="open-learn-btn">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Academia</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
 
-          <button type="button" class="menu-btn is-utility" data-testid="open-scorer-btn">
-            <span class="menu-btn-label">Anotador</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
+            <button type="button" class="menu-btn is-utility" data-testid="open-scorer-btn">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Anotador</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
 
-          <button type="button" class="menu-btn is-utility" data-testid="setup-settings-btn">
-            <span class="menu-btn-label">Ajustes</span>
-            <span class="menu-btn-chevron" aria-hidden="true">›</span>
-          </button>
-        </nav>
+            <button type="button" class="menu-btn is-utility" data-testid="setup-settings-btn">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-label">Ajustes</span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
+          </nav>
+        </div>
       </div>
     </main>
   `;

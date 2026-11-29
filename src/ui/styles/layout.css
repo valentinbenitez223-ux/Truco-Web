@@ -69,6 +69,12 @@ select {
   padding: 0;
 }
 
+.menu-screen {
+  position: relative;
+  isolation: isolate;
+  overflow-x: hidden;
+}
+
 .match-over-screen {
   min-height: 100dvh;
   display: flex;

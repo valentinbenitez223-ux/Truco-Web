@@ -81,6 +81,21 @@
   --bubble-text: #1a120b;
   --shadow-soft: 0 12px 32px rgba(0, 0, 0, 0.52);
   --shadow-card: 0 6px 14px rgba(0, 0, 0, 0.44), 0 2px 4px rgba(0, 0, 0, 0.3);
+
+  /* Art Deco Criollo Main Menu Palette */
+  --deco-gold-light: #f6dc8d;
+  --deco-gold-mid: #d6a43e;
+  --deco-gold-deep: #9c6c18;
+  --deco-bronze: #b8904a;
+  --deco-bronze-border: rgba(196, 154, 78, 0.38);
+  --deco-bronze-soft: rgba(196, 154, 78, 0.18);
+  --deco-ebony-top: #211914;
+  --deco-ebony-mid: #16100c;
+  --deco-ebony-bottom: #0f0a07;
+  --deco-emerald-top: #1d6b4c;
+  --deco-emerald-mid: #104530;
+  --deco-emerald-deep: #09291c;
+  --deco-panel-bg: rgba(13, 9, 7, 0.84);
 }
 
 :root[data-contrast='high'] {
@@ -151,4 +166,18 @@
 
   --bubble-bg: #ffffff;
   --bubble-text: #000000;
+
+  --deco-gold-light: #ffe96b;
+  --deco-gold-mid: #ffe14d;
+  --deco-gold-deep: #c49700;
+  --deco-bronze: #ffe14d;
+  --deco-bronze-border: #ffe14d;
+  --deco-bronze-soft: rgba(255, 225, 77, 0.42);
+  --deco-ebony-top: #11161d;
+  --deco-ebony-mid: #080a0c;
+  --deco-ebony-bottom: #020304;
+  --deco-emerald-top: #14583b;
+  --deco-emerald-mid: #0c3b27;
+  --deco-emerald-deep: #051c12;
+  --deco-panel-bg: rgba(4, 6, 8, 0.94);
 }
