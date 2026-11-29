@@ -34,7 +34,7 @@ async function playMatchToCompletion(page: Page): Promise<void> {
 }
 
 test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32)', () => {
-  test('Modo Ranking: edita apodo fluido, actualiza tabla de 32 tras partido, oculta Reiniciar y persiste Elo', async ({
+  test('Modo Ranking: edita apodo fluido, actualiza tabla de 64 tras partido, oculta Reiniciar y persiste Elo', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -100,10 +100,10 @@ test.describe('E2E-06: Sistema Competitivo Local (Modo Ranking y Torneos 8/16/32
     await nameInput.press('Enter');
     await expect(page.getByTestId('ranked-player-elo')).toHaveText('1100 Elo');
 
-    // Open Ranking screen and verify 32 rows, progress bar, projections and read-only rules badge
+    // Open Ranking screen and verify 64 rows, progress bar, projections and read-only rules badge
     await page.getByTestId('nav-mode-ranked').click();
     await expect(page.getByTestId('ranked-panel')).toBeVisible();
-    await expect(page.locator('[data-testid="standings-table"] tbody tr')).toHaveCount(32);
+    await expect(page.locator('[data-testid="standings-table"] tbody tr')).toHaveCount(64);
     await expect(page.getByTestId('standings-human-row')).toContainText('Mateo Criollo');
     await expect(page.getByTestId('elo-progress-bar')).toBeVisible();
     await expect(page.getByTestId('ranked-elo-projection')).toContainText('Victoria +');
