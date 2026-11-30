@@ -1,5 +1,5 @@
 import { MatchState, RulesConfig, TeamId } from '../engine/index.js';
-import { BotSpeed, DifficultyId, PersonalityId, PublicAiEvent } from '../ai/types.js';
+import { BotSpeed, DifficultyId, PersonalityId, PublicAiEvent, TeamSignalId } from '../ai/types.js';
 import { ActiveMatchContext, LeagueState, TournamentState } from '../competition/types.js';
 import { EventLogEntry, HandScoreBreakdown, MatchScoreBreakdown } from '../ui/types.js';
 
@@ -77,6 +77,14 @@ export interface ActiveMatchRivalConfig {
   readonly speed: BotSpeed;
 }
 
+export interface SnapshotTeamSignal {
+  readonly seatId: number;
+  readonly teamId: TeamId;
+  readonly signal: TeamSignalId;
+  readonly handNumber: number;
+  readonly seq: number;
+}
+
 export interface ActiveMatchSnapshot {
   readonly schemaVersion: typeof STORAGE_SCHEMA_VERSION;
   readonly matchId: string;
@@ -94,6 +102,7 @@ export interface ActiveMatchSnapshot {
   readonly aiTurnCounter: number;
   readonly matchSeed: number;
   readonly matchContext?: ActiveMatchContext;
+  readonly teamSignals?: readonly SnapshotTeamSignal[];
 }
 
 export interface BackupPayload {

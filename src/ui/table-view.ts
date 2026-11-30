@@ -1,9 +1,14 @@
-import { Action, PlayerObservation, TrickState } from '../engine/index.js';
-import { AiRuntimeMode } from '../ai/types.js';
+import { Action, PlayerObservation, SeatId, TrickState } from '../engine/index.js';
+import { AiRuntimeMode, TeamSignalId } from '../ai/types.js';
+import { TEAM_SIGNAL_ORDER, TEAM_SIGNAL_SPECS } from '../ai/team-ai.js';
 import { getCardLandingTilt } from './animations.js';
 import { attachHandCardDrag } from './card-drag.js';
 import { getCardAriaLabel, isBravoCard, renderCardBackSvg, renderCardSvg } from './card-svg.js';
-import { formatPendingBanner, getVisibleActionButtons } from './event-formatter.js';
+import {
+  formatPendingBanner,
+  getSeatActorName,
+  getVisibleActionButtons,
+} from './event-formatter.js';
 import {
   formatCompactScoreText,
   formatUltraCompactScoreText,
@@ -20,6 +25,17 @@ import {
   TutorialCoachPrompt,
 } from './types.js';
 
+export type SeatBubblesMap = Readonly<Partial<Record<SeatId, SpeechBubble>>>;
+
+export interface TeamTableUiState {
+  readonly seatBubbles: SeatBubblesMap;
+  readonly partnerSignals: readonly TeamSignalId[];
+  readonly partnerSignalsBySeat?: Readonly<Partial<Record<SeatId, readonly TeamSignalId[]>>>;
+  readonly sentSignal: TeamSignalId | null;
+  readonly thinkingSeatId: SeatId | null;
+  readonly signalsPopoverOpen: boolean;
+}
+
 export interface TableCompetitiveInfo {
   readonly modeBadge: string;
   readonly playerLabel: string;
@@ -35,6 +51,8 @@ export interface TableCallbacks {
   readonly onOpenScoreboard: () => void;
   readonly onSkipShowdown?: () => void;
   readonly onExitTutorial?: () => void;
+  readonly onToggleSignalsPopover?: () => void;
+  readonly onSendTeamSignal?: (signal: TeamSignalId) => void;
 }
 
 function escapeHtml(text: string): string {
@@ -133,14 +151,167 @@ function renderTrickColumn(
   `;
 }
 
+function renderTeamTrickSlot(
+  trick: TrickState | undefined,
+  index: 0 | 1 | 2,
+  seatId: SeatId,
+  shortTag: string,
+  teamClass: 'is-team-us' | 'is-team-them',
+  lastPlayedCardKey: string | null,
+): string {
+  const play = trick?.plays.find((p) => p.seatId === seatId);
+  const isResolved = trick?.winnerTeam !== null && trick?.winnerTeam !== undefined;
+  const seatTeam = seatId === 0 || seatId === 2 ? 0 : 1;
+  const isWinner = trick?.winnerSeatId === seatId && trick.winnerTeam !== 'TIE';
+  const isLoser = isResolved && trick?.winnerTeam !== 'TIE' && trick?.winnerTeam !== seatTeam;
+  const playKey = play ? `${index}:${seatId}:${play.card.id}` : '';
+  const justPlayed = play !== undefined && lastPlayedCardKey === playKey;
+  const tilt = play ? getCardLandingTilt(play.card.id, index + seatId) : 0;
+
+  if (!play) {
+    return `
+      <div class="trick-quad-slot is-empty ${teamClass}" data-seat-slot="${seatId}">
+        <span class="trick-quad-tag">${shortTag}</span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="trick-quad-slot ${teamClass}" data-seat-slot="${seatId}">
+      <div
+        class="trick-card team-trick-card ${teamClass} ${isWinner ? 'is-winner' : ''} ${isLoser ? 'is-loser' : ''} ${isBravoCard(play.card.id) ? 'is-bravo' : ''} ${justPlayed ? 'is-just-played' : ''}"
+        data-card-id="${play.card.id}"
+        data-card-play-key="${playKey}"
+        style="--card-tilt:${tilt}deg"
+        aria-label="${getSeatActorName(seatId, 4)} jugó ${getCardAriaLabel(play.card)}"
+      >${renderCardSvg(play.card)}</div>
+      <span class="trick-quad-tag">${shortTag}</span>
+    </div>
+  `;
+}
+
+function renderTeamTrickColumn(
+  trick: TrickState | undefined,
+  index: 0 | 1 | 2,
+  isCurrent: boolean,
+  lastPlayedCardKey: string | null,
+  playerCount: 4 | 6 = 4,
+  isPicaPica = false,
+): string {
+  let outcomeBadge = '';
+  let colStateClass = isCurrent ? 'is-current-trick' : '';
+  if (trick?.winnerTeam === 'TIE') {
+    outcomeBadge = '<span class="trick-badge is-parda">Parda</span>';
+    colStateClass += ' is-parda-col';
+  } else if (trick?.winnerTeam === 0) {
+    outcomeBadge = '<span class="trick-badge is-you">Nos</span>';
+  } else if (trick?.winnerTeam === 1) {
+    outcomeBadge = '<span class="trick-badge is-ia">Ellos</span>';
+  }
+
+  if (playerCount === 6 && isPicaPica) {
+    return `
+      <div class="trick-col is-team-col is-pica-duel-col ${colStateClass.trim()}" data-testid="trick-col-${index}">
+        <div class="trick-col-header">
+          <span class="trick-title">Baza ${index + 1}</span>
+          ${outcomeBadge}
+        </div>
+        <div class="trick-quad is-pica-pair">
+          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+        </div>
+      </div>
+    `;
+  }
+
+  if (playerCount === 6) {
+    return `
+      <div class="trick-col is-team-col is-hex-col ${colStateClass.trim()}" data-testid="trick-col-${index}">
+        <div class="trick-col-header">
+          <span class="trick-title">Baza ${index + 1}</span>
+          ${outcomeBadge}
+        </div>
+        <div class="trick-hex">
+          ${renderTeamTrickSlot(trick, index, 2, 'C2', 'is-team-us', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 4, 'C4', 'is-team-us', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 1, 'R1', 'is-team-them', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 5, 'R5', 'is-team-them', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="trick-col is-team-col ${colStateClass.trim()}" data-testid="trick-col-${index}">
+      <div class="trick-col-header">
+        <span class="trick-title">Baza ${index + 1}</span>
+        ${outcomeBadge}
+      </div>
+      <div class="trick-quad">
+        ${renderTeamTrickSlot(trick, index, 2, 'Comp', 'is-team-us', lastPlayedCardKey)}
+        ${renderTeamTrickSlot(trick, index, 1, 'Oeste', 'is-team-them', lastPlayedCardKey)}
+        ${renderTeamTrickSlot(trick, index, 3, 'Este', 'is-team-them', lastPlayedCardKey)}
+        ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+      </div>
+    </div>
+  `;
+}
+
+function formatPicaPicaDuelLine(
+  labelA: string,
+  labelB: string,
+  pts0: number,
+  pts1: number,
+): string {
+  if (pts0 > 0 && pts1 === 0) {
+    return `${labelA} vs ${labelB}: +${pts0} Nos`;
+  }
+  if (pts1 > 0 && pts0 === 0) {
+    return `${labelA} vs ${labelB}: +${pts1} Ellos`;
+  }
+  return `${labelA} vs ${labelB}: +${pts0} / +${pts1}`;
+}
+
 function renderHandOverCard(
   obs: PlayerObservation,
   breakdown: HandScoreBreakdown,
   tutorialCoach: TutorialCoachPrompt | null,
 ): string {
-  const winnerLabel = obs.handWinner === 0 ? '¡Ganaste la mano!' : 'Ganó la IA';
-  const lines = breakdown.details.length > 0 ? breakdown.details : ['Mano finalizada.'];
-  const detailsHtml = lines.map((line) => `<li>${line}</li>`).join('');
+  const isTeamMode = obs.config.playerCount > 2;
+  const winnerLabel =
+    obs.handWinner === 0
+      ? isTeamMode
+        ? '¡Ganamos la mano!'
+        : '¡Ganaste la mano!'
+      : isTeamMode
+        ? 'Ganó Ellos'
+        : 'Ganó la IA';
+
+  let detailsHtml: string;
+  if (obs.handMode === 'PICA_PICA' && obs.picaPica) {
+    const s = obs.picaPica.summaries;
+    const total0 = s[0].pointsTeam0 + s[1].pointsTeam0 + s[2].pointsTeam0;
+    const total1 = s[0].pointsTeam1 + s[1].pointsTeam1 + s[2].pointsTeam1;
+    const netLabel =
+      total0 >= total1
+        ? `Total Pica-Pica: +${total0} Nos · +${total1} Ellos`
+        : `Total Pica-Pica: +${total1} Ellos · +${total0} Nos`;
+    const picaLines = [
+      formatPicaPicaDuelLine('Vos', 'Rival 3', s[0].pointsTeam0, s[0].pointsTeam1),
+      formatPicaPicaDuelLine('Comp. 2', 'Rival 5', s[1].pointsTeam0, s[1].pointsTeam1),
+      formatPicaPicaDuelLine('Comp. 4', 'Rival 1', s[2].pointsTeam0, s[2].pointsTeam1),
+      netLabel,
+    ];
+    detailsHtml = `<ul class="hand-over-details pica-pica-summary" data-testid="pica-pica-summary">${picaLines
+      .map((line) => `<li>${line}</li>`)
+      .join('')}</ul>`;
+  } else {
+    const lines = breakdown.details.length > 0 ? breakdown.details : ['Mano finalizada.'];
+    detailsHtml = `<ul class="hand-over-details">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>`;
+  }
+
   const nextLabel = tutorialCoach?.isFinalHand ? 'Finalizar tutorial' : 'Siguiente mano';
   const highlightClass = tutorialCoach?.isHandOverStep ? 'is-tutorial-highlight' : '';
 
@@ -148,7 +319,7 @@ function renderHandOverCard(
     <section class="hand-over-card" data-testid="hand-over-card" aria-label="Resumen de la mano">
       <div class="hand-over-info">
         <div class="hand-over-title">${winnerLabel}</div>
-        <ul class="hand-over-details">${detailsHtml}</ul>
+        ${detailsHtml}
       </div>
       <button type="button" class="btn btn-cta hand-over-next-btn ${highlightClass}" data-testid="next-hand-btn">
         ${nextLabel}
@@ -187,9 +358,14 @@ function renderActionBar(
   }
 
   if (obs.activeSeatId !== 0) {
+    const waitingText = tutorialCoach
+      ? 'Turno del guía…'
+      : obs.config.playerCount > 2 && obs.activeSeatId !== null
+        ? `Turno de ${getSeatActorName(obs.activeSeatId, obs.config.playerCount)}…`
+        : 'Turno de la IA…';
     return `
       <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Acciones disponibles">
-        <span class="waiting-turn-pill">${tutorialCoach ? 'Turno del guía…' : 'Turno de la IA…'}</span>
+        <span class="waiting-turn-pill">${waitingText}</span>
       </div>
     `;
   }
@@ -289,6 +465,94 @@ function renderThinkingHtml(thinking: OpponentThinkingState, hasBubble: boolean)
   return `<div class="thinking-pill" data-testid="opponent-thinking" aria-label="El rival está pensando">${textHtml}${dots}</div>`;
 }
 
+function renderSignalsPopover(sentSignal: TeamSignalId | null): string {
+  const buttons = TEAM_SIGNAL_ORDER.map((id) => {
+    const spec = TEAM_SIGNAL_SPECS[id];
+    const selected = sentSignal === id;
+    return `
+      <button
+        type="button"
+        class="signal-option-btn ${selected ? 'is-selected' : ''}"
+        data-testid="signal-${id}"
+        data-signal-id="${id}"
+        role="menuitem"
+        title="${escapeHtml(spec.label)} — ${escapeHtml(spec.gesture)}"
+      >
+        <span class="signal-opt-short">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>
+        <span class="signal-opt-desc">${escapeHtml(spec.label)} · ${escapeHtml(spec.gesture)}</span>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <div class="signals-popover" data-testid="signals-popover" role="menu" aria-label="Señas al compañero">
+      <div class="signals-popover-title">Seña a Compañero</div>
+      <div class="signals-popover-grid">${buttons}</div>
+    </div>
+  `;
+}
+
+function renderSideSeatZone(
+  obs: PlayerObservation,
+  seatId: SeatId,
+  testId: string,
+  seatLabel: string,
+  bubble: SpeechBubble | null,
+  isThinking: boolean,
+  options?: {
+    readonly sidePos?: 'west' | 'east';
+    readonly isTeammate?: boolean;
+    readonly signals?: readonly TeamSignalId[];
+    readonly isDimmed?: boolean;
+  },
+): string {
+  const seat = obs.seats[seatId];
+  const cardsCount = seat?.cardsRemaining ?? 0;
+  const backsHtml = Array.from({ length: cardsCount }, () =>
+    `<div class="side-mini-card">${renderCardBackSvg()}</div>`,
+  ).join('');
+  const isTurn = obs.activeSeatId === seatId && obs.phase !== 'HAND_OVER' && obs.phase !== 'MATCH_OVER';
+  const sidePos = options?.sidePos ?? (seatId === 1 ? 'west' : 'east');
+  const isTeammate = options?.isTeammate ?? false;
+  const isDimmed = options?.isDimmed ?? false;
+  const signals = !isDimmed ? (options?.signals ?? []) : [];
+
+  const signalChipsHtml = signals
+    .map((sigId) => {
+      const spec = TEAM_SIGNAL_SPECS[sigId];
+      return `<span class="partner-signal-chip side-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>`;
+    })
+    .join('');
+
+  const bubbleHtml = bubble
+    ? `<div class="side-seat-bubble">${renderSpeechBubbleHtml(bubble, `seat-bubble-${seatId}`, isTeammate, false)}</div>`
+    : '';
+  const thinkingHtml =
+    !bubble && isThinking
+      ? '<div class="thinking-mini-pill side-thinking-pill" data-testid="opponent-thinking" aria-label="Pensando"><span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>'
+      : '';
+
+  return `
+    <aside
+      class="team-side-seat ${sidePos === 'west' ? 'is-west' : 'is-east'} ${isTeammate ? 'is-teammate' : ''} ${isDimmed ? 'is-pica-dimmed' : ''} ${isTurn ? 'is-active-turn' : ''}"
+      data-testid="${testId}"
+      aria-label="${seatLabel} (${isTeammate ? 'Compañero' : 'Rival'})"
+    >
+      <div class="side-seat-head">
+        <span class="team-dot ${isTeammate ? 'is-us' : 'is-them'}" aria-hidden="true"></span>
+        <span class="seat-name">${seatLabel}</span>
+        ${obs.manoSeatId === seatId && !isDimmed ? `<span class="mano-badge side-mano-badge" data-testid="mano-badge-${seatId}" title="Es mano">M</span>` : ''}
+      </div>
+      <div class="side-seat-cards" aria-label="Cartas de ${seatLabel}: ${cardsCount}">
+        ${backsHtml}
+      </div>
+      ${signalChipsHtml}
+      ${thinkingHtml}
+      ${bubbleHtml}
+    </aside>
+  `;
+}
+
 export function renderTableView(
   container: HTMLElement,
   obs: PlayerObservation,
@@ -307,7 +571,13 @@ export function renderTableView(
   opponentThinking: OpponentThinkingState = { active: false, text: null },
   tutorialCoach: TutorialCoachPrompt | null = null,
   showdownBanner: ShowdownBannerState | null = null,
+  teamState?: TeamTableUiState,
 ): void {
+  const isTeamMode = obs.config.playerCount > 2;
+  const isTeam2v2 = obs.config.playerCount === 4;
+  const isTeam3v3 = obs.config.playerCount === 6;
+  const isPicaPica = isTeam3v3 && obs.handMode === 'PICA_PICA';
+  const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
   const seatOpp = obs.seats[1];
   const oppBacks = Array.from({ length: seatOpp?.cardsRemaining ?? 0 }, () =>
     `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
@@ -364,8 +634,8 @@ export function renderTableView(
           .join('')
       : '<li class="log-item tone-neutral">Mano iniciada.</li>';
 
-  const compactScore = formatCompactScoreText(obs.teams, obs.config.targetScore);
-  const ultraCompactScore = formatUltraCompactScoreText(obs.teams);
+  const compactScore = formatCompactScoreText(obs.teams, obs.config.targetScore, teamNames);
+  const ultraCompactScore = formatUltraCompactScoreText(obs.teams, teamNames);
   const isOppBubbleFresh =
     oppBubble !== null && oppBubble.seq === animHints.freshOppBubbleSeq;
   const isPlayerBubbleFresh =
@@ -376,10 +646,232 @@ export function renderTableView(
     : '';
   const selfLabel = competitiveInfo ? escapeHtml(competitiveInfo.playerLabel) : 'Vos';
 
+  const sentSignal = !isPicaPica ? (teamState?.sentSignal ?? null) : null;
+  const partnerSignals = teamState?.partnerSignals ?? [];
+  const signalsOpen = Boolean(isTeamMode && !isPicaPica && teamState?.signalsPopoverOpen);
+
+  const signalsBtnHtml =
+    isTeamMode && !isPicaPica
+      ? `
+      <div class="signals-control-wrap">
+        <button
+          type="button"
+          class="signals-trigger-btn ${sentSignal ? 'has-sent-signal' : ''} ${signalsOpen ? 'is-open' : ''}"
+          data-testid="signals-btn"
+          aria-label="Enviar seña al compañero"
+          aria-expanded="${signalsOpen ? 'true' : 'false'}"
+          aria-haspopup="true"
+        >Señas</button>
+        ${signalsOpen ? renderSignalsPopover(sentSignal) : ''}
+      </div>
+    `
+      : '';
+
+  let topZoneHtml: string;
+  let feltStageHtml: string;
+  let playerBubbleHtml: string;
+
+  if (isTeam3v3) {
+    const northSeat = obs.seats[3];
+    const northBacks = Array.from({ length: northSeat?.cardsRemaining ?? 0 }, () =>
+      `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
+    ).join('');
+    const northBubble = teamState?.seatBubbles[3] ?? null;
+    const southBubble = teamState?.seatBubbles[0] ?? playerBubble;
+    const thinkingSeatId = teamState?.thinkingSeatId ?? null;
+    const bySeatSignals = teamState?.partnerSignalsBySeat ?? {};
+
+    topZoneHtml = `
+      <section
+        class="opponent-zone team-north-zone ${obs.activeSeatId === 3 ? 'is-active-turn' : ''}"
+        data-testid="seat-north"
+        aria-label="Zona de Rival 3 (Norte)"
+      >
+        <div class="player-tag">
+          <span class="team-dot is-them" aria-hidden="true"></span>
+          <span class="seat-name" data-testid="north-label">Rival 3</span>
+          ${obs.manoSeatId === 3 ? '<span class="mano-badge" data-testid="mano-badge-3">MANO</span>' : ''}
+        </div>
+        <div class="opp-cards" aria-label="Cartas de Rival 3: ${northSeat?.cardsRemaining ?? 0}">
+          ${northBacks}
+        </div>
+        <div class="bubble-slot">
+          ${
+            northBubble
+              ? renderSpeechBubbleHtml(northBubble, 'seat-bubble-3', false, false)
+              : ''
+          }
+          ${
+            !northBubble && thinkingSeatId === 3
+              ? renderThinkingHtml({ active: true, text: null }, false)
+              : ''
+          }
+        </div>
+      </section>
+    `;
+
+    const picaBannerHtml =
+      isPicaPica && obs.phase !== 'HAND_OVER' && !showdownBanner
+        ? '<div class="pica-pica-banner" data-testid="pica-pica-banner">Mano de Pica-Pica · Vos vs Rival 3</div>'
+        : '';
+
+    feltStageHtml = `
+      ${picaBannerHtml}
+      <div class="team-felt-stage is-six-stage">
+        <div class="team-side-col is-west-col">
+          ${renderSideSeatZone(obs, 2, 'seat-nw', 'Comp. 2', teamState?.seatBubbles[2] ?? null, thinkingSeatId === 2, {
+            sidePos: 'west',
+            isTeammate: true,
+            signals: bySeatSignals[2] ?? [],
+            isDimmed: isPicaPica,
+          })}
+          ${renderSideSeatZone(obs, 1, 'seat-sw', 'Rival 1', teamState?.seatBubbles[1] ?? null, thinkingSeatId === 1, {
+            sidePos: 'west',
+            isTeammate: false,
+            isDimmed: isPicaPica,
+          })}
+        </div>
+        <div class="team-center-tricks">
+          <div class="tricks-grid is-team-tricks ${isPicaPica ? 'is-pica-tricks' : 'is-hex-tricks'}" data-testid="tricks-grid">
+            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
+            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
+            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
+          </div>
+        </div>
+        <div class="team-side-col is-east-col">
+          ${renderSideSeatZone(obs, 4, 'seat-ne', 'Comp. 4', teamState?.seatBubbles[4] ?? null, thinkingSeatId === 4, {
+            sidePos: 'east',
+            isTeammate: true,
+            signals: bySeatSignals[4] ?? [],
+            isDimmed: isPicaPica,
+          })}
+          ${renderSideSeatZone(obs, 5, 'seat-se', 'Rival 5', teamState?.seatBubbles[5] ?? null, thinkingSeatId === 5, {
+            sidePos: 'east',
+            isTeammate: false,
+            isDimmed: isPicaPica,
+          })}
+        </div>
+      </div>
+    `;
+
+    playerBubbleHtml = southBubble
+      ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(southBubble, 'seat-bubble-0', true, false)}</div>`
+      : '';
+  } else if (isTeam2v2) {
+    const northSeat = obs.seats[2];
+    const northBacks = Array.from({ length: northSeat?.cardsRemaining ?? 0 }, () =>
+      `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
+    ).join('');
+    const northBubble = teamState?.seatBubbles[2] ?? null;
+    const westBubble = teamState?.seatBubbles[1] ?? null;
+    const eastBubble = teamState?.seatBubbles[3] ?? null;
+    const southBubble = teamState?.seatBubbles[0] ?? playerBubble;
+    const thinkingSeatId = teamState?.thinkingSeatId ?? null;
+
+    const partnerChipsHtml = partnerSignals
+      .map((sigId) => {
+        const spec = TEAM_SIGNAL_SPECS[sigId];
+        return `<span class="partner-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>`;
+      })
+      .join('');
+
+    topZoneHtml = `
+      <section
+        class="opponent-zone team-north-zone ${obs.activeSeatId === 2 ? 'is-active-turn' : ''}"
+        data-testid="seat-north"
+        aria-label="Zona de Compañero (Norte)"
+      >
+        <div class="player-tag">
+          <span class="team-dot is-us" aria-hidden="true"></span>
+          <span class="seat-name" data-testid="north-label">Compañero</span>
+          ${obs.manoSeatId === 2 ? '<span class="mano-badge" data-testid="mano-badge-2">MANO</span>' : ''}
+          ${partnerChipsHtml}
+        </div>
+        <div class="opp-cards" aria-label="Cartas de Compañero: ${northSeat?.cardsRemaining ?? 0}">
+          ${northBacks}
+        </div>
+        <div class="bubble-slot">
+          ${
+            northBubble
+              ? renderSpeechBubbleHtml(northBubble, 'seat-bubble-2', true, false)
+              : ''
+          }
+          ${
+            !northBubble && thinkingSeatId === 2
+              ? renderThinkingHtml({ active: true, text: null }, false)
+              : ''
+          }
+        </div>
+      </section>
+    `;
+
+    feltStageHtml = `
+      <div class="team-felt-stage">
+        ${renderSideSeatZone(obs, 1, 'seat-west', 'Oeste', westBubble, thinkingSeatId === 1)}
+        <div class="team-center-tricks">
+          <div class="tricks-grid is-team-tricks" data-testid="tricks-grid">
+            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+          </div>
+        </div>
+        ${renderSideSeatZone(obs, 3, 'seat-east', 'Este', eastBubble, thinkingSeatId === 3)}
+      </div>
+    `;
+
+    playerBubbleHtml = southBubble
+      ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(southBubble, 'seat-bubble-0', true, false)}</div>`
+      : '';
+  } else {
+    topZoneHtml = `
+      <section
+        class="opponent-zone ${obs.activeSeatId === 1 ? 'is-active-turn' : ''}"
+        data-testid="opponent-zone"
+        aria-label="Zona del rival"
+      >
+        <div class="player-tag">
+          ${modeBadgeHtml}
+          <span class="seat-name" data-testid="opponent-label">${escapeHtml(rivalLabel)}</span>
+          ${obs.manoSeatId === 1 ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
+        </div>
+        <div class="opp-cards" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">
+          ${oppBacks}
+        </div>
+        <div class="bubble-slot">
+          ${
+            oppBubble
+              ? renderSpeechBubbleHtml(oppBubble, 'opponent-bubble', false, isOppBubbleFresh)
+              : ''
+          }
+          ${renderThinkingHtml(opponentThinking, oppBubble !== null)}
+        </div>
+      </section>
+    `;
+
+    feltStageHtml = `
+      <div class="tricks-grid" data-testid="tricks-grid">
+        ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+        ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+        ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+      </div>
+    `;
+
+    playerBubbleHtml = playerBubble
+      ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(playerBubble, 'player-bubble', true, isPlayerBubbleFresh)}</div>`
+      : '';
+  }
+
+  const sentSignalChipHtml =
+    isTeamMode && !isPicaPica && sentSignal
+      ? `<span class="sent-signal-chip" data-testid="sent-signal-chip" title="Seña enviada: ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].label)} (${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].gesture)})">${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].icon)} ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].shortCard)}</span>`
+      : '';
+
   container.innerHTML = `
     <div
-      class="table-layout"
+      class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''}"
       data-testid="table-screen"
+      data-player-count="${obs.config.playerCount}"
+      data-hand-mode="${obs.handMode ?? 'REDONDO'}"
       data-ai-runtime="${aiRuntime}"
       data-persisted-seq="${persistedSeq}"
     >
@@ -399,6 +891,7 @@ export function renderTableView(
             <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${getTrucoStakeBadge(obs)}</span>
           </div>
           <div class="top-bar-actions">
+            ${signalsBtnHtml}
             <button
               type="button"
               class="icon-btn ${soundEnabled ? '' : 'is-muted'}"
@@ -424,28 +917,7 @@ export function renderTableView(
           </div>
         </header>
 
-        <section
-          class="opponent-zone ${obs.activeSeatId === 1 ? 'is-active-turn' : ''}"
-          data-testid="opponent-zone"
-          aria-label="Zona del rival"
-        >
-          <div class="player-tag">
-            ${modeBadgeHtml}
-            <span class="seat-name" data-testid="opponent-label">${escapeHtml(rivalLabel)}</span>
-            ${obs.manoSeatId === 1 ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
-          </div>
-          <div class="opp-cards" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">
-            ${oppBacks}
-          </div>
-          <div class="bubble-slot">
-            ${
-              oppBubble
-                ? renderSpeechBubbleHtml(oppBubble, 'opponent-bubble', false, isOppBubbleFresh)
-                : ''
-            }
-            ${renderThinkingHtml(opponentThinking, oppBubble !== null)}
-          </div>
-        </section>
+        ${topZoneHtml}
 
         <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''}" data-testid="table-felt">
           ${renderOfflineBadge(isOffline)}
@@ -459,16 +931,8 @@ export function renderTableView(
                 ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`
                 : ''
           }
-          <div class="tricks-grid" data-testid="tricks-grid">
-            ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-            ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-            ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-          </div>
-          ${
-            playerBubble
-              ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(playerBubble, 'player-bubble', true, isPlayerBubbleFresh)}</div>`
-              : ''
-          }
+          ${feltStageHtml}
+          ${playerBubbleHtml}
         </main>
 
         <section class="controls-band" aria-label="Controles de juego">
@@ -485,8 +949,10 @@ export function renderTableView(
           aria-label="Tu mano"
         >
           <div class="player-tag self-tag">
+            ${isTeamMode ? '<span class="team-dot is-us" aria-hidden="true"></span>' : ''}
             <span class="seat-name">${selfLabel}</span>
             ${obs.manoSeatId === 0 ? '<span class="mano-badge" data-testid="mano-badge-you">MANO</span>' : ''}
+            ${sentSignalChipHtml}
           </div>
           <div
             class="player-hand ${isAuctionAwaitingPlayer ? 'is-cards-dimmed' : ''}"
@@ -500,7 +966,7 @@ export function renderTableView(
       <aside class="desktop-sidebar" data-testid="desktop-sidebar" aria-label="Tanteador e historial">
         <div class="sidebar-card">
           <h2 class="sidebar-title">Tanteador (${obs.config.targetScore} pts)</h2>
-          ${renderScoreboardPanel(obs.teams, obs.config.targetScore, animHints.prevScores)}
+          ${renderScoreboardPanel(obs.teams, obs.config.targetScore, animHints.prevScores, teamNames)}
         </div>
         <div class="sidebar-card sidebar-log-card">
           <h2 class="sidebar-title">Mano ${obs.handNumber}</h2>
@@ -512,6 +978,19 @@ export function renderTableView(
 
   container.querySelector('[data-testid="compact-score-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenScoreboard();
+  });
+  container.querySelector('[data-testid="signals-btn"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    callbacks.onToggleSignalsPopover?.();
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-signal-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sig = btn.dataset.signalId as TeamSignalId | undefined;
+      if (sig) {
+        callbacks.onSendTeamSignal?.(sig);
+      }
+    });
   });
   container.querySelector('[data-testid="quick-mute-btn"]')?.addEventListener('click', () => {
     callbacks.onToggleMute();
@@ -536,6 +1015,10 @@ export function renderTableView(
     });
     container.querySelector('[data-testid="showdown-skip-hint"]')?.addEventListener('click', () => {
       callbacks.onSkipShowdown?.();
+    });
+  } else if (signalsOpen) {
+    container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', () => {
+      callbacks.onToggleSignalsPopover?.();
     });
   }
 

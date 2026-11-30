@@ -46,7 +46,7 @@ function validateRulesConfig(raw: unknown): RulesConfig | null {
     typeof raw.mazoPrimeraValeDos !== 'boolean' ||
     !isFlorScoringMode(raw.florScoringMode) ||
     typeof raw.allowTrucoOnFourInThird !== 'boolean' ||
-    raw.playerCount !== 2
+    (raw.playerCount !== 2 && raw.playerCount !== 4 && raw.playerCount !== 6)
   ) {
     return null;
   }
@@ -57,7 +57,7 @@ function validateRulesConfig(raw: unknown): RulesConfig | null {
     mazoPrimeraValeDos: raw.mazoPrimeraValeDos,
     florScoringMode: raw.florScoringMode,
     allowTrucoOnFourInThird: raw.allowTrucoOnFourInThird,
-    playerCount: 2,
+    playerCount: raw.playerCount,
   };
 }
 

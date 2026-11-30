@@ -59,6 +59,7 @@ export interface ModalCallbacks {
   readonly onClose: () => void;
   readonly onChangeDifficulty?: (difficulty: DifficultyId) => void;
   readonly onChangeQuickTarget?: (targetScore: 15 | 30) => void;
+  readonly onChangeQuickPlayerCount?: (playerCount: 2 | 4 | 6) => void;
   readonly onStartQuickMatch?: () => void;
   readonly onOpenSettingsFromQuick?: () => void;
   readonly onToggleHighContrast: () => void;
@@ -414,6 +415,8 @@ export function renderSettingsBody(
 
 function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEntry[]): string {
   const handLogs = logs.filter((entry) => entry.handNumber === obs.handNumber);
+  const teamNames: readonly [string, string] =
+    obs.config.playerCount > 2 ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
   const logHtml =
     handLogs.length > 0
       ? handLogs
@@ -425,7 +428,7 @@ function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEnt
 
   return `
     <div class="scoreboard-modal-body">
-      ${renderScoreboardPanel(obs.teams, obs.config.targetScore)}
+      ${renderScoreboardPanel(obs.teams, obs.config.targetScore, undefined, teamNames)}
       <div class="hand-log-block">
         <h3>Mano ${obs.handNumber}</h3>
         <ul class="hand-log-list">${logHtml}</ul>
@@ -455,6 +458,7 @@ function renderQuickMatchModalBody(
   settings: UiSettings,
   config: RulesConfig,
   quickTargetScore: 15 | 30,
+  quickPlayerCount: 2 | 4 | 6 = 2,
 ): string {
   const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
     const spec = DIFFICULTY_SPECS[id];
@@ -468,6 +472,30 @@ function renderQuickMatchModalBody(
 
   return `
     <div class="quick-modal-body" data-testid="quick-match-modal-body">
+      <fieldset class="setup-field">
+        <legend>Modalidad</legend>
+        <div class="segmented" role="group" aria-label="Modalidad de Partida Rápida">
+          <button
+            type="button"
+            class="seg-btn ${quickPlayerCount === 2 ? 'is-selected' : ''}"
+            data-testid="mode-1v1"
+            aria-pressed="${quickPlayerCount === 2 ? 'true' : 'false'}"
+          >1 vs 1</button>
+          <button
+            type="button"
+            class="seg-btn ${quickPlayerCount === 4 ? 'is-selected' : ''}"
+            data-testid="mode-2v2"
+            aria-pressed="${quickPlayerCount === 4 ? 'true' : 'false'}"
+          >2 vs 2</button>
+          <button
+            type="button"
+            class="seg-btn ${quickPlayerCount === 6 ? 'is-selected' : ''}"
+            data-testid="mode-3v3"
+            aria-pressed="${quickPlayerCount === 6 ? 'true' : 'false'}"
+          >3 vs 3</button>
+        </div>
+      </fieldset>
+
       <div class="setup-field">
         <label for="quick-difficulty-select">Dificultad</label>
         <select
@@ -791,6 +819,7 @@ export function renderModal(
   quickTargetScore: 15 | 30 = config.targetScore,
   league?: LeagueState,
   profileStack: readonly string[] = [],
+  quickPlayerCount: 2 | 4 | 6 = 2,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -805,7 +834,7 @@ export function renderModal(
   switch (modal) {
     case 'quick_match':
       title = 'Partida Rápida';
-      body = renderQuickMatchModalBody(settings, config, quickTargetScore);
+      body = renderQuickMatchModalBody(settings, config, quickTargetScore, quickPlayerCount);
       sizeClass = 'modal-sm';
       break;
     case 'player_profile': {
@@ -892,6 +921,15 @@ export function renderModal(
   closeBtn?.addEventListener('click', () => callbacks.onClose());
 
   if (modal === 'quick_match') {
+    container.querySelector('[data-testid="mode-1v1"]')?.addEventListener('click', () => {
+      callbacks.onChangeQuickPlayerCount?.(2);
+    });
+    container.querySelector('[data-testid="mode-2v2"]')?.addEventListener('click', () => {
+      callbacks.onChangeQuickPlayerCount?.(4);
+    });
+    container.querySelector('[data-testid="mode-3v3"]')?.addEventListener('click', () => {
+      callbacks.onChangeQuickPlayerCount?.(6);
+    });
     container
       .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
       ?.addEventListener('change', (e) => {

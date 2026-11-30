@@ -11,6 +11,7 @@ import { chooseHeuristicAction, evaluateObservation } from './evaluator.js';
 import { runIsmcts } from './ismcts.js';
 import { buildOpponentModel } from './opponent-model.js';
 import { resolveEffectivePersonality } from './personalities.js';
+import { decideTeamAction } from './team-ai.js';
 import { AiAgent, AiAgentConfig, AiTurnContext } from './types.js';
 
 function nowMs(): number {
@@ -63,6 +64,14 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
         regimeSeed,
       );
       const evalData = evaluateObservation(observation);
+
+      if (observation.config.playerCount > 2) {
+        const teamChoice = decideTeamAction(observation, context, spec, profile);
+        if (isLegalAction(observation, teamChoice)) {
+          return teamChoice;
+        }
+        return legal[0]!;
+      }
 
       let chosen: Action | null = null;
 

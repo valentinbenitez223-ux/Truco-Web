@@ -78,10 +78,23 @@ export function renderMatchOverView(
   rivalClosingQuote: string | null = null,
 ): void {
   const playerWon = obs.matchWinner === 0;
-  const rivalTitle = competitionReport ? escapeHtml(competitionReport.opponentName) : 'la IA';
-  const headline = playerWon ? '¡Ganaste la partida!' : `Ganó ${rivalTitle}`;
+  const isTeamMode = obs.config.playerCount > 2;
+  const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
+  const rivalTitle = competitionReport ? escapeHtml(competitionReport.opponentName) : isTeamMode ? 'el equipo rival' : 'la IA';
+  const headline = playerWon
+    ? isTeamMode
+      ? '¡Ganamos la partida!'
+      : '¡Ganaste la partida!'
+    : `Ganó ${rivalTitle}`;
+  const modeKickerTag =
+    obs.config.playerCount === 6
+      ? '3 vs 3 · '
+      : obs.config.playerCount === 4
+        ? '2 vs 2 · '
+        : '';
   const youScore = obs.teams[0].score;
   const botScore = obs.teams[1].score;
+  const rightScoreName = competitionReport ? escapeHtml(competitionReport.opponentName) : teamNames[1];
 
   const actionsHtml =
     competitionReport?.mode === 'tournament'
@@ -126,10 +139,10 @@ export function renderMatchOverView(
       ${playerWon ? renderVictoryConfetti() : ''}
       <div class="match-over-card ${playerWon ? 'is-win' : 'is-loss'}">
         <header class="match-over-header">
-          <div class="match-over-kicker">Partida a ${obs.config.targetScore} puntos · ${breakdown.handsPlayed} manos</div>
+          <div class="match-over-kicker">Partida a ${obs.config.targetScore} puntos · ${modeKickerTag}${breakdown.handsPlayed} manos</div>
           <h1>${headline}</h1>
           <div class="match-over-score" data-testid="final-score">
-            Vos <strong>${youScore}</strong> — <strong>${botScore}</strong> ${competitionReport ? escapeHtml(competitionReport.opponentName) : 'IA'}
+            ${teamNames[0]} <strong>${youScore}</strong> — <strong>${botScore}</strong> ${rightScoreName}
           </div>
           ${
             rivalClosingQuote
@@ -141,7 +154,7 @@ export function renderMatchOverView(
         ${competitionReport ? renderCompetitiveBanner(competitionReport) : ''}
 
         <div class="match-over-board">
-          ${renderScoreboardPanel(obs.teams, obs.config.targetScore)}
+          ${renderScoreboardPanel(obs.teams, obs.config.targetScore, undefined, teamNames)}
         </div>
 
         <section class="match-breakdown" aria-label="Desglose de puntos">
@@ -150,8 +163,8 @@ export function renderMatchOverView(
             <thead>
               <tr>
                 <th>Rubro</th>
-                <th>Vos</th>
-                <th>IA</th>
+                <th>${teamNames[0]}</th>
+                <th>${teamNames[1]}</th>
               </tr>
             </thead>
             <tbody>

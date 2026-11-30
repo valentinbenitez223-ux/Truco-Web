@@ -31,6 +31,25 @@ export type PersonalityId =
 
 export type AiRuntimeMode = 'worker' | 'fallback';
 
+export type TeamSignalId =
+  | 'ancho_espada'
+  | 'ancho_basto'
+  | 'siete_espada'
+  | 'siete_oro'
+  | 'tres'
+  | 'dos'
+  | 'ciego'
+  | 'buen_envido';
+
+export interface TeamSignalSpec {
+  readonly id: TeamSignalId;
+  readonly label: string;
+  readonly shortCard: string;
+  readonly gesture: string;
+  readonly partnerPhrase: string;
+  readonly icon: string;
+}
+
 export interface AiAgentConfig {
   readonly difficulty: DifficultyId;
   readonly personality: PersonalityId;
@@ -319,6 +338,7 @@ export interface AiTurnContext {
   readonly seed: number;
   readonly matchHistoryEvents: readonly PublicAiEvent[];
   readonly deadlineMs?: number;
+  readonly partnerSignals?: readonly TeamSignalId[];
 }
 
 export interface AiAgent {
@@ -369,6 +389,7 @@ export type AiWorkerRequest = {
   readonly config: AiAgentConfig;
   readonly matchHistoryEvents: readonly PublicAiEvent[];
   readonly seed: number;
+  readonly partnerSignals?: readonly TeamSignalId[];
 };
 
 export type AiWorkerResponse =

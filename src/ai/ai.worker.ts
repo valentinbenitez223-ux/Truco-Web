@@ -36,6 +36,7 @@ workerScope.onmessage = (event: MessageEvent<AiWorkerRequest>): void => {
     const action = agent.decide(msg.observation, {
       seed: msg.seed,
       matchHistoryEvents: msg.matchHistoryEvents,
+      partnerSignals: msg.partnerSignals,
     });
     const elapsedMs = performance.now() - t0;
     workerScope.postMessage({

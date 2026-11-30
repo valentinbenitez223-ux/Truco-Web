@@ -1,5 +1,5 @@
 import { MatchPhase } from '../engine/index.js';
-import { isDifficultyId, isPersonalityId } from '../ai/index.js';
+import { isDifficultyId, isPersonalityId, isTeamSignalId } from '../ai/index.js';
 import { isValidActiveMatchContext } from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
 import { isBotSpeed, isFaltaEnvidoMode, isFlorScoringMode } from './preferences.js';
@@ -76,7 +76,7 @@ function isValidMatchState(raw: unknown): boolean {
     typeof raw.config.mazoPrimeraValeDos !== 'boolean' ||
     !isFlorScoringMode(raw.config.florScoringMode) ||
     typeof raw.config.allowTrucoOnFourInThird !== 'boolean' ||
-    raw.config.playerCount !== 2
+    (raw.config.playerCount !== 2 && raw.config.playerCount !== 4 && raw.config.playerCount !== 6)
   ) {
     return false;
   }
@@ -102,7 +102,7 @@ function isValidMatchState(raw: unknown): boolean {
       return false;
     }
   }
-  if (!Array.isArray(raw.seats) || raw.seats.length !== 2) {
+  if (!Array.isArray(raw.seats) || raw.seats.length !== raw.config.playerCount) {
     return false;
   }
   for (const seat of raw.seats) {
@@ -189,6 +189,25 @@ export function isValidActiveMatchSnapshot(raw: unknown): raw is ActiveMatchSnap
   }
   if (raw.matchContext !== undefined && !isValidActiveMatchContext(raw.matchContext)) {
     return false;
+  }
+  if (raw.teamSignals !== undefined) {
+    if (!Array.isArray(raw.teamSignals)) {
+      return false;
+    }
+    for (const sig of raw.teamSignals) {
+      if (
+        !isRecord(sig) ||
+        typeof sig.seatId !== 'number' ||
+        !Number.isInteger(sig.seatId) ||
+        (sig.teamId !== 0 && sig.teamId !== 1) ||
+        typeof sig.signal !== 'string' ||
+        !isTeamSignalId(sig.signal) ||
+        typeof sig.handNumber !== 'number' ||
+        typeof sig.seq !== 'number'
+      ) {
+        return false;
+      }
+    }
   }
   return true;
 }

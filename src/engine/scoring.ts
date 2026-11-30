@@ -11,6 +11,9 @@ export function calculateFaltaEnvidoPoints(
   scores: readonly [number, number],
   config: RulesConfig,
 ): number {
+  if (config.isPicaPicaDuel === true) {
+    return 6;
+  }
   const maxS = Math.max(scores[0], scores[1]);
   if (config.targetScore === 15) {
     return Math.max(0, 15 - maxS);
@@ -53,6 +56,35 @@ export function awardPoints(
 
 export function getNextSeat(seatId: SeatId, seatCount: number): SeatId {
   return (seatId + 1) % seatCount;
+}
+
+/**
+ * Returns true if `seatId` is one of the two Pies (last player per team to act).
+ * In 1v1 (`seatCount === 2`), both seats are Pie; in 2v2 (`seatCount === 4`),
+ * offsets 2 and 3 from Mano are the two Pies.
+ */
+export function isTeamPie(seatId: SeatId, manoSeatId: SeatId, seatCount: number): boolean {
+  const offset = (seatId - manoSeatId + seatCount) % seatCount;
+  return offset >= seatCount - 2;
+}
+
+export function getOpposingTeamPieSeat(
+  callerSeatId: SeatId,
+  manoSeatId: SeatId,
+  seats: readonly SeatState[],
+): SeatId {
+  const caller = getSeatById(seats, callerSeatId);
+  for (let offset = 1; offset < seats.length; offset += 1) {
+    const candidateId = (callerSeatId + offset) % seats.length;
+    const candidate = getSeatById(seats, candidateId);
+    if (
+      candidate.teamId !== caller.teamId &&
+      isTeamPie(candidate.seatId, manoSeatId, seats.length)
+    ) {
+      return candidateId;
+    }
+  }
+  return getOpposingSeat(callerSeatId, seats);
 }
 
 export function getOpposingTeam(teamId: TeamId): TeamId {

@@ -11,5 +11,6 @@ export * from './fast-sim.js';
 export * from './envido-solver.js';
 export * from './endgame-solver.js';
 export * from './ismcts.js';
+export * from './team-ai.js';
 export * from './agent.js';
 export * from './worker-client.js';

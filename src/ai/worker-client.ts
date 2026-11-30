@@ -6,6 +6,7 @@ import {
   AiWorkerRequest,
   AiWorkerResponse,
   PublicAiEvent,
+  TeamSignalId,
 } from './types.js';
 
 export interface AiDecisionResult {
@@ -20,6 +21,7 @@ interface PendingRequest {
   readonly config: AiAgentConfig;
   readonly matchHistoryEvents: readonly PublicAiEvent[];
   readonly seed: number;
+  readonly partnerSignals?: readonly TeamSignalId[];
   readonly timeoutId: number;
   readonly resolve: (result: AiDecisionResult | null) => void;
 }
@@ -93,6 +95,7 @@ export class AiWorkerClient {
       req.config,
       req.matchHistoryEvents,
       req.seed,
+      req.partnerSignals,
     );
     req.resolve(action);
   }
@@ -113,6 +116,7 @@ export class AiWorkerClient {
         req.config,
         req.matchHistoryEvents,
         req.seed,
+        req.partnerSignals,
       );
       req.resolve(res);
     }
@@ -123,10 +127,11 @@ export class AiWorkerClient {
     config: AiAgentConfig,
     matchHistoryEvents: readonly PublicAiEvent[],
     seed: number,
+    partnerSignals?: readonly TeamSignalId[],
   ): AiDecisionResult {
     const t0 = performance.now();
     const agent = createAiAgent(config);
-    const action = agent.decide(observation, { seed, matchHistoryEvents });
+    const action = agent.decide(observation, { seed, matchHistoryEvents, partnerSignals });
     const elapsedMs = performance.now() - t0;
     return { action, elapsedMs, runtime: 'fallback' };
   }
@@ -145,12 +150,13 @@ export class AiWorkerClient {
     config: AiAgentConfig,
     matchHistoryEvents: readonly PublicAiEvent[],
     seed: number,
+    partnerSignals?: readonly TeamSignalId[],
   ): Promise<AiDecisionResult | null> {
     this.cancelPending();
 
     if (!this.worker || this.runtimeMode === 'fallback') {
       return Promise.resolve(
-        this.runSyncFallback(observation, config, matchHistoryEvents, seed),
+        this.runSyncFallback(observation, config, matchHistoryEvents, seed, partnerSignals),
       );
     }
 
@@ -170,6 +176,7 @@ export class AiWorkerClient {
         config,
         matchHistoryEvents,
         seed,
+        partnerSignals,
         timeoutId,
         resolve,
       };
@@ -181,6 +188,7 @@ export class AiWorkerClient {
         config,
         matchHistoryEvents,
         seed,
+        partnerSignals,
       };
 
       try {

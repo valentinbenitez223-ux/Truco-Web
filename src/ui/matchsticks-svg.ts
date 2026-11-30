@@ -115,6 +115,7 @@ export function renderScoreboardPanel(
   teams: readonly [TeamState, TeamState],
   targetScore: 15 | 30,
   prevScores?: readonly [number, number],
+  teamNames: readonly [string, string] = ['Vos', 'IA'],
 ): string {
   const you = teams[0].score;
   const bot = teams[1].score;
@@ -122,14 +123,14 @@ export function renderScoreboardPanel(
   return `
     <div class="scoreboard-panel" data-testid="scoreboard-panel">
       <div class="scoreboard-col">
-        <div class="scoreboard-team-name">Vos</div>
+        <div class="scoreboard-team-name">${teamNames[0]}</div>
         <div class="scoreboard-numeric" data-testid="score-team-0">${you}</div>
         <div class="scoreboard-sub">${getZoneCaption(you, targetScore)}</div>
         ${renderMatchsticksColumnSvg(you, targetScore, prevScores?.[0])}
       </div>
       <div class="scoreboard-divider" aria-hidden="true"></div>
       <div class="scoreboard-col">
-        <div class="scoreboard-team-name">IA</div>
+        <div class="scoreboard-team-name">${teamNames[1]}</div>
         <div class="scoreboard-numeric" data-testid="score-team-1">${bot}</div>
         <div class="scoreboard-sub">${getZoneCaption(bot, targetScore)}</div>
         ${renderMatchsticksColumnSvg(bot, targetScore, prevScores?.[1])}
@@ -144,22 +145,27 @@ export function renderScoreboardPanel(
 export function formatCompactScoreText(
   teams: readonly [TeamState, TeamState],
   targetScore: 15 | 30,
+  teamNames: readonly [string, string] = ['Vos', 'IA'],
 ): string {
   const you = teams[0].score;
   const bot = teams[1].score;
+  const base = `${teamNames[0]} ${you} · ${teamNames[1]} ${bot}`;
   if (targetScore === 15) {
-    return `Vos ${you} · IA ${bot} / 15`;
+    return `${base} / 15`;
   }
   const maxScore = Math.max(you, bot);
   if (maxScore >= 15) {
-    return `Vos ${you} · IA ${bot} — ${maxScore - 15} buenas`;
+    return `${base} — ${maxScore - 15} buenas`;
   }
-  return `Vos ${you} · IA ${bot} — malas`;
+  return `${base} — malas`;
 }
 
 /**
  * Formats ultra-compact score label for narrow viewports (< 400px).
  */
-export function formatUltraCompactScoreText(teams: readonly [TeamState, TeamState]): string {
-  return `Vos ${teams[0].score} · IA ${teams[1].score}`;
+export function formatUltraCompactScoreText(
+  teams: readonly [TeamState, TeamState],
+  teamNames: readonly [string, string] = ['Vos', 'IA'],
+): string {
+  return `${teamNames[0]} ${teams[0].score} · ${teamNames[1]} ${teams[1].score}`;
 }

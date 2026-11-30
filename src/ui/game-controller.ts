@@ -8,13 +8,16 @@ import {
   MatchState,
   PlayerObservation,
   RulesConfig,
+  SeatId,
   toPlayerObservation,
 } from '../engine/index.js';
 import {
   AiWorkerClient,
+  computePartnerInitialSignals,
   getDifficultySpec,
   getPersonalitySpec,
   PERSONALITY_ORDER,
+  TEAM_SIGNAL_SPECS,
   toPublicAiEvents,
 } from '../ai/index.js';
 import {
@@ -22,6 +25,7 @@ import {
   DifficultyId,
   PersonalityId,
   PublicAiEvent,
+  TeamSignalId,
 } from '../ai/types.js';
 import { SoundEngine } from '../audio/sound-engine.js';
 import {
@@ -58,6 +62,7 @@ import {
   saveActiveTournament,
   saveLeagueState,
   savePreferences,
+  SnapshotTeamSignal,
   StatsSummary,
   STORAGE_SCHEMA_VERSION,
   triggerBackupDownload,
@@ -113,7 +118,12 @@ import {
   renderSettingsView,
   renderTournamentsView,
 } from './setup-view.js';
-import { renderTableView, TableCompetitiveInfo } from './table-view.js';
+import {
+  renderTableView,
+  SeatBubblesMap,
+  TableCompetitiveInfo,
+  TeamTableUiState,
+} from './table-view.js';
 import { renderTournamentView } from './tournament-view.js';
 import {
   AcademyTab,
@@ -191,6 +201,7 @@ function generateMatchId(seed: number): string {
 interface ShowdownBeat {
   readonly oppBubble: SpeechBubble | null;
   readonly playerBubble: SpeechBubble | null;
+  readonly seatBubbles?: SeatBubblesMap;
   readonly summaryBanner: ShowdownBannerState | null;
   readonly callout: CalloutCue | null;
   readonly showNewScore: boolean;
@@ -232,6 +243,7 @@ export class GameController {
   private returnScreen: ScreenId = 'setup';
   private returnToQuickModal = false;
   private quickMatchTargetScore: 15 | 30;
+  private quickMatchPlayerCount: 2 | 4 | 6 = 2;
   private activeModal: ActiveModal = 'none';
   private profileStack: string[] = [];
   private focusBeforeModal: HTMLElement | null = null;
@@ -293,6 +305,10 @@ export class GameController {
   private eventLogs: EventLogEntry[] = [];
   private oppBubble: SpeechBubble | null = null;
   private playerBubble: SpeechBubble | null = null;
+  private seatBubbles: Partial<Record<SeatId, SpeechBubble>> = {};
+  private teamSignals: SnapshotTeamSignal[] = [];
+  private signalsPopoverOpen = false;
+  private botThinkingSeatId: SeatId | null = null;
   private handBreakdown: HandScoreBreakdown = createEmptyHandBreakdown();
   private matchBreakdown: MatchScoreBreakdown = createEmptyMatchBreakdown();
 
@@ -526,6 +542,7 @@ export class GameController {
       aiTurnCounter: this.aiTurnCounter,
       matchSeed: this.lastUsedSeed ?? 1,
       matchContext: this.activeMatchContext,
+      teamSignals: this.teamSignals.length > 0 ? this.teamSignals.slice() : undefined,
     };
   }
 
@@ -638,7 +655,7 @@ export class GameController {
       playerScore: finalState.teams[0].score,
       aiScore: finalState.teams[1].score,
       winner: finalState.matchWinner,
-      rules: { ...finalState.config, playerCount: 2 },
+      rules: { ...finalState.config },
       handsPlayed: this.matchBreakdown.handsPlayed,
       pointsByCategory: computePlayerPointsByCategory(this.matchBreakdown),
     };
@@ -681,9 +698,20 @@ export class GameController {
       difficulty: snapshot.rival.difficulty,
       personality: snapshot.rival.personality,
     };
+    this.teamSignals = snapshot.teamSignals ? snapshot.teamSignals.slice() : [];
+    this.seatBubbles = {};
+    this.signalsPopoverOpen = false;
+    this.botThinkingSeatId = null;
 
     if (this.activeMatchContext.mode === 'quick') {
       this.config = { ...snapshot.matchState.config, playerCount: 2 };
+      this.quickMatchPlayerCount =
+        snapshot.matchState.config.playerCount === 6
+          ? 6
+          : snapshot.matchState.config.playerCount === 4
+            ? 4
+            : 2;
+      this.quickMatchTargetScore = snapshot.matchState.config.targetScore;
       this.settings = {
         ...this.settings,
         difficulty: snapshot.rival.difficulty,
@@ -691,6 +719,7 @@ export class GameController {
         speed: snapshot.rival.speed,
       };
     } else {
+      this.quickMatchPlayerCount = 2;
       this.settings = {
         ...this.settings,
         speed: snapshot.rival.speed,
@@ -762,6 +791,7 @@ export class GameController {
     this.activeShowdown = null;
     this.cancelBubbleTimers();
     this.opponentThinking = { active: false, text: null };
+    this.botThinkingSeatId = null;
     this.pendingBotPacing = null;
   }
 
@@ -970,6 +1000,123 @@ export class GameController {
     return s;
   }
 
+  private emitInitialTeamSignalsForHand(state: MatchState): void {
+    this.teamSignals = [];
+    this.signalsPopoverOpen = false;
+    if (state.config.playerCount <= 2 || state.handMode === 'PICA_PICA') {
+      return;
+    }
+    const aiSeats = state.config.playerCount === 6 ? [1, 2, 3, 4, 5] : [1, 2, 3];
+    const nextSignals: SnapshotTeamSignal[] = [];
+    // Strictly Zero-Cheating: each AI seat inspects ONLY its own hand to signal teammates.
+    for (const emitterSeat of aiSeats) {
+      const obs = toPlayerObservation(state, emitterSeat);
+      const teamId = (emitterSeat % 2) as 0 | 1;
+      const seed =
+        ((this.lastUsedSeed ?? 1) ^ Math.imul(state.handNumber, 0x9e3779b1) ^ Math.imul(emitterSeat, 0x85ebca6b)) >>> 0;
+      const signals = computePartnerInitialSignals(obs.myHand, state.config, seed);
+      for (const signal of signals) {
+        this.eventSeq.value += 1;
+        nextSignals.push({
+          seatId: emitterSeat,
+          teamId,
+          signal,
+          handNumber: state.handNumber,
+          seq: this.eventSeq.value,
+        });
+      }
+    }
+    this.teamSignals = nextSignals;
+  }
+
+  private handleHumanTeamSignal(signal: TeamSignalId): void {
+    if (
+      !this.matchState ||
+      this.matchState.config.playerCount <= 2 ||
+      this.matchState.handMode === 'PICA_PICA'
+    ) {
+      return;
+    }
+    const currentHand = this.matchState.handNumber;
+    const kept = this.teamSignals.filter(
+      (entry) => !(entry.handNumber === currentHand && entry.seatId === 0),
+    );
+    this.eventSeq.value += 1;
+    this.teamSignals = [
+      ...kept,
+      { seatId: 0, teamId: 0, signal, handNumber: currentHand, seq: this.eventSeq.value },
+    ];
+    this.signalsPopoverOpen = false;
+    this.eventSeq.value += 1;
+    const spec = TEAM_SIGNAL_SPECS[signal];
+    const targetText =
+      this.matchState.config.playerCount === 6 ? 'tus compañeros' : 'Compañero';
+    this.eventLogs = [
+      ...this.eventLogs,
+      {
+        id: this.eventSeq.value,
+        handNumber: currentHand,
+        text: `Enviaste seña a ${targetText}: ${spec.label} (${spec.gesture}).`,
+        tone: 'neutral',
+      },
+    ];
+    this.render();
+    this.enqueuePersistSnapshot(true);
+  }
+
+  private getPartnerSignalsForBot(seatId: SeatId): readonly TeamSignalId[] {
+    if (
+      !this.matchState ||
+      this.matchState.config.playerCount <= 2 ||
+      this.matchState.handMode === 'PICA_PICA'
+    ) {
+      return [];
+    }
+    const myTeam = (seatId % 2) as 0 | 1;
+    const currentHand = this.matchState.handNumber;
+    return this.teamSignals
+      .filter(
+        (entry) =>
+          entry.handNumber === currentHand &&
+          entry.teamId === myTeam &&
+          entry.seatId !== seatId,
+      )
+      .map((entry) => entry.signal);
+  }
+
+  private buildTeamTableUiState(): TeamTableUiState | undefined {
+    if (!this.matchState || this.matchState.config.playerCount <= 2) {
+      return undefined;
+    }
+    const currentHand = this.matchState.handNumber;
+    const seat2Signals = this.teamSignals
+      .filter((entry) => entry.handNumber === currentHand && entry.seatId === 2)
+      .map((entry) => entry.signal);
+    const seat4Signals = this.teamSignals
+      .filter((entry) => entry.handNumber === currentHand && entry.seatId === 4)
+      .map((entry) => entry.signal);
+    const partnerSignals =
+      this.matchState.config.playerCount === 6
+        ? [...seat2Signals, ...seat4Signals]
+        : seat2Signals;
+    const humanSignals = this.teamSignals.filter(
+      (entry) => entry.handNumber === currentHand && entry.seatId === 0,
+    );
+    const sentSignal = humanSignals[humanSignals.length - 1]?.signal ?? null;
+
+    return {
+      seatBubbles: this.seatBubbles,
+      partnerSignals,
+      partnerSignalsBySeat: {
+        2: seat2Signals,
+        4: seat4Signals,
+      },
+      sentSignal,
+      thinkingSeatId: this.botThinkingSeatId,
+      signalsPopoverOpen: this.signalsPopoverOpen,
+    };
+  }
+
   private launchTableMatch(
     rules: RulesConfig,
     aiDifficulty: DifficultyId,
@@ -979,8 +1126,12 @@ export class GameController {
     this.clearTimers();
     this.turnGeneration += 1;
 
+    const effectiveRules: RulesConfig = {
+      ...rules,
+      playerCount: rules.playerCount === 6 ? 6 : rules.playerCount === 4 ? 4 : 2,
+    };
     const seed = this.nextMatchSeed();
-    const { state, events } = createMatch({ ...rules, playerCount: 2 }, seed);
+    const { state, events } = createMatch(effectiveRules, seed);
     this.matchState = state;
     this.currentMatchId = generateMatchId(seed);
     this.matchStartedAt = Date.now();
@@ -995,6 +1146,7 @@ export class GameController {
     this.banterState = createInitialBanterState(seed);
     this.hadRecentCallOrReveal = false;
     this.opponentThinking = { active: false, text: null };
+    this.botThinkingSeatId = null;
     this.pendingBotPacing = null;
     this.publicMatchEvents = [];
 
@@ -1004,6 +1156,8 @@ export class GameController {
     this.eventLogs = [];
     this.oppBubble = null;
     this.playerBubble = null;
+    this.seatBubbles = {};
+    this.emitInitialTeamSignalsForHand(state);
     this.handBreakdown = createEmptyHandBreakdown();
     this.matchBreakdown = createEmptyMatchBreakdown();
     this.pendingAnimHints = {
@@ -1030,9 +1184,10 @@ export class GameController {
 
   private startQuickMatch(useQuickModalTarget = true): void {
     const targetScore = useQuickModalTarget ? this.quickMatchTargetScore : this.config.targetScore;
+    const playerCount = useQuickModalTarget ? this.quickMatchPlayerCount : 2;
     const chosenPersonality = this.resolveQuickMatchPersonality();
     this.launchTableMatch(
-      { ...this.config, targetScore, playerCount: 2 },
+      { ...this.config, targetScore, playerCount },
       this.settings.difficulty,
       chosenPersonality,
       { mode: 'quick' },
@@ -1370,15 +1525,19 @@ export class GameController {
       };
     };
 
-    const manoBubble = makeDeclBubble(declEvents[0]!, false);
-    const pieBubble = declEvents[1] ? makeDeclBubble(declEvents[1], true) : null;
+    const declBubbles = declEvents.map((ev, idx) => makeDeclBubble(ev, idx > 0));
+    const manoBubble = declBubbles[0]!;
+    const pieBubble = declBubbles[1] ?? null;
 
-    const rivalShort = this.tutorialController
-      ? 'Don Segundo'
-      : (this.activeMatchContext.opponentName ?? 'la IA');
+    const isTeamMode = nextState.config.playerCount > 2;
+    const rivalShort = isTeamMode
+      ? 'Ellos'
+      : this.tutorialController
+        ? 'Don Segundo'
+        : (this.activeMatchContext.opponentName ?? 'la IA');
     const summaryText =
       acceptEvent.winnerTeam === 0
-        ? `¡Ganaste ${isFlor ? 'la Flor' : 'el Envido'} (+${acceptEvent.points})!`
+        ? `${isTeamMode ? '¡Ganamos' : '¡Ganaste'} ${isFlor ? 'la Flor' : 'el Envido'} (+${acceptEvent.points})!`
         : `${isFlor ? 'Flor' : 'Envido'} para ${rivalShort} (+${acceptEvent.points})`;
 
     this.calloutSeq += 1;
@@ -1391,16 +1550,22 @@ export class GameController {
 
     const beat1Opp = manoBubble.seatId === 1 ? manoBubble : null;
     const beat1Player = manoBubble.seatId === 0 ? manoBubble : null;
+    const beat1Seats: Partial<Record<SeatId, SpeechBubble>> = { [manoBubble.seatId]: manoBubble };
 
     const beat2Opp =
       pieBubble && pieBubble.seatId === 1 ? pieBubble : beat1Opp;
     const beat2Player =
       pieBubble && pieBubble.seatId === 0 ? pieBubble : beat1Player;
+    const beat2Seats: Partial<Record<SeatId, SpeechBubble>> = {};
+    for (const bubble of declBubbles) {
+      beat2Seats[bubble.seatId] = bubble;
+    }
 
     const beats: ShowdownBeat[] = [
       {
         oppBubble: beat1Opp,
         playerBubble: beat1Player,
+        seatBubbles: beat1Seats,
         summaryBanner: { summaryText: null, tone, canSkip: true },
         callout: null,
         showNewScore: false,
@@ -1410,6 +1575,7 @@ export class GameController {
       {
         oppBubble: beat2Opp,
         playerBubble: beat2Player,
+        seatBubbles: beat2Seats,
         summaryBanner: { summaryText: null, tone, canSkip: true },
         callout: null,
         showNewScore: false,
@@ -1419,6 +1585,7 @@ export class GameController {
       {
         oppBubble: beat2Opp,
         playerBubble: beat2Player,
+        seatBubbles: beat2Seats,
         summaryBanner: { summaryText, tone, canSkip: true },
         callout: summaryCallout,
         showNewScore: true,
@@ -1454,6 +1621,9 @@ export class GameController {
     }
     this.oppBubble = beat.oppBubble;
     this.playerBubble = beat.playerBubble;
+    if (beat.seatBubbles) {
+      this.seatBubbles = { ...beat.seatBubbles };
+    }
     this.pendingAnimHints = {
       ...this.pendingAnimHints,
       freshOppBubbleSeq: beat.oppBubble?.seq ?? null,
@@ -1549,6 +1719,8 @@ export class GameController {
 
     this.nextCardWasDragged = options?.wasDragged === true;
     this.opponentThinking = { active: false, text: null };
+    this.botThinkingSeatId = null;
+    this.signalsPopoverOpen = false;
     this.pendingBotPacing = null;
 
     if (this.tutorialController) {
@@ -1610,6 +1782,9 @@ export class GameController {
       this.matchState.teams[1].score,
     ];
     const prevHandNumber = this.matchState.handNumber;
+    const isOffscreenPicaStep =
+      this.matchState.handMode === 'PICA_PICA' &&
+      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
     const result = applyAction(this.matchState, action);
     this.matchState = result.state;
 
@@ -1618,6 +1793,8 @@ export class GameController {
       this.cancelBubbleTimers();
       this.oppBubble = null;
       this.playerBubble = null;
+      this.seatBubbles = {};
+      this.emitInitialTeamSignalsForHand(result.state);
       this.hadRecentCallOrReveal = false;
       this.matchBreakdown = {
         ...this.matchBreakdown,
@@ -1627,10 +1804,12 @@ export class GameController {
 
     const handForEvents =
       action.type === 'START_NEXT_HAND' ? result.state.handNumber : prevHandNumber;
-    const startedShowdown = this.tryStartShowdownSequence(result.events, result.state, prevScores);
+    const startedShowdown = isOffscreenPicaStep
+      ? false
+      : this.tryStartShowdownSequence(result.events, result.state, prevScores);
     this.ingestEvents(result.events, handForEvents, prevScores, {
       suppressScoreSound: startedShowdown,
-      suppressShowdownBubbles: startedShowdown,
+      suppressShowdownBubbles: startedShowdown || isOffscreenPicaStep,
     });
     this.nextCardWasDragged = false;
 
@@ -1643,6 +1822,15 @@ export class GameController {
 
     if (result.state.phase === 'MATCH_OVER') {
       this.finalizeMatchOver(result.state);
+      return;
+    }
+
+    if (
+      isOffscreenPicaStep &&
+      result.state.phase !== 'HAND_OVER' &&
+      (result.state.picaPica?.activeDuelIndex ?? 0) > 0
+    ) {
+      this.scheduleBotIfNeeded();
       return;
     }
 
@@ -1802,7 +1990,9 @@ export class GameController {
 
   private scheduleBubbleAutoHide(hasRichBubble: boolean): void {
     this.cancelBubbleTimers();
-    if (!this.oppBubble && !this.playerBubble) {
+    const seatEntries = Object.entries(this.seatBubbles) as [string, SpeechBubble | undefined][];
+    const hasSeatBubbles = seatEntries.some(([, b]) => b !== undefined);
+    if (!this.oppBubble && !this.playerBubble && !hasSeatBubbles) {
       return;
     }
     const gen = this.turnGeneration;
@@ -1820,7 +2010,18 @@ export class GameController {
 
       const targetOppSeq = this.oppBubble?.seq ?? null;
       const targetPlayerSeq = this.playerBubble?.seq ?? null;
-      if (targetOppSeq === null && targetPlayerSeq === null) {
+      const targetSeatSeqs: Partial<Record<SeatId, number>> = {};
+      for (const seat of [0, 1, 2, 3, 4, 5] as const) {
+        const b = this.seatBubbles[seat];
+        if (b) {
+          targetSeatSeqs[seat] = b.seq;
+        }
+      }
+      if (
+        targetOppSeq === null &&
+        targetPlayerSeq === null &&
+        Object.keys(targetSeatSeqs).length === 0
+      ) {
         return;
       }
 
@@ -1841,6 +2042,17 @@ export class GameController {
         );
         if (playerEl) {
           animateBubbleFadeOutElement(playerEl);
+        }
+      }
+      for (const seat of [0, 1, 2, 3, 4, 5] as const) {
+        const seq = targetSeatSeqs[seat];
+        if (seq !== undefined) {
+          const seatEl = this.screenRoot.querySelector<HTMLElement>(
+            `[data-testid="seat-bubble-${seat}"][data-bubble-seq="${seq}"]`,
+          );
+          if (seatEl) {
+            animateBubbleFadeOutElement(seatEl);
+          }
         }
       }
 
@@ -1878,6 +2090,22 @@ export class GameController {
             el?.remove();
           }
         }
+        for (const seat of [0, 1, 2, 3, 4, 5] as const) {
+          const seq = targetSeatSeqs[seat];
+          if (seq !== undefined && this.seatBubbles[seat]?.seq === seq) {
+            const nextMap = { ...this.seatBubbles };
+            delete nextMap[seat];
+            this.seatBubbles = nextMap;
+            const el = this.screenRoot.querySelector<HTMLElement>(
+              `[data-testid="seat-bubble-${seat}"][data-bubble-seq="${seq}"]`,
+            );
+            if (el?.parentElement?.classList.contains('player-bubble-wrap')) {
+              el.parentElement.remove();
+            } else {
+              el?.remove();
+            }
+          }
+        }
       }, 220);
     }, hideDelayMs);
   }
@@ -1896,21 +2124,26 @@ export class GameController {
       this.publicMatchEvents.push(...sanitized);
     }
 
-    const formatted = formatDomainEvents(events, handNumber, this.eventSeq);
+    const playerCount = this.matchState?.config.playerCount ?? 2;
+    const isTeamMode = playerCount > 2;
+    const formatted = formatDomainEvents(events, handNumber, this.eventSeq, playerCount);
     if (formatted.logEntries.length > 0) {
       this.eventLogs = [...this.eventLogs, ...formatted.logEntries];
     }
 
-    const banterEnabled = this.settings.rivalBanterEnabled && !this.tutorialController;
+    const banterEnabled = this.settings.rivalBanterEnabled && !this.tutorialController && !isTeamMode;
     const personality = this.matchAiConfig.personality;
-    const callCategory = this.getRivalCallFlavorCategory(events);
+    const callCategory = !isTeamMode ? this.getRivalCallFlavorCategory(events) : null;
 
     let freshOppSeq: number | null = null;
     let freshPlayerSeq: number | null = null;
+    let hasSeatBubbleUpdate = false;
     let hasRichBubble = false;
 
     if (!options?.suppressShowdownBubbles) {
       for (const bubble of formatted.bubbles) {
+        this.seatBubbles = { ...this.seatBubbles, [bubble.seatId]: bubble };
+        hasSeatBubbleUpdate = true;
         if (bubble.seatId === 1) {
           let enrichedBubble = bubble;
           if (callCategory !== null) {
@@ -1923,18 +2156,23 @@ export class GameController {
           }
           this.oppBubble = enrichedBubble;
           freshOppSeq = enrichedBubble.seq;
-        } else {
+        } else if (bubble.seatId === 0) {
           this.playerBubble = bubble;
           freshPlayerSeq = bubble.seq;
         }
       }
     }
 
-    // Competitive opening greeting on hand 1 or contextual ambient phrase when bot has no call bubble
+    // Competitive opening greeting on hand 1 or contextual ambient phrase when bot has no call bubble (1v1 only)
     const isMatchOpening = events.some(
       (e) => e.type === 'HAND_STARTED' && e.handNumber === 1,
     );
-    if (!options?.suppressShowdownBubbles && !this.tutorialController && freshOppSeq === null) {
+    if (
+      !isTeamMode &&
+      !options?.suppressShowdownBubbles &&
+      !this.tutorialController &&
+      freshOppSeq === null
+    ) {
       if (
         isMatchOpening &&
         banterEnabled &&
@@ -2110,18 +2348,25 @@ export class GameController {
       callout,
     };
 
-    if ((freshOppSeq !== null || freshPlayerSeq !== null) && !options?.suppressShowdownBubbles) {
+    if (
+      (freshOppSeq !== null || freshPlayerSeq !== null || hasSeatBubbleUpdate) &&
+      !options?.suppressShowdownBubbles
+    ) {
       this.scheduleBubbleAutoHide(hasRichBubble);
     }
 
     const humanLabel = this.tutorialController
       ? 'Vos'
-      : this.activeMatchContext.mode === 'quick'
-        ? 'Vos'
-        : this.league.humanDisplayName;
+      : isTeamMode
+        ? 'Nosotros'
+        : this.activeMatchContext.mode === 'quick'
+          ? 'Vos'
+          : this.league.humanDisplayName;
     const rivalShort = this.tutorialController
       ? 'Don Segundo'
-      : (this.activeMatchContext.opponentName ?? 'IA');
+      : isTeamMode
+        ? 'Ellos'
+        : (this.activeMatchContext.opponentName ?? 'IA');
 
     for (const event of events) {
       if (event.type === 'POINTS_AWARDED') {
@@ -2238,13 +2483,16 @@ export class GameController {
   }
 
   private prepareOpponentTurnThinking(): void {
+    const activeSeat = this.matchState?.activeSeatId ?? null;
     if (
       !this.matchState ||
-      this.matchState.activeSeatId !== 1 ||
+      activeSeat === null ||
+      activeSeat === 0 ||
       this.matchState.phase === 'HAND_OVER' ||
       this.matchState.phase === 'MATCH_OVER'
     ) {
       this.opponentThinking = { active: false, text: null };
+      this.botThinkingSeatId = null;
       this.pendingBotPacing = null;
       return;
     }
@@ -2263,7 +2511,7 @@ export class GameController {
     this.hadRecentCallOrReveal = false;
 
     let murmurText: string | null = null;
-    if (this.settings.speed === 'normal') {
+    if (this.settings.speed === 'normal' && this.matchState.config.playerCount === 2) {
       const murmur = pickThinkingMurmur(
         this.banterState,
         this.matchAiConfig.personality,
@@ -2272,6 +2520,7 @@ export class GameController {
       this.banterState = murmur.nextState;
       murmurText = murmur.text;
     }
+    this.botThinkingSeatId = activeSeat;
     this.opponentThinking = { active: true, text: murmurText };
   }
 
@@ -2283,7 +2532,8 @@ export class GameController {
     if (!this.matchState || this.activeShowdown) {
       return;
     }
-    if (this.matchState.activeSeatId !== 1) {
+    const botSeat = this.matchState.activeSeatId;
+    if (botSeat === null || botSeat === 0) {
       return;
     }
     if (this.matchState.phase === 'HAND_OVER' || this.matchState.phase === 'MATCH_OVER') {
@@ -2303,22 +2553,26 @@ export class GameController {
     this.aiTurnCounter += 1;
     const baseSeed = this.lastUsedSeed ?? 1;
     const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
-    const targetDelayMs = this.pendingBotPacing?.totalDelayMs ?? 200;
+    const isOffscreenPica =
+      this.matchState.handMode === 'PICA_PICA' &&
+      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
+    const targetDelayMs = isOffscreenPica ? 0 : (this.pendingBotPacing?.totalDelayMs ?? 200);
     this.pendingBotPacing = null;
-    const botObservation: PlayerObservation = toPlayerObservation(this.matchState, 1);
+    const botObservation: PlayerObservation = toPlayerObservation(this.matchState, botSeat);
     const aiConfig = {
       difficulty: this.matchAiConfig.difficulty,
       personality: this.matchAiConfig.personality,
     };
     const historySnapshot = this.publicMatchEvents.slice();
+    const partnerSignals = this.getPartnerSignalsForBot(botSeat);
 
     void this.aiClient
-      .decide(botObservation, aiConfig, historySnapshot, turnSeed)
+      .decide(botObservation, aiConfig, historySnapshot, turnSeed, partnerSignals)
       .then((result) => {
         if (!result || gen !== this.turnGeneration || !this.matchState) {
           return;
         }
-        if (this.matchState.activeSeatId !== 1) {
+        if (this.matchState.activeSeatId !== botSeat) {
           return;
         }
         const remainingWait = Math.max(0, Math.round(targetDelayMs - result.elapsedMs));
@@ -2331,7 +2585,7 @@ export class GameController {
           if (gen !== this.turnGeneration || !this.matchState) {
             return;
           }
-          if (this.matchState.activeSeatId !== 1) {
+          if (this.matchState.activeSeatId !== botSeat) {
             return;
           }
           this.dispatchAction(result.action);
@@ -2676,6 +2930,10 @@ export class GameController {
           this.quickMatchTargetScore = targetScore;
           this.renderModalLayer();
         },
+        onChangeQuickPlayerCount: (playerCount) => {
+          this.quickMatchPlayerCount = playerCount;
+          this.renderModalLayer();
+        },
         onStartQuickMatch: () => this.startQuickMatch(true),
         onOpenSettingsFromQuick: () => this.openSettingsScreen(true),
         onToggleHighContrast: () => {
@@ -2738,6 +2996,7 @@ export class GameController {
       this.quickMatchTargetScore,
       this.league,
       this.profileStack,
+      this.quickMatchPlayerCount,
     );
   }
 
@@ -3027,11 +3286,17 @@ export class GameController {
           onOpenScoreboard: () => this.openModal('scoreboard'),
           onSkipShowdown: () => this.skipShowdownSequence(),
           onExitTutorial: () => this.exitTutorial('learn'),
+          onToggleSignalsPopover: () => {
+            this.signalsPopoverOpen = !this.signalsPopoverOpen;
+            this.render();
+          },
+          onSendTeamSignal: (signal) => this.handleHumanTeamSignal(signal),
         },
         this.tutorialController ? null : this.getCompetitiveTableInfo(),
         this.opponentThinking,
         tutorialCoach,
         showdownBanner,
+        this.buildTeamTableUiState(),
       );
       runPostRenderAnimations(this.screenRoot, preRects, cue);
       this.pendingAnimHints = {

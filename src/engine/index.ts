@@ -6,4 +6,5 @@ export * from './scoring.js';
 export * from './envido.js';
 export * from './flor.js';
 export * from './truco.js';
+export * from './pica-pica.js';
 export * from './rules-engine.js';

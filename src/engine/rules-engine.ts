@@ -17,8 +17,17 @@ import {
   getNextSeat,
   getOpposingSeat,
   getOpposingTeam,
+  getOpposingTeamPieSeat,
   getSeatById,
+  isTeamPie,
 } from './scoring.js';
+import {
+  applyPicaPicaAction,
+  createPicaPicaHandState,
+  getPicaPicaLegalActions,
+  projectPicaPicaObservation,
+  shouldUsePicaPica,
+} from './pica-pica.js';
 import {
   calculateMazoPoints,
   canRaiseTrucoWhileResponding,
@@ -131,6 +140,8 @@ export function createMatch(
     matchWinner: null,
     handWinner: null,
     handNumber: 1,
+    handMode: 'REDONDO',
+    picaPica: null,
     teams: [
       { id: 0, score: 0 },
       { id: 1, score: 0 },
@@ -199,6 +210,8 @@ export function createScriptedMatch(
     matchWinner: null,
     handWinner: null,
     handNumber: 1,
+    handMode: 'REDONDO',
+    picaPica: null,
     teams: [
       { id: 0, score: 0 },
       { id: 1, score: 0 },
@@ -246,6 +259,8 @@ export function dealScriptedNextHand(
     phase: 'PLAYING',
     handWinner: null,
     handNumber: nextHandNumber,
+    handMode: 'REDONDO',
+    picaPica: null,
     seats,
     manoSeatId: mano,
     playTurnSeatId: mano,
@@ -270,6 +285,7 @@ function canOpenEnvidoInPlaying(state: MatchState, seat: SeatState): boolean {
     state.envido.status === 'OPEN' &&
     state.flor.status === 'OPEN' &&
     state.truco.level === 0 &&
+    isTeamPie(seat.seatId, state.manoSeatId, state.seats.length) &&
     !hasUndeclaredFlor(seat, state.config)
   );
 }
@@ -277,7 +293,7 @@ function canOpenEnvidoInPlaying(state: MatchState, seat: SeatState): boolean {
 /**
  * Adjustment 1: During AWAITING_TRUCO_RESPONSE, allow Envido interruption if
  * pendingLevel === 1 && trickIndex === 0 && envido.status === 'OPEN' && flor.status === 'OPEN'
- * (and responder has no undeclared Flor), WITHOUT requiring responder.cardsPlayed.length === 0.
+ * (and responder is team Pie with no undeclared Flor), WITHOUT requiring responder.cardsPlayed.length === 0.
  */
 function canInterruptTrucoWithEnvido(state: MatchState, responder: SeatState): boolean {
   return (
@@ -285,6 +301,7 @@ function canInterruptTrucoWithEnvido(state: MatchState, responder: SeatState): b
     state.trickIndex === 0 &&
     state.envido.status === 'OPEN' &&
     state.flor.status === 'OPEN' &&
+    isTeamPie(responder.seatId, state.manoSeatId, state.seats.length) &&
     !hasUndeclaredFlor(responder, state.config)
   );
 }
@@ -336,6 +353,9 @@ export function getLegalActions(state: MatchState): readonly Action[] {
   if (state.phase === 'HAND_OVER') {
     return [{ type: 'START_NEXT_HAND' }];
   }
+  if (state.handMode === 'PICA_PICA' && state.picaPica) {
+    return getPicaPicaLegalActions(state, getLegalActions);
+  }
   if (state.activeSeatId === null) {
     return [];
   }
@@ -346,8 +366,8 @@ export function getLegalActions(state: MatchState): readonly Action[] {
 
   switch (state.phase) {
     case 'PLAYING': {
-      // Adjustment 2: Undeclared Flor in trick 0 locks PLAY_CARD, Envido, AND CALL_TRUCO.
-      if (state.trickIndex === 0 && hasUndeclaredFlor(seat, state.config)) {
+      // Adjustment 2: Undeclared Flor in trick 0 locks PLAY_CARD, Envido, AND CALL_TRUCO while Flor is not yet resolved.
+      if (state.trickIndex === 0 && state.flor.status !== 'RESOLVED' && hasUndeclaredFlor(seat, state.config)) {
         actions.push({ type: 'DECLARE_FLOR', seatId });
         actions.push({ type: 'GO_TO_MAZO', seatId });
         return actions;
@@ -397,8 +417,8 @@ export function getLegalActions(state: MatchState): readonly Action[] {
     }
 
     case 'AWAITING_TRUCO_RESPONSE': {
-      // Adjustment 2: If responder has undeclared Flor in trick 0, must declare Flor (or fold).
-      if (state.trickIndex === 0 && hasUndeclaredFlor(seat, state.config)) {
+      // Adjustment 2: If responder has undeclared Flor in trick 0 while Flor is not yet resolved, must declare Flor (or fold).
+      if (state.trickIndex === 0 && state.flor.status !== 'RESOLVED' && hasUndeclaredFlor(seat, state.config)) {
         actions.push({ type: 'DECLARE_FLOR', seatId });
         actions.push({ type: 'REJECT_TRUCO', seatId });
         actions.push({ type: 'GO_TO_MAZO', seatId });
@@ -629,7 +649,7 @@ function handleCallEnvido(state: MatchState, seatId: SeatId, call: EnvidoCall): 
     throw new IllegalActionError('INVALID_ENVIDO_CHAIN', `Invalid Envido chain: ${nextChain.join('-')}`);
   }
 
-  const responderSeatId = getOpposingSeat(seatId, state.seats);
+  const responderSeatId = getOpposingTeamPieSeat(seatId, state.manoSeatId, state.seats);
   events.push({ type: 'ENVIDO_CALLED', seatId, call, chain: nextChain });
 
   return {
@@ -742,11 +762,30 @@ function handleDeclareFlor(state: MatchState, seatId: SeatId): TransitionResult 
     nextEnvido = { ...nextEnvido, status: 'CLOSED' };
   }
 
+  const declarerTeam = getSeatById(state.seats, seatId).teamId;
+  const sameTeamFlorSeats: SeatId[] = [seatId];
+  for (let offset = 1; offset < state.seats.length; offset += 1) {
+    const candidateId = (seatId + offset) % state.seats.length;
+    const candidate = getSeatById(state.seats, candidateId);
+    if (
+      candidate.teamId === declarerTeam &&
+      !candidate.hasDeclaredFlor &&
+      hasFlor(candidate.initialHand)
+    ) {
+      sameTeamFlorSeats.push(candidateId);
+    }
+  }
+  const sameTeamSet = new Set(sameTeamFlorSeats);
   const updatedSeats = state.seats.map((s) =>
-    s.seatId === seatId ? { ...s, hasDeclaredFlor: true } : s,
+    sameTeamSet.has(s.seatId) ? { ...s, hasDeclaredFlor: true } : s,
   );
-  const declaredSeatIds = [...state.flor.declaredSeatIds, seatId];
-  events.push({ type: 'FLOR_DECLARED', seatId });
+  const declaredSeatIds = [...state.flor.declaredSeatIds];
+  for (const sId of sameTeamFlorSeats) {
+    if (!declaredSeatIds.includes(sId)) {
+      declaredSeatIds.push(sId);
+    }
+    events.push({ type: 'FLOR_DECLARED', seatId: sId });
+  }
 
   const opposingFlorSeatId = findOpposingSeatWithUndeclaredFlor(
     { ...state, seats: updatedSeats },
@@ -776,9 +815,8 @@ function handleDeclareFlor(state: MatchState, seatId: SeatId): TransitionResult 
     };
   }
 
-  // Flor única: 3 puntos inmediatos al declarante
-  const declarerTeam = getSeatById(updatedSeats, seatId).teamId;
-  const points = 3;
+  // Flor única (o de un solo equipo): 3 puntos por cada Flor del equipo declarante
+  const points = 3 * sameTeamFlorSeats.length;
   const nextState: MatchState = {
     ...state,
     seats: updatedSeats,
@@ -848,16 +886,30 @@ function handleResolveFlor(
   accepted: boolean,
 ): TransitionResult {
   const events: DomainEvent[] = [];
-  const updatedSeatsBase = state.seats.map((s) =>
-    s.seatId === seatId ? { ...s, hasDeclaredFlor: true } : s,
-  );
-  const declaredSeatIds = state.flor.declaredSeatIds.includes(seatId)
-    ? state.flor.declaredSeatIds
+  const baseDeclared = state.flor.declaredSeatIds.includes(seatId)
+    ? state.flor.declaredSeatIds.slice()
     : [...state.flor.declaredSeatIds, seatId];
 
   if (!state.seats[seatId]?.hasDeclaredFlor) {
     events.push({ type: 'FLOR_DECLARED', seatId });
   }
+
+  if (accepted && state.config.withFlor) {
+    for (const s of state.seats) {
+      if (!baseDeclared.includes(s.seatId) && hasFlor(s.initialHand)) {
+        baseDeclared.push(s.seatId);
+        if (!s.hasDeclaredFlor) {
+          events.push({ type: 'FLOR_DECLARED', seatId: s.seatId });
+        }
+      }
+    }
+  }
+
+  const allDeclaredSet = new Set(baseDeclared);
+  const updatedSeatsBase = state.seats.map((s) =>
+    allDeclaredSet.has(s.seatId) ? { ...s, hasDeclaredFlor: true } : s,
+  );
+  const declaredSeatIds = baseDeclared;
 
   const level = state.flor.level as Exclude<FlorState['level'], 'NONE'>;
   let winnerTeam: TeamId;
@@ -1065,6 +1117,29 @@ function handleStartNextHand(state: MatchState): TransitionResult {
   const nextManoSeatId = getNextSeat(state.manoSeatId, state.seats.length);
   const nextHandNumber = state.handNumber + 1;
   const { hands, nextRngState } = dealHands(state.config.playerCount, state.rngState);
+
+  if (shouldUsePicaPica(state.teams, state.config, state.handMode ?? 'REDONDO')) {
+    return createPicaPicaHandState(
+      state,
+      nextHandNumber,
+      nextManoSeatId,
+      hands,
+      nextRngState,
+      buildHandSeats,
+      (pairHands, manoLocalSeat) =>
+        createScriptedMatch(
+          pairHands,
+          {
+            ...state.config,
+            playerCount: 2,
+            targetScore: 30,
+            isPicaPicaDuel: true,
+          },
+          manoLocalSeat,
+        ).state,
+    );
+  }
+
   const seats = buildHandSeats(hands);
 
   const nextState: MatchState = {
@@ -1073,6 +1148,8 @@ function handleStartNextHand(state: MatchState): TransitionResult {
     phase: 'PLAYING',
     handWinner: null,
     handNumber: nextHandNumber,
+    handMode: 'REDONDO',
+    picaPica: null,
     seats,
     manoSeatId: nextManoSeatId,
     playTurnSeatId: nextManoSeatId,
@@ -1105,6 +1182,15 @@ export function applyAction(state: MatchState, action: Action): TransitionResult
       'ILLEGAL_ACTION',
       `Action ${action.type} is not legal in phase ${state.phase}`,
     );
+  }
+
+  if (
+    state.handMode === 'PICA_PICA' &&
+    state.picaPica &&
+    state.phase !== 'HAND_OVER' &&
+    action.type !== 'START_NEXT_HAND'
+  ) {
+    return applyPicaPicaAction(state, action, applyAction);
   }
 
   switch (action.type) {
@@ -1164,6 +1250,10 @@ export function toPlayerObservation(state: MatchState, seatId: SeatId): PlayerOb
     throw new IllegalActionError('INVALID_SEAT', `Unknown seatId: ${seatId}`);
   }
 
+  if (state.handMode === 'PICA_PICA' && state.picaPica) {
+    return projectPicaPicaObservation(state, seatId, getLegalActions, deepFreeze);
+  }
+
   const publicSeats: PublicSeatView[] = state.seats.map((seat) => ({
     seatId: seat.seatId,
     teamId: seat.teamId,
@@ -1190,6 +1280,8 @@ export function toPlayerObservation(state: MatchState, seatId: SeatId): PlayerOb
     matchWinner: state.matchWinner,
     handWinner: state.handWinner,
     handNumber: state.handNumber,
+    handMode: state.handMode ?? 'REDONDO',
+    picaPica: null,
     teams: [{ ...state.teams[0] }, { ...state.teams[1] }],
     manoSeatId: state.manoSeatId,
     activeSeatId: state.activeSeatId,

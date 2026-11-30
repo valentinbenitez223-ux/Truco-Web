@@ -247,3 +247,120 @@ select {
     min-height: 0;
   }
 }
+
+/* ============================================================================
+   2 vs 2 Team Table Layout Extensions (strictly scoped to .is-team-table)
+   ============================================================================ */
+.is-team-table .top-bar {
+  position: relative;
+  z-index: 20;
+}
+
+.is-team-table .table-felt {
+  padding: 4px 5px;
+  gap: 3px;
+}
+
+.team-felt-stage {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  gap: 4px;
+  align-items: center;
+}
+
+.team-center-tricks {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tricks-grid.is-team-tricks {
+  gap: 3px;
+  max-width: 720px;
+}
+
+@media (max-height: 670px) {
+  .is-team-table .top-bar {
+    height: 46px;
+  }
+
+  .is-team-table .team-north-zone {
+    min-height: 42px;
+    padding: 3px 8px;
+  }
+
+  .is-team-table .controls-band {
+    padding: 4px 6px;
+  }
+
+  .is-team-table .player-hand-zone {
+    padding: 3px 10px 5px;
+  }
+}
+
+@media (min-width: 540px) {
+  .is-team-table .table-felt {
+    padding: 8px 12px;
+  }
+
+  .team-felt-stage {
+    grid-template-columns: 74px minmax(0, 1fr) 74px;
+    gap: 8px;
+  }
+
+  .tricks-grid.is-team-tricks {
+    gap: 8px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .is-team-table .table-felt {
+    padding: 10px 14px;
+  }
+
+  .team-felt-stage {
+    grid-template-columns: 92px minmax(0, 1fr) 92px;
+    gap: 12px;
+  }
+
+  .tricks-grid.is-team-tricks {
+    gap: 12px;
+    max-width: 640px;
+  }
+}
+
+/* 3 vs 3 (6 Seats) & Pica-Pica Extensions (strictly scoped to .is-team-6) */
+.team-felt-stage.is-six-stage {
+  grid-template-columns: 58px minmax(0, 1fr) 58px;
+  gap: 4px;
+}
+
+.team-side-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+@media (min-width: 540px) {
+  .team-felt-stage.is-six-stage {
+    grid-template-columns: 80px minmax(0, 1fr) 80px;
+    gap: 8px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .team-felt-stage.is-six-stage {
+    grid-template-columns: 98px minmax(0, 1fr) 98px;
+    gap: 12px;
+  }
+}

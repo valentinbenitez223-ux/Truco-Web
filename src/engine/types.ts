@@ -29,6 +29,30 @@ export interface RulesConfig {
   readonly florScoringMode: FlorScoringMode;
   readonly allowTrucoOnFourInThird: boolean;
   readonly playerCount: 2 | 4 | 6;
+  readonly picaPicaEnabled?: boolean;
+  readonly isPicaPicaDuel?: boolean;
+}
+
+export type HandMode = 'REDONDO' | 'PICA_PICA';
+
+export interface PicaPicaDuelSummary {
+  readonly duelIndex: 0 | 1 | 2;
+  readonly seatA: SeatId;
+  readonly seatB: SeatId;
+  readonly pointsTeam0: number;
+  readonly pointsTeam1: number;
+  readonly completed: boolean;
+}
+
+export interface PicaPicaObservationView {
+  readonly activeDuelIndex: 0 | 1 | 2;
+  readonly duelPair: readonly [SeatId, SeatId];
+  readonly duelManoSeatId: SeatId;
+  readonly summaries: readonly [
+    PicaPicaDuelSummary,
+    PicaPicaDuelSummary,
+    PicaPicaDuelSummary,
+  ];
 }
 
 export const DEFAULT_RULES_CONFIG: Readonly<RulesConfig> = {
@@ -136,6 +160,16 @@ export type MatchPhase =
   | 'HAND_OVER'
   | 'MATCH_OVER';
 
+export interface PicaPicaState {
+  readonly activeDuelIndex: 0 | 1 | 2;
+  readonly duels: readonly [MatchState, MatchState, MatchState];
+  readonly summaries: readonly [
+    PicaPicaDuelSummary,
+    PicaPicaDuelSummary,
+    PicaPicaDuelSummary,
+  ];
+}
+
 export interface MatchState {
   readonly config: RulesConfig;
   readonly rngState: number;
@@ -143,6 +177,8 @@ export interface MatchState {
   readonly matchWinner: TeamId | null;
   readonly handWinner: TeamId | null;
   readonly handNumber: number;
+  readonly handMode?: HandMode;
+  readonly picaPica?: PicaPicaState | null;
   readonly teams: readonly [TeamState, TeamState];
   readonly seats: readonly SeatState[];
   readonly manoSeatId: SeatId;
@@ -232,6 +268,8 @@ export interface PlayerObservation {
   readonly matchWinner: TeamId | null;
   readonly handWinner: TeamId | null;
   readonly handNumber: number;
+  readonly handMode?: HandMode;
+  readonly picaPica?: PicaPicaObservationView | null;
   readonly teams: readonly [TeamState, TeamState];
   readonly manoSeatId: SeatId;
   readonly activeSeatId: SeatId | null;
