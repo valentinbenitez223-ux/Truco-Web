@@ -343,7 +343,7 @@ select {
 
 /* 3 vs 3 (6 Seats) & Pica-Pica Extensions (strictly scoped to .is-team-6) */
 .team-felt-stage.is-six-stage {
-  grid-template-columns: 58px minmax(0, 1fr) 58px;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
   gap: 4px;
 }
 

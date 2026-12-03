@@ -10,6 +10,7 @@ import {
   RulesConfig,
   SeatId,
   toPlayerObservation,
+  TrickState,
 } from '../engine/index.js';
 import {
   AiWorkerClient,
@@ -120,6 +121,10 @@ import {
   TournamentConfirmState,
 } from './setup-view.js';
 import {
+  patchTableMuteButton,
+  patchTableOfflineBadge,
+  patchTableSignalsPopover,
+  patchTableThinkingIndicator,
   renderTableView,
   SeatBubblesMap,
   TableCompetitiveInfo,
@@ -294,6 +299,15 @@ export class GameController {
   private showdownTimerId: number | null = null;
   private activeShowdown: ActiveShowdownSequence | null = null;
 
+  // Match-over climax pause on felt (1100ms, skippable after 400ms)
+  private matchOverTimerId: number | null = null;
+  private matchOverClimaxActive = false;
+  private matchOverEnteredAt = 0;
+
+  // Pica-Pica parallel duels batch resolution state
+  private resolvingPicaPicaParallel = false;
+  private cachedPicaDuel0Tricks: readonly TrickState[] | null = null;
+
   // Anotador / Scorer state + Wake Lock
   private scorerState: ScorerState = readScorerState();
   private scorerPrevScores: readonly [number, number] = [0, 0];
@@ -422,13 +436,18 @@ export class GameController {
         this.offlineToastTimerId = null;
       }
 
-      const needsScreenRefresh =
-        next.isOffline !== this.prevIsOffline ||
-        next.canPromptInstall !== this.prevCanPromptInstall;
+      const offlineChanged = next.isOffline !== this.prevIsOffline;
+      const installChanged = next.canPromptInstall !== this.prevCanPromptInstall;
       this.prevIsOffline = next.isOffline;
       this.prevCanPromptInstall = next.canPromptInstall;
 
-      if (needsScreenRefresh) {
+      if (offlineChanged && !installChanged && this.screen === 'table') {
+        if (!patchTableOfflineBadge(this.screenRoot, next.isOffline)) {
+          this.render();
+        } else {
+          this.renderPwaLayer();
+        }
+      } else if (offlineChanged || installChanged) {
         this.render();
       } else {
         this.renderPwaLayer();
@@ -811,6 +830,14 @@ export class GameController {
       window.clearTimeout(this.showdownTimerId);
       this.showdownTimerId = null;
     }
+    if (this.matchOverTimerId !== null) {
+      window.clearTimeout(this.matchOverTimerId);
+      this.matchOverTimerId = null;
+    }
+    this.matchOverClimaxActive = false;
+    this.matchOverEnteredAt = 0;
+    this.resolvingPicaPicaParallel = false;
+    this.cachedPicaDuel0Tricks = null;
     this.activeShowdown = null;
     this.clearMazoArmed();
     this.cancelBubbleTimers();
@@ -979,7 +1006,7 @@ export class GameController {
     const gen = this.turnGeneration;
     const delayMs = this.settings.speed === 'fast' ? 120 : 680;
     this.opponentThinking = { active: true, text: null };
-    this.render();
+    this.patchTableThinkingInPlace();
 
     this.botTimerId = window.setTimeout(() => {
       this.botTimerId = null;
@@ -1061,6 +1088,9 @@ export class GameController {
   private handleHumanTeamSignal(signal: TeamSignalId): void {
     if (
       !this.matchState ||
+      this.matchState.phase === 'MATCH_OVER' ||
+      this.matchOverClimaxActive ||
+      this.resolvingPicaPicaParallel ||
       this.matchState.config.playerCount <= 2 ||
       this.matchState.handMode === 'PICA_PICA'
     ) {
@@ -1091,6 +1121,62 @@ export class GameController {
     ];
     this.render();
     this.enqueuePersistSnapshot(true);
+  }
+
+  private getCurrentHumanSentSignal(): TeamSignalId | null {
+    if (!this.matchState || this.matchState.config.playerCount <= 2 || this.matchState.handMode === 'PICA_PICA') {
+      return null;
+    }
+    const currentHand = this.matchState.handNumber;
+    const humanSignals = this.teamSignals.filter(
+      (entry) => entry.handNumber === currentHand && entry.seatId === 0,
+    );
+    return humanSignals[humanSignals.length - 1]?.signal ?? null;
+  }
+
+  private setSignalsPopoverOpenInPlace(open: boolean): void {
+    if (
+      open &&
+      (!this.matchState ||
+        this.matchState.phase === 'MATCH_OVER' ||
+        this.matchOverClimaxActive ||
+        this.resolvingPicaPicaParallel)
+    ) {
+      return;
+    }
+    this.signalsPopoverOpen = open;
+    if (this.screen === 'table') {
+      const patched = patchTableSignalsPopover(
+        this.screenRoot,
+        open,
+        this.getCurrentHumanSentSignal(),
+        {
+          onSendTeamSignal: (sig) => this.handleHumanTeamSignal(sig),
+          onClose: () => this.setSignalsPopoverOpenInPlace(false),
+        },
+      );
+      if (patched) {
+        return;
+      }
+    }
+    this.render();
+  }
+
+  private patchTableThinkingInPlace(): void {
+    if (this.screen !== 'table' || !this.matchState) {
+      return;
+    }
+    const obs = toPlayerObservation(this.matchState, 0);
+    const patched = patchTableThinkingIndicator(
+      this.screenRoot,
+      obs,
+      this.opponentThinking,
+      this.oppBubble,
+      this.buildTeamTableUiState(),
+    );
+    if (!patched) {
+      this.render();
+    }
   }
 
   private getPartnerSignalsForBot(seatId: SeatId): readonly TeamSignalId[] {
@@ -1128,10 +1214,7 @@ export class GameController {
       this.matchState.config.playerCount === 6
         ? [...seat2Signals, ...seat4Signals]
         : seat2Signals;
-    const humanSignals = this.teamSignals.filter(
-      (entry) => entry.handNumber === currentHand && entry.seatId === 0,
-    );
-    const sentSignal = humanSignals[humanSignals.length - 1]?.signal ?? null;
+    const sentSignal = this.getCurrentHumanSentSignal();
 
     return {
       seatBubbles: this.seatBubbles,
@@ -1143,6 +1226,7 @@ export class GameController {
       sentSignal,
       thinkingSeatId: this.botThinkingSeatId,
       signalsPopoverOpen: this.signalsPopoverOpen,
+      resolvingPicaPicaParallel: this.resolvingPicaPicaParallel,
     };
   }
 
@@ -1473,6 +1557,82 @@ export class GameController {
     this.render();
   }
 
+  private beginMatchOverClimax(finalState: MatchState, playMatchSound = false): void {
+    this.aiClient.cancelPending();
+    if (this.botTimerId !== null) {
+      window.clearTimeout(this.botTimerId);
+      this.botTimerId = null;
+    }
+    if (this.showdownTimerId !== null) {
+      window.clearTimeout(this.showdownTimerId);
+      this.showdownTimerId = null;
+    }
+    if (this.matchOverTimerId !== null) {
+      window.clearTimeout(this.matchOverTimerId);
+      this.matchOverTimerId = null;
+    }
+    this.activeShowdown = null;
+    this.clearMazoArmed();
+    this.cancelBubbleTimers();
+    this.resolvingPicaPicaParallel = false;
+    this.cachedPicaDuel0Tricks = null;
+    this.opponentThinking = { active: false, text: null };
+    this.botThinkingSeatId = null;
+    this.pendingBotPacing = null;
+    this.signalsPopoverOpen = false;
+    this.activeModal = 'none';
+
+    this.turnGeneration += 1;
+    const gen = this.turnGeneration;
+    this.matchOverClimaxActive = true;
+    this.matchOverEnteredAt = performance.now();
+
+    const won = finalState.matchWinner === 0;
+    this.calloutSeq += 1;
+    this.pendingAnimationCue = {
+      ...this.pendingAnimationCue,
+      callout: {
+        text: won ? '¡GANASTE EL PARTIDO!' : 'FIN DEL PARTIDO',
+        tone: won ? 'accept' : 'reject',
+        heavy: true,
+        seq: this.calloutSeq,
+      },
+    };
+
+    if (playMatchSound && finalState.matchWinner !== null) {
+      this.sound.play(won ? 'match_win' : 'match_loss');
+    }
+
+    this.screen = 'table';
+    this.render();
+
+    this.matchOverTimerId = window.setTimeout(() => {
+      this.matchOverTimerId = null;
+      if (gen !== this.turnGeneration || !this.matchOverClimaxActive || !this.matchState) {
+        return;
+      }
+      this.matchOverClimaxActive = false;
+      this.finalizeMatchOver(finalState);
+    }, 1100);
+  }
+
+  private handleSkipMatchOverClimax(): void {
+    if (
+      !this.matchOverClimaxActive ||
+      !this.matchState ||
+      this.matchState.phase !== 'MATCH_OVER' ||
+      performance.now() - this.matchOverEnteredAt < 400
+    ) {
+      return;
+    }
+    if (this.matchOverTimerId !== null) {
+      window.clearTimeout(this.matchOverTimerId);
+      this.matchOverTimerId = null;
+    }
+    this.matchOverClimaxActive = false;
+    this.finalizeMatchOver(this.matchState);
+  }
+
   private finalizeMatchOver(finalState: MatchState): void {
     this.clearTimers();
     this.turnGeneration += 1;
@@ -1544,18 +1704,22 @@ export class GameController {
       return false;
     }
 
-    const makeDeclBubble = (
-      ev: (typeof declEvents)[number],
-      isSecond: boolean,
-    ): SpeechBubble => {
+    // Track the current best score's team so a teammate raising their own team's score
+    // is never labeled "X son mejores".
+    let bestTeam: 0 | 1 | null = null;
+    const declBubbles: SpeechBubble[] = declEvents.map((ev) => {
       this.eventSeq.value += 1;
       let text: string;
       if (ev.type === 'ENVIDO_SON_BUENAS' || ev.type === 'FLOR_SON_BUENAS') {
         text = 'Son buenas';
-      } else if (isSecond) {
-        text = `${ev.score} son mejores`;
       } else {
-        text = isFlor ? `Flor de ${ev.score}` : `Tengo ${ev.score}`;
+        const seatTeam = (ev.seatId % 2) as 0 | 1;
+        if (bestTeam !== null && bestTeam !== seatTeam) {
+          text = `${ev.score} son mejores`;
+        } else {
+          text = isFlor ? `Flor de ${ev.score}` : `Tengo ${ev.score}`;
+        }
+        bestTeam = seatTeam;
       }
       return {
         seatId: ev.seatId,
@@ -1563,11 +1727,7 @@ export class GameController {
         tone,
         seq: this.eventSeq.value,
       };
-    };
-
-    const declBubbles = declEvents.map((ev, idx) => makeDeclBubble(ev, idx > 0));
-    const manoBubble = declBubbles[0]!;
-    const pieBubble = declBubbles[1] ?? null;
+    });
 
     const isTeamMode = nextState.config.playerCount > 2;
     const rivalShort = isTeamMode
@@ -1588,51 +1748,100 @@ export class GameController {
       seq: this.calloutSeq,
     };
 
-    const beat1Opp = manoBubble.seatId === 1 ? manoBubble : null;
-    const beat1Player = manoBubble.seatId === 0 ? manoBubble : null;
-    const beat1Seats: Partial<Record<SeatId, SpeechBubble>> = { [manoBubble.seatId]: manoBubble };
+    const beats: ShowdownBeat[] = [];
+    if (declBubbles.length <= 2) {
+      const manoBubble = declBubbles[0]!;
+      const pieBubble = declBubbles[1] ?? null;
 
-    const beat2Opp =
-      pieBubble && pieBubble.seatId === 1 ? pieBubble : beat1Opp;
-    const beat2Player =
-      pieBubble && pieBubble.seatId === 0 ? pieBubble : beat1Player;
-    const beat2Seats: Partial<Record<SeatId, SpeechBubble>> = {};
-    for (const bubble of declBubbles) {
-      beat2Seats[bubble.seatId] = bubble;
-    }
+      const beat1Opp = manoBubble.seatId === 1 ? manoBubble : null;
+      const beat1Player = manoBubble.seatId === 0 ? manoBubble : null;
+      const beat1Seats: Partial<Record<SeatId, SpeechBubble>> = { [manoBubble.seatId]: manoBubble };
 
-    const beats: ShowdownBeat[] = [
-      {
-        oppBubble: beat1Opp,
-        playerBubble: beat1Player,
-        seatBubbles: beat1Seats,
-        summaryBanner: { summaryText: null, tone, canSkip: true },
-        callout: null,
-        showNewScore: false,
-        awardSoundPoints: 0,
-        durationMs: 950,
-      },
-      {
-        oppBubble: beat2Opp,
-        playerBubble: beat2Player,
-        seatBubbles: beat2Seats,
-        summaryBanner: { summaryText: null, tone, canSkip: true },
-        callout: null,
-        showNewScore: false,
-        awardSoundPoints: 0,
-        durationMs: 1100,
-      },
-      {
-        oppBubble: beat2Opp,
-        playerBubble: beat2Player,
-        seatBubbles: beat2Seats,
+      const beat2Opp =
+        pieBubble && pieBubble.seatId === 1 ? pieBubble : beat1Opp;
+      const beat2Player =
+        pieBubble && pieBubble.seatId === 0 ? pieBubble : beat1Player;
+      const beat2Seats: Partial<Record<SeatId, SpeechBubble>> = {};
+      for (const bubble of declBubbles) {
+        beat2Seats[bubble.seatId] = bubble;
+      }
+
+      beats.push(
+        {
+          oppBubble: beat1Opp,
+          playerBubble: beat1Player,
+          seatBubbles: beat1Seats,
+          summaryBanner: { summaryText: null, tone, canSkip: true },
+          callout: null,
+          showNewScore: false,
+          awardSoundPoints: 0,
+          durationMs: 950,
+        },
+        {
+          oppBubble: beat2Opp,
+          playerBubble: beat2Player,
+          seatBubbles: beat2Seats,
+          summaryBanner: { summaryText: null, tone, canSkip: true },
+          callout: null,
+          showNewScore: false,
+          awardSoundPoints: 0,
+          durationMs: 1100,
+        },
+        {
+          oppBubble: beat2Opp,
+          playerBubble: beat2Player,
+          seatBubbles: beat2Seats,
+          summaryBanner: { summaryText, tone, canSkip: true },
+          callout: summaryCallout,
+          showNewScore: true,
+          awardSoundPoints: acceptEvent.points,
+          durationMs: 1150,
+        },
+      );
+    } else {
+      // Progressive per-seat beats for 4-player and 6-player mesas
+      const runningSeats: Partial<Record<SeatId, SpeechBubble>> = {};
+      let runningOpp: SpeechBubble | null = null;
+      let runningPlayer: SpeechBubble | null = null;
+
+      for (let i = 0; i < declBubbles.length; i += 1) {
+        const bubble = declBubbles[i]!;
+        const ev = declEvents[i]!;
+        runningSeats[bubble.seatId] = bubble;
+        if (bubble.seatId === 1) {
+          runningOpp = bubble;
+        } else if (bubble.seatId === 0) {
+          runningPlayer = bubble;
+        }
+        const isSonBuenas = ev.type === 'ENVIDO_SON_BUENAS' || ev.type === 'FLOR_SON_BUENAS';
+        const beatDuration = isSonBuenas
+          ? 380
+          : declBubbles.length >= 5
+            ? 560
+            : 640;
+        beats.push({
+          oppBubble: runningOpp,
+          playerBubble: runningPlayer,
+          seatBubbles: { ...runningSeats },
+          summaryBanner: { summaryText: null, tone, canSkip: true },
+          callout: null,
+          showNewScore: false,
+          awardSoundPoints: 0,
+          durationMs: beatDuration,
+        });
+      }
+
+      beats.push({
+        oppBubble: runningOpp,
+        playerBubble: runningPlayer,
+        seatBubbles: { ...runningSeats },
         summaryBanner: { summaryText, tone, canSkip: true },
         callout: summaryCallout,
         showNewScore: true,
         awardSoundPoints: acceptEvent.points,
-        durationMs: 1150,
-      },
-    ];
+        durationMs: 1100,
+      });
+    }
 
     this.cancelBubbleTimers();
     if (this.showdownTimerId !== null) {
@@ -1646,7 +1855,6 @@ export class GameController {
       prevScores,
       awardSoundPlayed: false,
     };
-    void nextState;
     return true;
   }
 
@@ -1738,7 +1946,7 @@ export class GameController {
         this.exitTutorial('learn');
         return;
       }
-      this.finalizeMatchOver(this.matchState);
+      this.beginMatchOverClimax(this.matchState, true);
       return;
     }
     if (this.matchState.phase === 'HAND_OVER') {
@@ -1756,7 +1964,13 @@ export class GameController {
   }
 
   private handleRequestMazo(): void {
-    if (!this.matchState || this.matchState.phase === 'MATCH_OVER' || this.activeShowdown) {
+    if (
+      !this.matchState ||
+      this.matchState.phase === 'MATCH_OVER' ||
+      this.matchOverClimaxActive ||
+      this.resolvingPicaPicaParallel ||
+      this.activeShowdown
+    ) {
       return;
     }
     const obs = toPlayerObservation(this.matchState, 0);
@@ -1795,6 +2009,8 @@ export class GameController {
       !this.matchState ||
       this.matchState.phase !== 'HAND_OVER' ||
       this.activeShowdown ||
+      this.matchOverClimaxActive ||
+      this.resolvingPicaPicaParallel ||
       performance.now() - this.handOverEnteredAt < 400
     ) {
       return;
@@ -1802,8 +2018,147 @@ export class GameController {
     this.dispatchAction({ type: 'START_NEXT_HAND' });
   }
 
+  private buildDuel0FrozenTricks(
+    prevObs: PlayerObservation,
+    stepEvents: readonly DomainEvent[],
+  ): readonly TrickState[] {
+    const tricks = prevObs.tricks.map((t) => ({
+      plays: t.plays.slice(),
+      winnerTeam: t.winnerTeam,
+      winnerSeatId: t.winnerSeatId,
+    }));
+    for (const ev of stepEvents) {
+      if (ev.type === 'CARD_PLAYED') {
+        const slot = tricks[ev.trickIndex];
+        if (slot && !slot.plays.some((p) => p.seatId === ev.seatId && p.card.id === ev.card.id)) {
+          slot.plays = [...slot.plays, { seatId: ev.seatId, card: ev.card }];
+        }
+      } else if (ev.type === 'TRICK_RESOLVED') {
+        const slot = tricks[ev.trickIndex];
+        if (slot) {
+          slot.winnerTeam = ev.winnerTeam;
+          slot.winnerSeatId = ev.winnerSeatId;
+        }
+      }
+    }
+    return tricks;
+  }
+
+  private async resolvePicaPicaParallelDuels(
+    scoresBeforePica: readonly [number, number],
+  ): Promise<void> {
+    if (!this.matchState || this.resolvingPicaPicaParallel) {
+      return;
+    }
+    this.resolvingPicaPicaParallel = true;
+    this.opponentThinking = { active: false, text: null };
+    this.botThinkingSeatId = null;
+    this.pendingBotPacing = null;
+    const gen = this.turnGeneration;
+
+    // Render explicit "Resolviendo mesas paralelas…" status on table before batch loop
+    this.render();
+
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 16);
+    });
+
+    const aiConfig = {
+      difficulty: this.matchAiConfig.difficulty,
+      personality: this.matchAiConfig.personality,
+    };
+    const finalSummaryEvents: DomainEvent[] = [];
+    let guard = 0;
+
+    while (
+      gen === this.turnGeneration &&
+      this.matchState &&
+      this.matchState.handMode === 'PICA_PICA' &&
+      this.matchState.phase !== 'HAND_OVER' &&
+      this.matchState.phase !== 'MATCH_OVER' &&
+      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0 &&
+      guard < 160
+    ) {
+      guard += 1;
+      const botSeat = this.matchState.activeSeatId;
+      if (botSeat === null) {
+        break;
+      }
+      this.aiTurnCounter += 1;
+      const baseSeed = this.lastUsedSeed ?? 1;
+      const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
+      const botObservation = toPlayerObservation(this.matchState, botSeat);
+      const historySnapshot = this.publicMatchEvents.slice();
+
+      const decision = await this.aiClient.decide(
+        botObservation,
+        aiConfig,
+        historySnapshot,
+        turnSeed,
+        [],
+      );
+      if (
+        !decision ||
+        gen !== this.turnGeneration ||
+        !this.matchState ||
+        this.matchState.activeSeatId !== botSeat
+      ) {
+        return;
+      }
+
+      const step = applyAction(this.matchState, decision.action);
+      this.matchState = step.state;
+      const sanitized = toPublicAiEvents(step.events);
+      if (sanitized.length > 0) {
+        this.publicMatchEvents.push(...sanitized);
+      }
+
+      if (step.state.phase === 'HAND_OVER' || step.state.phase === 'MATCH_OVER') {
+        for (const ev of step.events) {
+          if (
+            ev.type === 'POINTS_AWARDED' ||
+            ev.type === 'HAND_ENDED' ||
+            ev.type === 'MATCH_ENDED'
+          ) {
+            finalSummaryEvents.push(ev);
+          }
+        }
+      }
+    }
+
+    if (gen !== this.turnGeneration || !this.matchState) {
+      return;
+    }
+
+    this.resolvingPicaPicaParallel = false;
+    this.cachedPicaDuel0Tricks = null;
+
+    // Credit category-preserving Pica-Pica points and log hand summary with card/call/point audio muted
+    if (finalSummaryEvents.length > 0) {
+      this.ingestEvents(finalSummaryEvents, this.matchState.handNumber, scoresBeforePica, {
+        suppressAllAudio: true,
+        suppressShowdownBubbles: true,
+      });
+    }
+
+    if (this.matchState.phase === 'MATCH_OVER') {
+      this.beginMatchOverClimax(this.matchState, true);
+      return;
+    }
+
+    this.handOverEnteredAt = performance.now();
+    this.render();
+    this.enqueuePersistSnapshot(true);
+  }
+
   private dispatchAction(action: Action, options?: { readonly wasDragged?: boolean }): void {
-    if (!this.matchState || this.matchState.phase === 'MATCH_OVER' || this.activeShowdown) {
+    if (
+      !this.matchState ||
+      this.matchState.phase === 'MATCH_OVER' ||
+      this.matchOverClimaxActive ||
+      this.resolvingPicaPicaParallel ||
+      this.activeShowdown
+    ) {
       return;
     }
 
@@ -1871,15 +2226,21 @@ export class GameController {
       return;
     }
 
+    const prevState = this.matchState;
     const prevScores: readonly [number, number] = [
-      this.matchState.teams[0].score,
-      this.matchState.teams[1].score,
+      prevState.teams[0].score,
+      prevState.teams[1].score,
     ];
-    const prevHandNumber = this.matchState.handNumber;
+    const prevHandNumber = prevState.handNumber;
+    const prevDuelIndex = prevState.picaPica?.activeDuelIndex ?? 0;
     const isOffscreenPicaStep =
-      this.matchState.handMode === 'PICA_PICA' &&
-      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
-    const result = applyAction(this.matchState, action);
+      prevState.handMode === 'PICA_PICA' && prevDuelIndex > 0;
+    const prevObsForDuel0 =
+      prevState.handMode === 'PICA_PICA' && prevDuelIndex === 0
+        ? toPlayerObservation(prevState, 0)
+        : null;
+
+    const result = applyAction(prevState, action);
     this.matchState = result.state;
     if (result.state.phase === 'HAND_OVER') {
       this.handOverEnteredAt = performance.now();
@@ -1891,6 +2252,7 @@ export class GameController {
       this.oppBubble = null;
       this.playerBubble = null;
       this.seatBubbles = {};
+      this.cachedPicaDuel0Tricks = null;
       this.emitInitialTeamSignalsForHand(result.state);
       this.hadRecentCallOrReveal = false;
       this.matchBreakdown = {
@@ -1907,6 +2269,7 @@ export class GameController {
     this.ingestEvents(result.events, handForEvents, prevScores, {
       suppressScoreSound: startedShowdown,
       suppressShowdownBubbles: startedShowdown || isOffscreenPicaStep,
+      suppressAllAudio: isOffscreenPicaStep,
     });
     this.nextCardWasDragged = false;
 
@@ -1918,16 +2281,20 @@ export class GameController {
     }
 
     if (result.state.phase === 'MATCH_OVER') {
-      this.finalizeMatchOver(result.state);
+      this.beginMatchOverClimax(result.state);
       return;
     }
 
+    // Duel 0 (human) just ended in Pica-Pica -> resolve Duels 1 & 2 cleanly in muted batch
     if (
-      isOffscreenPicaStep &&
-      result.state.phase !== 'HAND_OVER' &&
-      (result.state.picaPica?.activeDuelIndex ?? 0) > 0
+      result.state.handMode === 'PICA_PICA' &&
+      (result.state.picaPica?.activeDuelIndex ?? 0) > 0 &&
+      result.state.phase !== 'HAND_OVER'
     ) {
-      this.scheduleBotIfNeeded();
+      if (prevObsForDuel0) {
+        this.cachedPicaDuel0Tricks = this.buildDuel0FrozenTricks(prevObsForDuel0, result.events);
+      }
+      void this.resolvePicaPicaParallelDuels(prevScores);
       return;
     }
 
@@ -2214,6 +2581,7 @@ export class GameController {
     options?: {
       readonly suppressScoreSound?: boolean;
       readonly suppressShowdownBubbles?: boolean;
+      readonly suppressAllAudio?: boolean;
     },
   ): void {
     const sanitized = toPublicAiEvents(events);
@@ -2497,7 +2865,9 @@ export class GameController {
       }
     }
 
-    this.playAudioForEvents(events, options?.suppressScoreSound === true);
+    if (!options?.suppressAllAudio) {
+      this.playAudioForEvents(events, options?.suppressScoreSound === true);
+    }
 
     if (formatted.liveAnnouncements.length > 0) {
       this.announce(formatted.liveAnnouncements.join(' '));
@@ -2532,6 +2902,11 @@ export class GameController {
     writeBanterPreference(enabled);
     if (!enabled && this.opponentThinking.active) {
       this.opponentThinking = { active: true, text: null };
+    }
+    if (this.screen === 'table') {
+      this.patchTableThinkingInPlace();
+      this.renderModalLayer();
+      return;
     }
     this.render();
   }
@@ -2596,12 +2971,15 @@ export class GameController {
 
     const decisionKind =
       this.matchState.phase === 'PLAYING' ? 'play_card' : 'respond_call';
+    const effectivePlayerCount: 2 | 4 | 6 =
+      this.matchState.handMode === 'PICA_PICA' ? 2 : this.matchState.config.playerCount;
     const pacing = computeBotPacingDelay({
       speed: this.settings.speed,
       decisionKind,
       hadRecentCallOrReveal: this.hadRecentCallOrReveal,
       personality: this.matchAiConfig.personality,
       rngState: this.botRngState,
+      playerCount: effectivePlayerCount,
     });
     this.botRngState = pacing.nextRngState;
     this.pendingBotPacing = pacing;
@@ -2626,7 +3004,12 @@ export class GameController {
       this.scheduleTutorialBotIfNeeded();
       return;
     }
-    if (!this.matchState || this.activeShowdown) {
+    if (
+      !this.matchState ||
+      this.activeShowdown ||
+      this.matchOverClimaxActive ||
+      this.resolvingPicaPicaParallel
+    ) {
       return;
     }
     const botSeat = this.matchState.activeSeatId;
@@ -2634,6 +3017,17 @@ export class GameController {
       return;
     }
     if (this.matchState.phase === 'HAND_OVER' || this.matchState.phase === 'MATCH_OVER') {
+      return;
+    }
+
+    const isOffscreenPica =
+      this.matchState.handMode === 'PICA_PICA' &&
+      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
+    if (isOffscreenPica) {
+      void this.resolvePicaPicaParallelDuels([
+        this.matchState.teams[0].score,
+        this.matchState.teams[1].score,
+      ]);
       return;
     }
 
@@ -2650,10 +3044,7 @@ export class GameController {
     this.aiTurnCounter += 1;
     const baseSeed = this.lastUsedSeed ?? 1;
     const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
-    const isOffscreenPica =
-      this.matchState.handMode === 'PICA_PICA' &&
-      (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
-    const targetDelayMs = isOffscreenPica ? 0 : (this.pendingBotPacing?.totalDelayMs ?? 200);
+    const targetDelayMs = this.pendingBotPacing?.totalDelayMs ?? 200;
     this.pendingBotPacing = null;
     const botObservation: PlayerObservation = toPlayerObservation(this.matchState, botSeat);
     const aiConfig = {
@@ -2695,6 +3086,12 @@ export class GameController {
     this.settings = { ...this.settings, soundEnabled: enabled };
     this.sound.setEnabled(enabled);
     this.persistPreferences();
+    if (this.screen === 'table') {
+      if (patchTableMuteButton(this.screenRoot, enabled)) {
+        this.renderModalLayer();
+        return;
+      }
+    }
     this.render();
   }
 
@@ -2888,8 +3285,7 @@ export class GameController {
     if (event.key === 'Escape') {
       if (this.signalsPopoverOpen) {
         event.preventDefault();
-        this.signalsPopoverOpen = false;
-        this.render();
+        this.setSignalsPopoverOpenInPlace(false);
         return;
       }
       if (this.mazoConfirmArmed) {
@@ -2932,6 +3328,18 @@ export class GameController {
     }
 
     if (this.screen !== 'table' || !this.matchState) {
+      return;
+    }
+
+    if (this.matchOverClimaxActive) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        this.handleSkipMatchOverClimax();
+      }
+      return;
+    }
+
+    if (this.resolvingPicaPicaParallel) {
       return;
     }
 
@@ -3099,6 +3507,9 @@ export class GameController {
             if (speed === 'fast' && this.opponentThinking.active) {
               this.opponentThinking = { active: true, text: null };
             }
+            this.patchTableThinkingInPlace();
+            this.renderModalLayer();
+            return;
           }
           this.render();
         },
@@ -3449,7 +3860,7 @@ export class GameController {
       const showdownBeat = this.activeShowdown
         ? this.activeShowdown.beats[this.activeShowdown.beatIndex] ?? null
         : null;
-      const displayObs: PlayerObservation =
+      const obsWithShowdownScore: PlayerObservation =
         showdownBeat && !showdownBeat.showNewScore && this.activeShowdown
           ? {
               ...rawObs,
@@ -3459,6 +3870,13 @@ export class GameController {
               ],
             }
           : rawObs;
+      const displayObs: PlayerObservation =
+        this.resolvingPicaPicaParallel && this.cachedPicaDuel0Tricks
+          ? {
+              ...obsWithShowdownScore,
+              tricks: this.cachedPicaDuel0Tricks,
+            }
+          : obsWithShowdownScore;
       const tutorialCoach = this.tutorialController
         ? this.tutorialController.getCoachPrompt()
         : null;
@@ -3483,6 +3901,7 @@ export class GameController {
           onOpenMazoConfirm: () => this.openModal('mazo_confirm'),
           onRequestMazo: () => this.handleRequestMazo(),
           onAdvanceHandFromFelt: () => this.handleAdvanceHandFromFelt(),
+          onSkipMatchOver: () => this.handleSkipMatchOverClimax(),
           onToggleMute: () => this.toggleSound(),
           onOpenHelp: () => this.openModal('help'),
           onOpenSettings: () => this.openModal('settings'),
@@ -3490,8 +3909,7 @@ export class GameController {
           onSkipShowdown: () => this.skipShowdownSequence(),
           onExitTutorial: () => this.exitTutorial('learn'),
           onToggleSignalsPopover: () => {
-            this.signalsPopoverOpen = !this.signalsPopoverOpen;
-            this.render();
+            this.setSignalsPopoverOpenInPlace(!this.signalsPopoverOpen);
           },
           onSendTeamSignal: (signal) => this.handleHumanTeamSignal(signal),
         },

@@ -35,6 +35,7 @@ export interface TeamTableUiState {
   readonly sentSignal: TeamSignalId | null;
   readonly thinkingSeatId: SeatId | null;
   readonly signalsPopoverOpen: boolean;
+  readonly resolvingPicaPicaParallel?: boolean;
 }
 
 export interface TableCompetitiveInfo {
@@ -48,6 +49,7 @@ export interface TableCallbacks {
   readonly onOpenMazoConfirm: () => void;
   readonly onRequestMazo?: () => void;
   readonly onAdvanceHandFromFelt?: () => void;
+  readonly onSkipMatchOver?: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenHelp: () => void;
   readonly onOpenSettings: () => void;
@@ -67,6 +69,7 @@ function escapeHtml(text: string): string {
 }
 
 const signalsMediaCleanup = new WeakMap<HTMLElement, () => void>();
+const signalsOutsideCleanup = new WeakMap<HTMLElement, () => void>();
 
 function renderSpeakerIconSvg(soundEnabled: boolean): string {
   if (soundEnabled) {
@@ -204,6 +207,34 @@ function renderTrickColumn(
   `;
 }
 
+function computeCascadeIndex(
+  trick: TrickState | undefined,
+  seatId: SeatId,
+): number {
+  if (!trick || trick.plays.length === 0) {
+    return 0;
+  }
+  const hasWinner = trick.winnerSeatId !== null && trick.winnerTeam !== 'TIE';
+  if (!hasWinner) {
+    const idx = trick.plays.findIndex((p) => p.seatId === seatId);
+    return idx >= 0 ? idx : 0;
+  }
+  if (trick.winnerSeatId === seatId) {
+    return trick.plays.length - 1;
+  }
+  let pos = 0;
+  for (const p of trick.plays) {
+    if (p.seatId === trick.winnerSeatId) {
+      continue;
+    }
+    if (p.seatId === seatId) {
+      return pos;
+    }
+    pos += 1;
+  }
+  return pos;
+}
+
 function renderTeamTrickSlot(
   trick: TrickState | undefined,
   index: 0 | 1 | 2,
@@ -213,7 +244,8 @@ function renderTeamTrickSlot(
   lastPlayedCardKey: string | null,
   playerCount: 4 | 6 = 4,
 ): string {
-  const play = trick?.plays.find((p) => p.seatId === seatId);
+  const playIndex = trick ? trick.plays.findIndex((p) => p.seatId === seatId) : -1;
+  const play = playIndex >= 0 ? trick?.plays[playIndex] : undefined;
   const isResolved = trick?.winnerTeam !== null && trick?.winnerTeam !== undefined;
   const seatTeam = seatId % 2 === 0 ? 0 : 1;
   const isWinner = trick?.winnerSeatId === seatId && trick.winnerTeam !== 'TIE';
@@ -221,6 +253,7 @@ function renderTeamTrickSlot(
   const playKey = play ? `${index}:${seatId}:${play.card.id}` : '';
   const justPlayed = play !== undefined && lastPlayedCardKey === playKey;
   const tilt = play ? getCardLandingTilt(play.card.id, index + seatId) : 0;
+  const cascadeIndex = play ? computeCascadeIndex(trick, seatId) : 0;
 
   if (!play) {
     return `
@@ -231,7 +264,12 @@ function renderTeamTrickSlot(
   }
 
   return `
-    <div class="trick-quad-slot ${teamClass}" data-seat-slot="${seatId}">
+    <div
+      class="trick-quad-slot is-played ${teamClass} ${isWinner ? 'is-winner-slot' : ''} ${isLoser ? 'is-loser-slot' : ''}"
+      data-seat-slot="${seatId}"
+      data-play-order="${playIndex}"
+      style="--play-order:${playIndex};--cascade-index:${cascadeIndex}"
+    >
       <div
         class="trick-card team-trick-card ${teamClass} ${isWinner ? 'is-winner' : ''} ${isLoser ? 'is-loser' : ''} ${isBravoCard(play.card.id) ? 'is-bravo' : ''} ${justPlayed ? 'is-just-played' : ''}"
         data-card-id="${play.card.id}"
@@ -279,13 +317,19 @@ export function renderTeamTrickColumn(
   }
 
   if (playerCount === 6) {
+    const playedCount = trick?.plays.length ?? 0;
     return `
       <div class="trick-col is-team-col is-hex-col ${colStateClass.trim()}" data-testid="trick-col-${index}">
         <div class="trick-col-header">
           <span class="trick-title">Baza ${index + 1}</span>
           ${outcomeBadge}
         </div>
-        <div class="trick-hex">
+        <div
+          class="trick-hex ${playedCount === 0 ? 'is-empty-hex' : ''}"
+          data-played-count="${playedCount}"
+          style="--played-count:${playedCount}"
+        >
+          ${playedCount === 0 ? '<div class="trick-hex-mobile-empty" aria-hidden="true"></div>' : ''}
           ${renderTeamTrickSlot(trick, index, 2, 'C2', 'is-team-us', lastPlayedCardKey, 6)}
           ${renderTeamTrickSlot(trick, index, 4, 'C4', 'is-team-us', lastPlayedCardKey, 6)}
           ${renderTeamTrickSlot(trick, index, 1, 'R1', 'is-team-them', lastPlayedCardKey, 6)}
@@ -411,9 +455,20 @@ function renderActionBar(
   tutorialCoach: TutorialCoachPrompt | null,
   showdownBanner: ShowdownBannerState | null,
   mazoConfirmArmed = false,
+  isResolvingPicaParallel = false,
 ): string {
-  if (obs.phase === 'HAND_OVER' || obs.phase === 'MATCH_OVER') {
+  if (obs.phase === 'HAND_OVER') {
     return '';
+  }
+
+  if (obs.phase === 'MATCH_OVER') {
+    return `
+      <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Fin del partido">
+        <button type="button" class="showdown-skip-btn" data-testid="match-over-skip-hint">
+          Tocá la mesa para ver el resumen →
+        </button>
+      </div>
+    `;
   }
 
   if (showdownBanner) {
@@ -422,6 +477,14 @@ function renderActionBar(
         <button type="button" class="showdown-skip-btn" data-testid="showdown-skip-hint">
           Tocá la mesa para continuar →
         </button>
+      </div>
+    `;
+  }
+
+  if (isResolvingPicaParallel) {
+    return `
+      <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Resolviendo mesas paralelas">
+        <span class="waiting-turn-pill" data-testid="pica-pica-waiting">Resolviendo mesas paralelas…</span>
       </div>
     `;
   }
@@ -610,6 +673,7 @@ function renderSideSeatZone(
     readonly isTeammate?: boolean;
     readonly signals?: readonly TeamSignalId[];
     readonly isDimmed?: boolean;
+    readonly shortLabel?: string;
   },
 ): string {
   const seat = obs.seats[seatId];
@@ -622,6 +686,7 @@ function renderSideSeatZone(
   const isTeammate = options?.isTeammate ?? false;
   const isDimmed = options?.isDimmed ?? false;
   const signals = !isDimmed ? (options?.signals ?? []) : [];
+  const shortLabel = options?.shortLabel ?? null;
 
   const signalChipsHtml = signals
     .map((sigId) => {
@@ -642,14 +707,20 @@ function renderSideSeatZone(
     <aside
       class="team-side-seat ${sidePos === 'west' ? 'is-west' : 'is-east'} ${isTeammate ? 'is-teammate' : ''} ${isDimmed ? 'is-pica-dimmed' : ''} ${isTurn ? 'is-active-turn' : ''}"
       data-testid="${testId}"
+      data-seat-id="${seatId}"
       aria-label="${seatLabel} (${isTeammate ? 'Compañero' : 'Rival'})"
     >
       <div class="side-seat-head">
         <span class="team-dot ${isTeammate ? 'is-us' : 'is-them'}" aria-hidden="true"></span>
-        <span class="seat-name">${seatLabel}</span>
+        <span class="seat-name seat-name-full">${seatLabel}</span>
+        ${shortLabel ? `<span class="seat-name seat-name-short" aria-hidden="true">${shortLabel}</span>` : ''}
         ${obs.manoSeatId === seatId && !isDimmed ? `<span class="mano-badge side-mano-badge" data-testid="mano-badge-${seatId}" title="Es mano">M</span>` : ''}
       </div>
-      <div class="side-seat-cards" aria-label="Cartas de ${seatLabel}: ${cardsCount}">
+      <div class="side-seat-rail-meta" aria-hidden="true">
+        <span class="side-seat-count" title="${cardsCount} cartas">${cardsCount}</span>
+        <span class="side-turn-dot"></span>
+      </div>
+      <div class="side-seat-cards" data-seat-cards="${seatId}" aria-label="Cartas de ${seatLabel}: ${cardsCount}">
         ${backsHtml}
       </div>
       ${signalChipsHtml}
@@ -758,10 +829,18 @@ export function renderTableView(
     : '';
   const selfLabel = competitiveInfo ? escapeHtml(competitiveInfo.playerLabel) : 'Vos';
 
+  const isMatchOverFelt = obs.phase === 'MATCH_OVER';
+  const isResolvingPicaParallel =
+    isPicaPica &&
+    !isMatchOverFelt &&
+    obs.phase !== 'HAND_OVER' &&
+    (Boolean(teamState?.resolvingPicaPicaParallel) ||
+      (obs.picaPica?.activeDuelIndex ?? 0) > 0);
+
   const sentSignal = !isPicaPica ? (teamState?.sentSignal ?? null) : null;
   const partnerSignals = teamState?.partnerSignals ?? [];
-  const signalsOpen = Boolean(isTeamMode && !isPicaPica && teamState?.signalsPopoverOpen);
-  const canUseSignals = isTeamMode && !isPicaPica;
+  const canUseSignals = isTeamMode && !isPicaPica && !isMatchOverFelt;
+  const signalsOpen = Boolean(canUseSignals && teamState?.signalsPopoverOpen);
   const signalsMediaQuery =
     canUseSignals && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 539px)')
@@ -789,6 +868,11 @@ export function renderTableView(
     prevSignalsCleanup();
     signalsMediaCleanup.delete(container);
   }
+  const prevOutsideCleanup = signalsOutsideCleanup.get(container);
+  if (prevOutsideCleanup) {
+    prevOutsideCleanup();
+    signalsOutsideCleanup.delete(container);
+  }
 
   let topZoneHtml: string;
   let feltStageHtml: string;
@@ -806,8 +890,9 @@ export function renderTableView(
 
     topZoneHtml = `
       <section
-        class="opponent-zone team-north-zone ${obs.activeSeatId === 3 ? 'is-active-turn' : ''}"
+        class="opponent-zone team-north-zone ${obs.activeSeatId === 3 && !isMatchOverFelt && !isResolvingPicaParallel ? 'is-active-turn' : ''}"
         data-testid="seat-north"
+        data-seat-id="3"
         aria-label="Zona de Rival 3 (Norte)"
       >
         <div class="player-tag">
@@ -815,7 +900,7 @@ export function renderTableView(
           <span class="seat-name" data-testid="north-label">Rival 3</span>
           ${obs.manoSeatId === 3 ? '<span class="mano-badge" data-testid="mano-badge-3">MANO</span>' : ''}
         </div>
-        <div class="opp-cards" aria-label="Cartas de Rival 3: ${northSeat?.cardsRemaining ?? 0}">
+        <div class="opp-cards" data-seat-cards="3" aria-label="Cartas de Rival 3: ${northSeat?.cardsRemaining ?? 0}">
           ${northBacks}
         </div>
         <div class="bubble-slot">
@@ -825,7 +910,7 @@ export function renderTableView(
               : ''
           }
           ${
-            !northBubble && thinkingSeatId === 3
+            !northBubble && thinkingSeatId === 3 && !isResolvingPicaParallel
               ? renderThinkingHtml({ active: true, text: null }, false)
               : ''
           }
@@ -834,44 +919,50 @@ export function renderTableView(
     `;
 
     const picaBannerHtml =
-      isPicaPica && obs.phase !== 'HAND_OVER' && !showdownBanner
-        ? '<div class="pica-pica-banner" data-testid="pica-pica-banner">Mano de Pica-Pica · Vos vs Rival 3</div>'
+      isPicaPica && obs.phase !== 'HAND_OVER' && !isMatchOverFelt && !showdownBanner
+        ? isResolvingPicaParallel
+          ? '<div class="pica-pica-banner is-resolving" data-testid="pica-pica-resolving">Resolviendo mesas paralelas…</div>'
+          : '<div class="pica-pica-banner" data-testid="pica-pica-banner">Mano de Pica-Pica · Vos vs Rival 3</div>'
         : '';
 
     feltStageHtml = `
       ${picaBannerHtml}
       <div class="team-felt-stage is-six-stage">
         <div class="team-side-col is-west-col">
-          ${renderSideSeatZone(obs, 2, 'seat-nw', 'Comp. 2', teamState?.seatBubbles[2] ?? null, thinkingSeatId === 2, {
+          ${renderSideSeatZone(obs, 2, 'seat-nw', 'Comp. 2', teamState?.seatBubbles[2] ?? null, thinkingSeatId === 2 && !isResolvingPicaParallel, {
             sidePos: 'west',
             isTeammate: true,
             signals: bySeatSignals[2] ?? [],
             isDimmed: isPicaPica,
+            shortLabel: 'C2',
           })}
-          ${renderSideSeatZone(obs, 1, 'seat-sw', 'Rival 1', teamState?.seatBubbles[1] ?? null, thinkingSeatId === 1, {
+          ${renderSideSeatZone(obs, 1, 'seat-sw', 'Rival 1', teamState?.seatBubbles[1] ?? null, thinkingSeatId === 1 && !isResolvingPicaParallel, {
             sidePos: 'west',
             isTeammate: false,
             isDimmed: isPicaPica,
+            shortLabel: 'R1',
           })}
         </div>
         <div class="team-center-tricks">
           <div class="tricks-grid is-team-tricks ${isPicaPica ? 'is-pica-tricks' : 'is-hex-tricks'}" data-testid="tricks-grid">
-            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
-            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
-            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey, 6, isPicaPica)}
+            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, 6, isPicaPica)}
+            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, 6, isPicaPica)}
+            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, 6, isPicaPica)}
           </div>
         </div>
         <div class="team-side-col is-east-col">
-          ${renderSideSeatZone(obs, 4, 'seat-ne', 'Comp. 4', teamState?.seatBubbles[4] ?? null, thinkingSeatId === 4, {
+          ${renderSideSeatZone(obs, 4, 'seat-ne', 'Comp. 4', teamState?.seatBubbles[4] ?? null, thinkingSeatId === 4 && !isResolvingPicaParallel, {
             sidePos: 'east',
             isTeammate: true,
             signals: bySeatSignals[4] ?? [],
             isDimmed: isPicaPica,
+            shortLabel: 'C4',
           })}
-          ${renderSideSeatZone(obs, 5, 'seat-se', 'Rival 5', teamState?.seatBubbles[5] ?? null, thinkingSeatId === 5, {
+          ${renderSideSeatZone(obs, 5, 'seat-se', 'Rival 5', teamState?.seatBubbles[5] ?? null, thinkingSeatId === 5 && !isResolvingPicaParallel, {
             sidePos: 'east',
             isTeammate: false,
             isDimmed: isPicaPica,
+            shortLabel: 'R5',
           })}
         </div>
       </div>
@@ -900,8 +991,9 @@ export function renderTableView(
 
     topZoneHtml = `
       <section
-        class="opponent-zone team-north-zone ${obs.activeSeatId === 2 ? 'is-active-turn' : ''}"
+        class="opponent-zone team-north-zone ${obs.activeSeatId === 2 && !isMatchOverFelt ? 'is-active-turn' : ''}"
         data-testid="seat-north"
+        data-seat-id="2"
         aria-label="Zona de Compañero (Norte)"
       >
         <div class="player-tag">
@@ -910,7 +1002,7 @@ export function renderTableView(
           ${obs.manoSeatId === 2 ? '<span class="mano-badge" data-testid="mano-badge-2">MANO</span>' : ''}
           ${partnerChipsHtml}
         </div>
-        <div class="opp-cards" aria-label="Cartas de Compañero: ${northSeat?.cardsRemaining ?? 0}">
+        <div class="opp-cards" data-seat-cards="2" aria-label="Cartas de Compañero: ${northSeat?.cardsRemaining ?? 0}">
           ${northBacks}
         </div>
         <div class="bubble-slot">
@@ -933,9 +1025,9 @@ export function renderTableView(
         ${renderSideSeatZone(obs, 1, 'seat-west', 'Oeste', westBubble, thinkingSeatId === 1)}
         <div class="team-center-tricks">
           <div class="tricks-grid is-team-tricks" data-testid="tricks-grid">
-            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+            ${renderTeamTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
+            ${renderTeamTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
+            ${renderTeamTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
           </div>
         </div>
         ${renderSideSeatZone(obs, 3, 'seat-east', 'Este', eastBubble, thinkingSeatId === 3)}
@@ -948,8 +1040,9 @@ export function renderTableView(
   } else {
     topZoneHtml = `
       <section
-        class="opponent-zone ${obs.activeSeatId === 1 ? 'is-active-turn' : ''}"
+        class="opponent-zone ${obs.activeSeatId === 1 && !isMatchOverFelt ? 'is-active-turn' : ''}"
         data-testid="opponent-zone"
+        data-seat-id="1"
         aria-label="Zona del rival"
       >
         <div class="player-tag">
@@ -957,7 +1050,7 @@ export function renderTableView(
           <span class="seat-name" data-testid="opponent-label">${escapeHtml(rivalLabel)}</span>
           ${obs.manoSeatId === 1 ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
         </div>
-        <div class="opp-cards" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">
+        <div class="opp-cards" data-seat-cards="1" aria-label="Cartas restantes de la IA: ${seatOpp?.cardsRemaining ?? 0}">
           ${oppBacks}
         </div>
         <div class="bubble-slot">
@@ -973,9 +1066,9 @@ export function renderTableView(
 
     feltStageHtml = `
       <div class="tricks-grid" data-testid="tricks-grid">
-        ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-        ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
-        ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER', animHints.lastPlayedCardKey)}
+        ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
+        ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
+        ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey)}
       </div>
     `;
 
@@ -993,7 +1086,7 @@ export function renderTableView(
 
   container.innerHTML = `
     <div
-      class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''}"
+      class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''} ${isMatchOverFelt ? 'is-match-over-climax' : ''}"
       data-testid="table-screen"
       data-player-count="${obs.config.playerCount}"
       data-hand-mode="${obs.handMode ?? 'REDONDO'}"
@@ -1046,7 +1139,7 @@ export function renderTableView(
 
         ${topZoneHtml}
 
-        <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''} ${isHandOverFelt ? 'is-hand-over-skippable' : ''}" data-testid="table-felt">
+        <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''} ${isHandOverFelt ? 'is-hand-over-skippable' : ''} ${isMatchOverFelt ? 'is-match-over-skippable' : ''}" data-testid="table-felt">
           <div class="felt-deco-corners" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
           ${renderOfflineBadge(isOffline)}
           ${renderPhysicalDeck()}
@@ -1070,13 +1163,14 @@ export function renderTableView(
           ${
             isHandOverFelt
               ? renderHandOverCard(obs, handBreakdown, tutorialCoach)
-              : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed)
+              : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed, isResolvingPicaParallel)
           }
         </section>
 
         <section
           class="player-hand-zone ${obs.activeSeatId === 0 && obs.phase === 'PLAYING' ? 'is-active-turn' : ''}"
           data-testid="player-hand-zone"
+          data-seat-id="0"
           aria-label="Tu mano"
         >
           <div class="self-tag-row ${canUseSignals ? 'has-signals-slot' : ''}">
@@ -1095,6 +1189,7 @@ export function renderTableView(
           <div
             class="player-hand ${isAuctionAwaitingPlayer ? 'is-cards-dimmed' : ''}"
             data-testid="player-hand"
+            data-seat-cards="0"
           >
             ${playerCardsHtml}
           </div>
@@ -1151,13 +1246,20 @@ export function renderTableView(
   }
 
   if (signalsOpen) {
-    container.querySelector('[data-testid="table-screen"]')?.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('.signals-control-wrap')) {
-        return;
-      }
-      callbacks.onToggleSignalsPopover?.();
-    });
+    const tableScreenEl = container.querySelector<HTMLElement>('[data-testid="table-screen"]');
+    if (tableScreenEl) {
+      const onOutsideClick = (e: Event): void => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.signals-control-wrap')) {
+          return;
+        }
+        callbacks.onToggleSignalsPopover?.();
+      };
+      tableScreenEl.addEventListener('click', onOutsideClick);
+      signalsOutsideCleanup.set(container, () => {
+        tableScreenEl.removeEventListener('click', onOutsideClick);
+      });
+    }
   }
 
   container.querySelector('[data-testid="compact-score-btn"]')?.addEventListener('click', () => {
@@ -1167,7 +1269,7 @@ export function renderTableView(
     e.stopPropagation();
     callbacks.onToggleSignalsPopover?.();
   });
-  container.querySelectorAll<HTMLButtonElement>('[data-signal-id]').forEach((btn) => {
+  container.querySelectorAll<HTMLButtonElement>('.signal-option-btn[data-signal-id]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const sig = btn.dataset.signalId as TeamSignalId | undefined;
@@ -1193,7 +1295,14 @@ export function renderTableView(
     e.stopPropagation();
     callbacks.onExitTutorial?.();
   });
-  if (showdownBanner) {
+  if (isMatchOverFelt) {
+    container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', () => {
+      callbacks.onSkipMatchOver?.();
+    });
+    container.querySelector('[data-testid="match-over-skip-hint"]')?.addEventListener('click', () => {
+      callbacks.onSkipMatchOver?.();
+    });
+  } else if (showdownBanner) {
     container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', () => {
       callbacks.onSkipShowdown?.();
     });
@@ -1256,4 +1365,164 @@ export function renderTableView(
       callbacks.onAction(playAction);
     }
   });
+}
+
+/**
+ * Lightweight in-place DOM patch for the mute button (preserves running WAAPI animations).
+ */
+export function patchTableMuteButton(container: HTMLElement, soundEnabled: boolean): boolean {
+  const btn = container.querySelector<HTMLButtonElement>('[data-testid="quick-mute-btn"]');
+  if (!btn) {
+    return false;
+  }
+  btn.classList.toggle('is-muted', !soundEnabled);
+  btn.setAttribute('aria-label', soundEnabled ? 'Silenciar sonido' : 'Activar sonido');
+  btn.setAttribute('aria-pressed', soundEnabled ? 'false' : 'true');
+  btn.setAttribute('title', soundEnabled ? 'Silenciar (S)' : 'Activar sonido (S)');
+  btn.innerHTML = renderSpeakerIconSvg(soundEnabled);
+  return true;
+}
+
+/**
+ * Lightweight in-place DOM patch for the Signals popover (preserves running WAAPI animations).
+ */
+export function patchTableSignalsPopover(
+  container: HTMLElement,
+  open: boolean,
+  sentSignal: TeamSignalId | null,
+  callbacks: {
+    readonly onSendTeamSignal: (signal: TeamSignalId) => void;
+    readonly onClose: () => void;
+  },
+): boolean {
+  const wrap = container.querySelector<HTMLElement>('.signals-control-wrap');
+  const trigger = wrap?.querySelector<HTMLButtonElement>('[data-testid="signals-btn"]');
+  const tableScreen = container.querySelector<HTMLElement>('[data-testid="table-screen"]');
+  if (!wrap || !trigger || !tableScreen) {
+    return false;
+  }
+
+  const prevOutsideCleanup = signalsOutsideCleanup.get(container);
+  if (prevOutsideCleanup) {
+    prevOutsideCleanup();
+    signalsOutsideCleanup.delete(container);
+  }
+
+  trigger.classList.toggle('is-open', open);
+  trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  wrap.querySelector('[data-testid="signals-popover"]')?.remove();
+
+  if (open) {
+    wrap.insertAdjacentHTML('beforeend', renderSignalsPopover(sentSignal));
+    wrap.querySelectorAll<HTMLButtonElement>('.signal-option-btn[data-signal-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sig = btn.dataset.signalId as TeamSignalId | undefined;
+        if (sig) {
+          callbacks.onSendTeamSignal(sig);
+        }
+      });
+    });
+
+    const onOutsideClick = (e: Event): void => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.signals-control-wrap')) {
+        return;
+      }
+      callbacks.onClose();
+    };
+    tableScreen.addEventListener('click', onOutsideClick);
+    signalsOutsideCleanup.set(container, () => {
+      tableScreen.removeEventListener('click', onOutsideClick);
+    });
+  }
+
+  return true;
+}
+
+/**
+ * Lightweight in-place DOM patch for the Offline badge on the felt (preserves running WAAPI animations).
+ */
+export function patchTableOfflineBadge(container: HTMLElement, isOffline: boolean): boolean {
+  const felt = container.querySelector<HTMLElement>('[data-testid="table-felt"]');
+  if (!felt) {
+    return false;
+  }
+  const existing = felt.querySelector<HTMLElement>('[data-testid="offline-badge"]');
+  if (isOffline && !existing) {
+    const decoCorners = felt.querySelector('.felt-deco-corners');
+    if (decoCorners) {
+      decoCorners.insertAdjacentHTML('afterend', renderOfflineBadge(true));
+    } else {
+      felt.insertAdjacentHTML('afterbegin', renderOfflineBadge(true));
+    }
+  } else if (!isOffline && existing) {
+    existing.remove();
+  }
+  return true;
+}
+
+/**
+ * Lightweight in-place DOM patch for the opponent/bot thinking indicator (preserves running WAAPI animations).
+ */
+export function patchTableThinkingIndicator(
+  container: HTMLElement,
+  obs: PlayerObservation,
+  opponentThinking: OpponentThinkingState,
+  oppBubble: SpeechBubble | null,
+  teamState?: TeamTableUiState,
+): boolean {
+  const tableScreen = container.querySelector<HTMLElement>('[data-testid="table-screen"]');
+  if (!tableScreen) {
+    return false;
+  }
+
+  if (obs.config.playerCount === 2) {
+    const slot = container.querySelector<HTMLElement>('[data-testid="opponent-zone"] .bubble-slot');
+    if (!slot) {
+      return false;
+    }
+    slot.querySelector('[data-testid="opponent-thinking"]')?.remove();
+    const html = renderThinkingHtml(opponentThinking, oppBubble !== null);
+    if (html) {
+      slot.insertAdjacentHTML('beforeend', html);
+    }
+    return true;
+  }
+
+  const thinkingSeatId = teamState?.thinkingSeatId ?? null;
+  const seatBubbles = teamState?.seatBubbles ?? {};
+  const isResolvingPicaParallel = Boolean(teamState?.resolvingPicaPicaParallel);
+
+  tableScreen.querySelectorAll('[data-testid="opponent-thinking"]').forEach((el) => el.remove());
+
+  if (thinkingSeatId === null || isResolvingPicaParallel) {
+    return true;
+  }
+
+  const northSeatId = obs.config.playerCount === 6 ? 3 : 2;
+  if (thinkingSeatId === northSeatId) {
+    if (!seatBubbles[northSeatId]) {
+      const slot = container.querySelector<HTMLElement>('[data-testid="seat-north"] .bubble-slot');
+      slot?.insertAdjacentHTML('beforeend', renderThinkingHtml({ active: true, text: null }, false));
+    }
+    return true;
+  }
+
+  if (!seatBubbles[thinkingSeatId]) {
+    const sideEl = container.querySelector<HTMLElement>(
+      `.team-side-seat[data-seat-id="${thinkingSeatId}"]`,
+    );
+    if (sideEl) {
+      const bubbleEl = sideEl.querySelector('.side-seat-bubble');
+      const pillHtml =
+        '<div class="thinking-mini-pill side-thinking-pill" data-testid="opponent-thinking" aria-label="Pensando"><span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>';
+      if (bubbleEl) {
+        bubbleEl.insertAdjacentHTML('beforebegin', pillHtml);
+      } else {
+        sideEl.insertAdjacentHTML('beforeend', pillHtml);
+      }
+    }
+  }
+  return true;
 }

@@ -3,14 +3,22 @@ import { AnimationCue, CalloutCue } from './types.js';
 
 export interface PreRenderRects {
   readonly handCards: ReadonlyMap<string, DOMRect>;
+  readonly seatOrigins: ReadonlyMap<number, DOMRect>;
   readonly oppOrigin: DOMRect | null;
   readonly deckOrigin: DOMRect | null;
   readonly prevOppBubbleSeq: number | null;
   readonly prevPlayerBubbleSeq: number | null;
+  readonly prevSeatBubbleSeqs: ReadonlyMap<number, number>;
 }
+
+const SEAT_IDS: readonly number[] = [0, 1, 2, 3, 4, 5];
 
 const activeAnimations = new Set<Animation>();
 let calloutTimerId: number | null = null;
+
+function isVisibleRect(rect: DOMRect | null): rect is DOMRect {
+  return rect !== null && rect.width > 0 && rect.height > 0;
+}
 
 function prefersReducedMotion(): boolean {
   try {
@@ -67,6 +75,20 @@ export function getCardLandingTilt(cardId: string, trickIndex: number): number {
   return Number((normalized * 3.6).toFixed(2));
 }
 
+function resolveSeatOriginRect(screenRoot: HTMLElement, seatId: number): DOMRect | null {
+  const cardsEl = screenRoot.querySelector<HTMLElement>(`[data-seat-cards="${seatId}"]`);
+  const cardsRect = cardsEl ? cardsEl.getBoundingClientRect() : null;
+  if (isVisibleRect(cardsRect)) {
+    return cardsRect;
+  }
+  const zoneEl = screenRoot.querySelector<HTMLElement>(`[data-seat-id="${seatId}"]`);
+  const zoneRect = zoneEl ? zoneEl.getBoundingClientRect() : null;
+  if (isVisibleRect(zoneRect)) {
+    return zoneRect;
+  }
+  return null;
+}
+
 /**
  * Captures pre-render bounding boxes for FLIP transitions before DOM replacement.
  */
@@ -78,8 +100,23 @@ export function capturePreRenderRects(screenRoot: HTMLElement): PreRenderRects {
       handCards.set(id, el.getBoundingClientRect());
     }
   });
+
+  const seatOrigins = new Map<number, DOMRect>();
+  for (const seatId of SEAT_IDS) {
+    const rect = resolveSeatOriginRect(screenRoot, seatId);
+    if (rect) {
+      seatOrigins.set(seatId, rect);
+    }
+  }
+
   const oppEl = screenRoot.querySelector<HTMLElement>('.opp-cards');
+  const oppElRect = oppEl ? oppEl.getBoundingClientRect() : null;
+  const oppOrigin = isVisibleRect(oppElRect) ? oppElRect : seatOrigins.get(1) ?? null;
+
   const deckEl = screenRoot.querySelector<HTMLElement>('[data-testid="table-deck"]');
+  const deckElRect = deckEl ? deckEl.getBoundingClientRect() : null;
+  const deckOrigin = isVisibleRect(deckElRect) ? deckElRect : null;
+
   const oppBubbleEl = screenRoot.querySelector<HTMLElement>('[data-testid="opponent-bubble"]');
   const playerBubbleEl = screenRoot.querySelector<HTMLElement>('[data-testid="player-bubble"]');
   const parseSeq = (el: HTMLElement | null): number | null => {
@@ -88,12 +125,26 @@ export function capturePreRenderRects(screenRoot: HTMLElement): PreRenderRects {
     const n = Number.parseInt(raw, 10);
     return Number.isFinite(n) ? n : null;
   };
+
+  const prevSeatBubbleSeqs = new Map<number, number>();
+  for (const seatId of SEAT_IDS) {
+    const seatBubbleEl = screenRoot.querySelector<HTMLElement>(
+      `[data-testid="seat-bubble-${seatId}"]`,
+    );
+    const seq = parseSeq(seatBubbleEl);
+    if (seq !== null) {
+      prevSeatBubbleSeqs.set(seatId, seq);
+    }
+  }
+
   return {
     handCards,
-    oppOrigin: oppEl ? oppEl.getBoundingClientRect() : null,
-    deckOrigin: deckEl ? deckEl.getBoundingClientRect() : null,
+    seatOrigins,
+    oppOrigin,
+    deckOrigin,
     prevOppBubbleSeq: parseSeq(oppBubbleEl),
     prevPlayerBubbleSeq: parseSeq(playerBubbleEl),
+    prevSeatBubbleSeqs,
   };
 }
 
@@ -118,15 +169,30 @@ function runDealAnimation(
   deckOrigin: DOMRect | null,
   reduced: boolean,
 ): void {
+  const liveDeckEl = screenRoot.querySelector<HTMLElement>('[data-testid="table-deck"]');
+  const liveDeckRect = liveDeckEl ? liveDeckEl.getBoundingClientRect() : null;
+  const resolvedDeckOrigin = isVisibleRect(deckOrigin)
+    ? deckOrigin
+    : isVisibleRect(liveDeckRect)
+      ? liveDeckRect
+      : null;
+
+  const oppCards = Array.from(screenRoot.querySelectorAll<HTMLElement>('.opp-mini-card')).filter(
+    (el) => isVisibleRect(el.getBoundingClientRect()),
+  );
+  const sideCards = Array.from(screenRoot.querySelectorAll<HTMLElement>('.side-mini-card')).filter(
+    (el) => isVisibleRect(el.getBoundingClientRect()),
+  );
   const playerCards = Array.from(
     screenRoot.querySelectorAll<HTMLElement>('[data-testid="hand-card"]'),
   );
-  const oppCards = Array.from(screenRoot.querySelectorAll<HTMLElement>('.opp-mini-card'));
-  const targets = [...oppCards, ...playerCards];
+  const targets = [...oppCards, ...sideCards, ...playerCards];
 
   if (targets.length === 0) {
     return;
   }
+
+  const staggerMs = targets.length > 8 ? 22 : 38;
 
   targets.forEach((el, idx) => {
     if (reduced) {
@@ -139,11 +205,11 @@ function runDealAnimation(
     }
 
     const toRect = el.getBoundingClientRect();
-    const dx = deckOrigin
-      ? deckOrigin.left + deckOrigin.width / 2 - (toRect.left + toRect.width / 2)
+    const dx = resolvedDeckOrigin
+      ? resolvedDeckOrigin.left + resolvedDeckOrigin.width / 2 - (toRect.left + toRect.width / 2)
       : -120;
-    const dy = deckOrigin
-      ? deckOrigin.top + deckOrigin.height / 2 - (toRect.top + toRect.height / 2)
+    const dy = resolvedDeckOrigin
+      ? resolvedDeckOrigin.top + resolvedDeckOrigin.height / 2 - (toRect.top + toRect.height / 2)
       : -80;
 
     animateElement(
@@ -155,12 +221,12 @@ function runDealAnimation(
         },
         {
           opacity: 1,
-          transform: 'translate(0px, 0px) scale(1) rotate(var(--fan-angle, 0deg))',
+          transform: 'translate(0px, var(--fan-y, 0px)) scale(1) rotate(var(--fan-angle, 0deg))',
         },
       ],
       {
         duration: 220,
-        delay: idx * 38,
+        delay: idx * staggerMs,
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         fill: 'backwards',
       },
@@ -193,8 +259,10 @@ function runCardSlapAnimation(
   const destRect = cardEl.getBoundingClientRect();
   const originRect =
     played.seatId === 0
-      ? preRects.handCards.get(played.cardId) ?? null
-      : preRects.oppOrigin;
+      ? preRects.handCards.get(played.cardId) ?? preRects.seatOrigins.get(0) ?? null
+      : preRects.seatOrigins.get(played.seatId) ??
+        resolveSeatOriginRect(screenRoot, played.seatId) ??
+        preRects.oppOrigin;
 
   const dx = originRect
     ? originRect.left + originRect.width / 2 - (destRect.left + destRect.width / 2)
@@ -443,4 +511,11 @@ export function runPostRenderAnimations(
     preRects.prevPlayerBubbleSeq,
     reduced,
   );
+  for (const seatId of SEAT_IDS) {
+    runBubbleEntryOrCrossFade(
+      screenRoot.querySelector<HTMLElement>(`[data-testid="seat-bubble-${seatId}"]`),
+      preRects.prevSeatBubbleSeqs.get(seatId) ?? null,
+      reduced,
+    );
+  }
 }

@@ -148,4 +148,51 @@ describe('U-21: Motor de frases criollas por personalidad y cadencia humana', ()
     }
     expect(sumAgresivo).toBeLessThan(sumEstratega);
   });
+
+  it('acelera el ritmo por bot ~45–55% en mesas 2v2 y 3v3 frente a 1v1', () => {
+    let rng = 2468;
+    let sum2 = 0;
+    let sum4 = 0;
+    let sum6 = 0;
+
+    for (let i = 0; i < 40; i += 1) {
+      const r2 = computeBotPacingDelay({
+        speed: 'normal',
+        decisionKind: i % 2 === 0 ? 'play_card' : 'respond_call',
+        hadRecentCallOrReveal: i % 3 === 0,
+        personality: 'equilibrado',
+        rngState: rng,
+        playerCount: 2,
+      });
+      const r4 = computeBotPacingDelay({
+        speed: 'normal',
+        decisionKind: i % 2 === 0 ? 'play_card' : 'respond_call',
+        hadRecentCallOrReveal: i % 3 === 0,
+        personality: 'equilibrado',
+        rngState: rng,
+        playerCount: 4,
+      });
+      const r6 = computeBotPacingDelay({
+        speed: 'normal',
+        decisionKind: i % 2 === 0 ? 'play_card' : 'respond_call',
+        hadRecentCallOrReveal: i % 3 === 0,
+        personality: 'equilibrado',
+        rngState: rng,
+        playerCount: 6,
+      });
+
+      sum2 += r2.totalDelayMs;
+      sum4 += r4.totalDelayMs;
+      sum6 += r6.totalDelayMs;
+      rng = r2.nextRngState;
+    }
+
+    const ratio4 = sum4 / sum2;
+    const ratio6 = sum6 / sum2;
+    expect(ratio4).toBeGreaterThanOrEqual(0.5);
+    expect(ratio4).toBeLessThanOrEqual(0.6);
+    expect(ratio6).toBeGreaterThanOrEqual(0.43);
+    expect(ratio6).toBeLessThanOrEqual(0.53);
+    expect(sum6).toBeLessThan(sum4);
+  });
 });

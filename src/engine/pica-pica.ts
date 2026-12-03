@@ -8,9 +8,11 @@ import {
   IllegalActionError,
   MatchState,
   PicaPicaDuelSummary,
+  PicaPicaScoreEntry,
   PicaPicaState,
   PlayerObservation,
   PublicSeatView,
+  ScoreReason,
   SeatId,
   SeatState,
   TeamId,
@@ -226,6 +228,7 @@ export function createPicaPicaHandState(
       pointsTeam0: 0,
       pointsTeam1: 0,
       completed: false,
+      scoreBreakdown: [],
     },
     {
       duelIndex: 1,
@@ -234,6 +237,7 @@ export function createPicaPicaHandState(
       pointsTeam0: 0,
       pointsTeam1: 0,
       completed: false,
+      scoreBreakdown: [],
     },
     {
       duelIndex: 2,
@@ -242,6 +246,7 @@ export function createPicaPicaHandState(
       pointsTeam0: 0,
       pointsTeam1: 0,
       completed: false,
+      scoreBreakdown: [],
     },
   ];
 
@@ -306,6 +311,45 @@ function syncSeatsFromDuel(
   return updated;
 }
 
+const PICA_PICA_REASON_ORDER: readonly ScoreReason[] = [
+  'FLOR',
+  'ENVIDO',
+  'TRUCO',
+  'MAZO',
+  'HAND',
+];
+
+function collectPicaPicaTeamPointsByReason(
+  summaries: readonly [PicaPicaDuelSummary, PicaPicaDuelSummary, PicaPicaDuelSummary],
+  teamId: TeamId,
+): Record<ScoreReason, number> {
+  const totals: Record<ScoreReason, number> = {
+    FLOR: 0,
+    ENVIDO: 0,
+    TRUCO: 0,
+    MAZO: 0,
+    HAND: 0,
+  };
+
+  for (const summary of summaries) {
+    const breakdown = summary.scoreBreakdown;
+    if (breakdown && breakdown.length > 0) {
+      for (const entry of breakdown) {
+        if (entry.teamId === teamId && entry.points > 0) {
+          totals[entry.reason] += entry.points;
+        }
+      }
+    } else {
+      const legacyPts = teamId === 0 ? summary.pointsTeam0 : summary.pointsTeam1;
+      if (legacyPts > 0) {
+        totals.HAND += legacyPts;
+      }
+    }
+  }
+
+  return totals;
+}
+
 export function applyPicaPicaAction(
   state: MatchState,
   action: Action,
@@ -325,20 +369,46 @@ export function applyPicaPicaAction(
   nextDuelsList[idx] = res.state;
   const updatedSeats = syncSeatsFromDuel(state.seats, res.state, pair);
 
+  const stepAwards: PicaPicaScoreEntry[] = [];
   const events: DomainEvent[] = [];
   for (const ev of res.events) {
+    if (ev.type === 'POINTS_AWARDED' && ev.points > 0) {
+      stepAwards.push({
+        teamId: ev.teamId,
+        points: ev.points,
+        reason: ev.reason,
+      });
+    }
     const mapped = mapDuelEventToGlobal(ev, pair);
     if (mapped) {
       events.push(mapped);
     }
   }
 
+  const prevSummary = pp.summaries[idx];
+  const prevBreakdown = prevSummary.scoreBreakdown ?? [];
+  const updatedBreakdown =
+    stepAwards.length > 0 ? [...prevBreakdown, ...stepAwards] : prevBreakdown;
+
   const duelFinished = res.state.phase === 'HAND_OVER' || res.state.phase === 'MATCH_OVER';
   if (!duelFinished) {
+    const nextSummaries = [pp.summaries[0], pp.summaries[1], pp.summaries[2]] as [
+      PicaPicaDuelSummary,
+      PicaPicaDuelSummary,
+      PicaPicaDuelSummary,
+    ];
+    if (stepAwards.length > 0) {
+      nextSummaries[idx] = {
+        ...prevSummary,
+        pointsTeam0: res.state.teams[0].score,
+        pointsTeam1: res.state.teams[1].score,
+        scoreBreakdown: updatedBreakdown,
+      };
+    }
     const nextPP: PicaPicaState = {
       activeDuelIndex: idx,
       duels: nextDuelsList,
-      summaries: pp.summaries,
+      summaries: nextSummaries,
     };
     return {
       state: {
@@ -359,7 +429,7 @@ export function applyPicaPicaAction(
     };
   }
 
-  // Current duel completed -> update summary
+  // Current duel completed -> update summary with exact category breakdown
   const nextSummaries = [pp.summaries[0], pp.summaries[1], pp.summaries[2]] as [
     PicaPicaDuelSummary,
     PicaPicaDuelSummary,
@@ -372,6 +442,7 @@ export function applyPicaPicaAction(
     pointsTeam0: res.state.teams[0].score,
     pointsTeam1: res.state.teams[1].score,
     completed: true,
+    scoreBreakdown: updatedBreakdown,
   };
 
   if (idx < 2) {
@@ -402,7 +473,7 @@ export function applyPicaPicaAction(
     };
   }
 
-  // All 3 Pica-Pica duels finished -> sum team points cleanly (Mano team first if target reached)
+  // All 3 Pica-Pica duels finished -> credit points preserving real scoring categories (Mano team first)
   const total0 = nextSummaries[0].pointsTeam0 + nextSummaries[1].pointsTeam0 + nextSummaries[2].pointsTeam0;
   const total1 = nextSummaries[0].pointsTeam1 + nextSummaries[1].pointsTeam1 + nextSummaries[2].pointsTeam1;
   const manoTeam: TeamId = (state.manoSeatId % 2) as TeamId;
@@ -413,36 +484,34 @@ export function applyPicaPicaAction(
   let workingTeams = state.teams;
   let matchWinner: TeamId | null = null;
 
-  const firstPoints = manoTeam === 0 ? total0 : total1;
-  if (firstPoints > 0) {
-    const res1 = awardPoints(workingTeams, manoTeam, firstPoints, state.config.targetScore);
-    workingTeams = res1.teams;
-    events.push({
-      type: 'POINTS_AWARDED',
-      teamId: manoTeam,
-      points: firstPoints,
-      reason: 'HAND',
-      newScore: res1.newScore,
-    });
-    if (res1.reachedTarget) {
-      matchWinner = manoTeam;
+  const creditTeamByCategory = (teamId: TeamId): void => {
+    const pointsByReason = collectPicaPicaTeamPointsByReason(nextSummaries, teamId);
+    for (const reason of PICA_PICA_REASON_ORDER) {
+      if (matchWinner !== null) {
+        break;
+      }
+      const pts = pointsByReason[reason];
+      if (pts <= 0) {
+        continue;
+      }
+      const awarded = awardPoints(workingTeams, teamId, pts, state.config.targetScore);
+      workingTeams = awarded.teams;
+      events.push({
+        type: 'POINTS_AWARDED',
+        teamId,
+        points: pts,
+        reason,
+        newScore: awarded.newScore,
+      });
+      if (awarded.reachedTarget) {
+        matchWinner = teamId;
+      }
     }
-  }
+  };
 
-  const secondPoints = otherTeam === 0 ? total0 : total1;
-  if (matchWinner === null && secondPoints > 0) {
-    const res2 = awardPoints(workingTeams, otherTeam, secondPoints, state.config.targetScore);
-    workingTeams = res2.teams;
-    events.push({
-      type: 'POINTS_AWARDED',
-      teamId: otherTeam,
-      points: secondPoints,
-      reason: 'HAND',
-      newScore: res2.newScore,
-    });
-    if (res2.reachedTarget) {
-      matchWinner = otherTeam;
-    }
+  creditTeamByCategory(manoTeam);
+  if (matchWinner === null) {
+    creditTeamByCategory(otherTeam);
   }
 
   events.push({

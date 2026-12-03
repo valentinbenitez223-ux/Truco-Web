@@ -339,6 +339,126 @@ describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadore
     expect(obsAfter.legalActions).toEqual([{ type: 'START_NEXT_HAND' }]);
   });
 
+  it('preserva categorías reales de puntuación (FLOR, ENVIDO, TRUCO, MAZO, HAND) al consolidar los 3 duelos de Pica-Pica', () => {
+    // Caso A: ENVIDO + TRUCO (rechazado) + MAZO + HAND en los 3 duelos (sin Flor)
+    const baseNoFlor = setupControlled6pMatch({
+      config: { targetScore: 30, withFlor: false },
+      scores: [8, 8],
+      manoSeatId: 0, // Duel 0 [0,3] mano=0, Duel 1 [2,5] mano=2, Duel 2 [4,1] mano=1
+      hands: [
+        [c(1, 'espada'), c(7, 'oro'), c(6, 'oro')], // seat 0: Envido 33 + Ancho de Espada
+        [c(4, 'copa'), c(5, 'copa'), c(6, 'basto')], // seat 1
+        [c(1, 'basto'), c(3, 'espada'), c(2, 'copa')], // seat 2: fuerte para ganar bazas (HAND)
+        [c(7, 'copa'), c(5, 'copa'), c(4, 'basto')], // seat 3: Envido 32
+        [c(12, 'espada'), c(11, 'oro'), c(10, 'basto')], // seat 4
+        [c(4, 'espada'), c(5, 'oro'), c(6, 'copa')], // seat 5: débil en bazas
+      ],
+    });
+    const handsNoFlor = baseNoFlor.seats.map((s) => s.initialHand);
+    let pp = createPicaPicaHandState(
+      baseNoFlor,
+      2,
+      0,
+      handsNoFlor,
+      baseNoFlor.rngState,
+      () => baseNoFlor.seats,
+      (pairHands, manoLocal) =>
+        createScriptedMatch(
+          pairHands,
+          { ...baseNoFlor.config, playerCount: 2, targetScore: 30, isPicaPicaDuel: true },
+          manoLocal,
+        ).state,
+    ).state;
+
+    // Duelo 0 (0 vs 3): Envido querido (+2 Team 0 -> ENVIDO) + Truco rechazado por 3 (+1 Team 0 -> TRUCO)
+    pp = applyAction(pp, { type: 'CALL_ENVIDO', seatId: 0 }).state;
+    pp = applyAction(pp, { type: 'ACCEPT_ENVIDO', seatId: 3 }).state;
+    pp = applyAction(pp, { type: 'CALL_TRUCO', seatId: 0 }).state;
+    pp = applyAction(pp, { type: 'REJECT_TRUCO', seatId: 3 }).state;
+    expect(pp.picaPica?.activeDuelIndex).toBe(1);
+
+    // Duelo 1 (2 vs 5): Juegan bazas y gana Team 0 por cartas (+1 Team 0 -> HAND)
+    pp = applyAction(pp, { type: 'PLAY_CARD', seatId: 2, cardId: c(1, 'basto').id }).state;
+    pp = applyAction(pp, { type: 'PLAY_CARD', seatId: 5, cardId: c(4, 'espada').id }).state;
+    pp = applyAction(pp, { type: 'PLAY_CARD', seatId: 2, cardId: c(3, 'espada').id }).state;
+    pp = applyAction(pp, { type: 'PLAY_CARD', seatId: 5, cardId: c(5, 'oro').id }).state;
+    expect(pp.picaPica?.activeDuelIndex).toBe(2);
+
+    // Duelo 2 (4 vs 1, mano=1): Seat 1 se va al mazo en primera (+2 Team 0 -> MAZO)
+    const finalRes = applyAction(pp, { type: 'GO_TO_MAZO', seatId: 1 });
+    expect(finalRes.state.phase).toBe('HAND_OVER');
+
+    const awarded = finalRes.events.filter(
+      (e): e is Extract<(typeof finalRes.events)[number], { type: 'POINTS_AWARDED' }> =>
+        e.type === 'POINTS_AWARDED',
+    );
+    expect(awarded.map((e) => ({ teamId: e.teamId, reason: e.reason, points: e.points }))).toEqual([
+      { teamId: 0, reason: 'ENVIDO', points: 2 },
+      { teamId: 0, reason: 'TRUCO', points: 1 },
+      { teamId: 0, reason: 'MAZO', points: 2 },
+      { teamId: 0, reason: 'HAND', points: 1 },
+    ]);
+    expect(finalRes.state.teams[0].score).toBe(8 + 6);
+    expect(finalRes.state.teams[1].score).toBe(8);
+
+    // Caso B: Preserva FLOR para ambos equipos junto con MAZO/TRUCO sin colapsar en HAND
+    const baseFlor = setupControlled6pMatch({
+      config: { targetScore: 30, withFlor: true },
+      scores: [10, 10],
+      manoSeatId: 0,
+      hands: [
+        [c(7, 'espada'), c(6, 'espada'), c(5, 'espada')], // seat 0: Flor 38
+        [c(4, 'copa'), c(5, 'basto'), c(6, 'oro')],
+        [c(4, 'basto'), c(5, 'basto'), c(6, 'basto')], // seat 2: Flor
+        [c(1, 'oro'), c(2, 'copa'), c(3, 'basto')],
+        [c(12, 'espada'), c(11, 'copa'), c(10, 'oro')],
+        [c(7, 'oro'), c(6, 'oro'), c(5, 'oro')], // seat 5: Flor 38 (> seat 2)
+      ],
+    });
+    const handsFlor = baseFlor.seats.map((s) => s.initialHand);
+    let ppFlor = createPicaPicaHandState(
+      baseFlor,
+      2,
+      0,
+      handsFlor,
+      baseFlor.rngState,
+      () => baseFlor.seats,
+      (pairHands, manoLocal) =>
+        createScriptedMatch(
+          pairHands,
+          { ...baseFlor.config, playerCount: 2, targetScore: 30, isPicaPicaDuel: true },
+          manoLocal,
+        ).state,
+    ).state;
+
+    // Duelo 0: seat 0 declara Flor (+3 Team 0 -> FLOR), luego seat 3 se va al mazo (+1 Team 0 -> MAZO)
+    ppFlor = applyAction(ppFlor, { type: 'DECLARE_FLOR', seatId: 0 }).state;
+    ppFlor = applyAction(ppFlor, { type: 'GO_TO_MAZO', seatId: 0 }).state;
+    // Duelo 1: seat 2 declara Flor, seat 5 dice Con Flor Quiero (+4 Team 1 -> FLOR), luego seat 2 mazo (+1 Team 1 -> MAZO)
+    ppFlor = applyAction(ppFlor, { type: 'DECLARE_FLOR', seatId: 2 }).state;
+    ppFlor = applyAction(ppFlor, { type: 'CON_FLOR_QUIERO', seatId: 5 }).state;
+    ppFlor = applyAction(ppFlor, { type: 'GO_TO_MAZO', seatId: 2 }).state;
+    // Duelo 2: seat 4 canta Truco, seat 1 rechaza (+1 Team 0 -> TRUCO)
+    ppFlor = applyAction(ppFlor, { type: 'CALL_TRUCO', seatId: 1 }).state;
+    const florFinal = applyAction(ppFlor, { type: 'REJECT_TRUCO', seatId: 4 });
+    expect(florFinal.state.phase).toBe('HAND_OVER');
+
+    const florAwarded = florFinal.events.filter(
+      (e): e is Extract<(typeof florFinal.events)[number], { type: 'POINTS_AWARDED' }> =>
+        e.type === 'POINTS_AWARDED',
+    );
+    expect(
+      florAwarded.map((e) => ({ teamId: e.teamId, reason: e.reason, points: e.points })),
+    ).toEqual([
+      { teamId: 0, reason: 'FLOR', points: 3 },
+      { teamId: 1, reason: 'FLOR', points: 4 },
+      { teamId: 1, reason: 'TRUCO', points: 1 },
+      { teamId: 1, reason: 'MAZO', points: 2 },
+    ]);
+    expect(florFinal.state.teams[0].score).toBe(13);
+    expect(florFinal.state.teams[1].score).toBe(17);
+  });
+
   it('40 partidas completas 3 vs 3 (Redondo + Pica-Pica) con IA cooperativa finalizan sin errores ilegales y cumplen Zero-Cheating', () => {
     for (let i = 0; i < 40; i += 1) {
       const difficulty = DIFFICULTY_ORDER[i % DIFFICULTY_ORDER.length]!;

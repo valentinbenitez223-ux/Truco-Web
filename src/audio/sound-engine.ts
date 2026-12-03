@@ -128,6 +128,13 @@ function disconnectSafely(nodes: readonly AudioNodeLike[]): void {
  * visibilitychange resume, single cached noise buffer, and strict node cleanup.
  */
 export class SoundEngine {
+  private static readonly GESTURE_EVENTS = [
+    'pointerdown',
+    'touchend',
+    'click',
+    'keydown',
+  ] as const;
+
   private enabled: boolean;
   private volume: number;
   private readonly createContext: () => AudioContextLike | null;
@@ -139,6 +146,7 @@ export class SoundEngine {
   private cachedNoiseBuffer: AudioBufferLike | null = null;
   private noiseBufferContext: AudioContextLike | null = null;
   private unlockedOnce = false;
+  private gestureListenersAttached = false;
   private disposed = false;
 
   public constructor(options: SoundEngineOptions = {}) {
@@ -162,19 +170,28 @@ export class SoundEngine {
   }
 
   private attachLifecycleListeners(): void {
-    if (this.gestureTarget) {
-      this.gestureTarget.addEventListener('pointerdown', this.handleUserGesture, {
-        passive: true,
-        capture: true,
-      });
-      this.gestureTarget.addEventListener('keydown', this.handleUserGesture, {
-        passive: true,
-        capture: true,
-      });
+    if (this.gestureTarget && !this.gestureListenersAttached) {
+      for (const eventName of SoundEngine.GESTURE_EVENTS) {
+        this.gestureTarget.addEventListener(eventName, this.handleUserGesture, {
+          passive: true,
+          capture: true,
+        });
+      }
+      this.gestureListenersAttached = true;
     }
     if (this.visibilityTarget) {
       this.visibilityTarget.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
+  }
+
+  private detachGestureListeners(): void {
+    if (!this.gestureTarget || !this.gestureListenersAttached) {
+      return;
+    }
+    for (const eventName of SoundEngine.GESTURE_EVENTS) {
+      this.gestureTarget.removeEventListener(eventName, this.handleUserGesture, true);
+    }
+    this.gestureListenersAttached = false;
   }
 
   private handleUserGesture = (): void => {
@@ -245,8 +262,35 @@ export class SoundEngine {
     }
   }
 
+  private primeSilentBuffer(ctx: AudioContextLike): void {
+    try {
+      const silentBuf = ctx.createBuffer(1, 1, Math.max(8000, ctx.sampleRate || 44100));
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(ctx.destination);
+      src.onended = () => {
+        disconnectSafely([src]);
+      };
+      src.start(0);
+    } catch {
+      // Silent priming is best-effort
+    }
+  }
+
+  private finalizeUnlockIfRunning(ctx: AudioContextLike): void {
+    if (this.disposed || this.unlockedOnce || this.ctx !== ctx) {
+      return;
+    }
+    if (ctx.state === 'running') {
+      this.unlockedOnce = true;
+      this.detachGestureListeners();
+      this.primeSilentBuffer(ctx);
+    }
+  }
+
   /**
    * Synchronously creates and resumes AudioContext inside an explicit user gesture (Safari iOS).
+   * Marks unlockedOnce and detaches global gesture listeners only once ctx.state === 'running'.
    */
   public unlock(): void {
     if (this.disposed) {
@@ -258,26 +302,20 @@ export class SoundEngine {
     }
     if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       try {
-        void ctx.resume().catch(() => undefined);
+        const resumePromise = ctx.resume();
+        this.finalizeUnlockIfRunning(ctx);
+        if (resumePromise && typeof resumePromise.then === 'function') {
+          void resumePromise
+            .then(() => {
+              this.finalizeUnlockIfRunning(ctx);
+            })
+            .catch(() => undefined);
+        }
       } catch {
         // Tolerate blocked audio
       }
-    }
-
-    if (!this.unlockedOnce) {
-      this.unlockedOnce = true;
-      try {
-        const silentBuf = ctx.createBuffer(1, 1, Math.max(8000, ctx.sampleRate || 44100));
-        const src = ctx.createBufferSource();
-        src.buffer = silentBuf;
-        src.connect(ctx.destination);
-        src.onended = () => {
-          disconnectSafely([src]);
-        };
-        src.start(0);
-      } catch {
-        // Silent priming is best-effort
-      }
+    } else {
+      this.finalizeUnlockIfRunning(ctx);
     }
   }
 
@@ -345,16 +383,16 @@ export class SoundEngine {
         this.playCardDrop(ctx, now);
         break;
       case 'call_accent':
-        this.playTone(ctx, now, 392, 415, 0.08, 0.12, 'triangle');
-        this.playTone(ctx, now + 0.07, 493.88, 505, 0.11, 0.11, 'triangle');
+        this.playTableKnock(ctx, now, 168, 74, 0.095, 520, 0.24, 0.22);
+        this.playTone(ctx, now + 0.012, 295, 190, 0.055, 0.08, 'sine');
         break;
       case 'call_accept':
-        this.playTone(ctx, now, 293.66, 293.66, 0.08, 0.11, 'triangle');
-        this.playTone(ctx, now + 0.065, 440, 440, 0.13, 0.12, 'triangle');
+        this.playTableKnock(ctx, now, 150, 82, 0.075, 560, 0.17, 0.16);
+        this.playTableKnock(ctx, now + 0.078, 195, 96, 0.095, 620, 0.23, 0.21);
         break;
       case 'call_reject':
-        this.playTone(ctx, now, 329.63, 311.13, 0.09, 0.09, 'triangle');
-        this.playTone(ctx, now + 0.07, 261.63, 246.94, 0.13, 0.08, 'triangle');
+        this.playTableKnock(ctx, now, 132, 66, 0.09, 420, 0.16, 0.15);
+        this.playTone(ctx, now + 0.065, 108, 60, 0.085, 0.1, 'sine');
         break;
       case 'score_tick': {
         const ticks = Math.max(1, Math.min(3, Math.floor(repeatCount)));
@@ -364,15 +402,15 @@ export class SoundEngine {
         break;
       }
       case 'match_win':
-        this.playTone(ctx, now, 523.25, 523.25, 0.11, 0.11, 'triangle');
-        this.playTone(ctx, now + 0.08, 659.25, 659.25, 0.12, 0.11, 'triangle');
-        this.playTone(ctx, now + 0.16, 783.99, 783.99, 0.14, 0.12, 'triangle');
-        this.playTone(ctx, now + 0.25, 1046.5, 1046.5, 0.24, 0.13, 'triangle');
+        this.playWarmChordNote(ctx, now, 261.63, 0.42, 0.1);
+        this.playWarmChordNote(ctx, now + 0.055, 329.63, 0.42, 0.095);
+        this.playWarmChordNote(ctx, now + 0.11, 392.0, 0.46, 0.1);
+        this.playWarmChordNote(ctx, now + 0.17, 523.25, 0.56, 0.11);
         break;
       case 'match_loss':
-        this.playTone(ctx, now, 392, 369.99, 0.12, 0.1, 'triangle');
-        this.playTone(ctx, now + 0.11, 329.63, 311.13, 0.13, 0.09, 'triangle');
-        this.playTone(ctx, now + 0.23, 261.63, 246.94, 0.2, 0.08, 'triangle');
+        this.playWarmChordNote(ctx, now, 329.63, 0.34, 0.09);
+        this.playWarmChordNote(ctx, now + 0.085, 261.63, 0.38, 0.085);
+        this.playWarmChordNote(ctx, now + 0.17, 220.0, 0.48, 0.095);
         break;
     }
   }
@@ -442,7 +480,7 @@ export class SoundEngine {
       }
 
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(peakGain, startTime + 0.01);
+      env.gain.linearRampToValueAtTime(peakGain, startTime + 0.008);
       env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
       osc.connect(env);
@@ -454,6 +492,69 @@ export class SoundEngine {
 
       osc.start(startTime);
       osc.stop(startTime + duration + 0.01);
+    } catch {
+      // Tolerate audio scheduling errors
+    }
+  }
+
+  private playTableKnock(
+    ctx: AudioContextLike,
+    startTime: number,
+    startFreq: number,
+    endFreq: number,
+    duration: number,
+    noiseCutoffHz: number,
+    noiseGain: number,
+    bodyGain: number,
+  ): void {
+    this.playNoiseBurst(
+      ctx,
+      startTime,
+      Math.min(0.055, duration * 0.6),
+      'lowpass',
+      noiseCutoffHz,
+      1.05,
+      noiseGain,
+    );
+    this.playTone(ctx, startTime, startFreq, endFreq, duration, bodyGain, 'sine');
+  }
+
+  private playWarmChordNote(
+    ctx: AudioContextLike,
+    startTime: number,
+    freq: number,
+    duration: number,
+    peakGain: number,
+  ): void {
+    if (!this.masterGain) {
+      return;
+    }
+    try {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const env = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, startTime);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1350, startTime);
+      filter.Q.setValueAtTime(0.7, startTime);
+
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.linearRampToValueAtTime(peakGain, startTime + 0.032);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      osc.connect(filter);
+      filter.connect(env);
+      env.connect(this.masterGain);
+
+      osc.onended = () => {
+        disconnectSafely([osc, filter, env]);
+      };
+
+      osc.start(startTime);
+      osc.stop(startTime + duration + 0.015);
     } catch {
       // Tolerate audio scheduling errors
     }
@@ -472,7 +573,7 @@ export class SoundEngine {
 
   private playScoreTick(ctx: AudioContextLike, startTime: number): void {
     this.playNoiseBurst(ctx, startTime, 0.024, 'bandpass', 1900, 2.5, 0.16);
-    this.playTone(ctx, startTime, 540, 420, 0.032, 0.08, 'triangle');
+    this.playTone(ctx, startTime, 540, 420, 0.032, 0.08, 'sine');
   }
 
   public dispose(): void {
@@ -481,10 +582,7 @@ export class SoundEngine {
     }
     this.disposed = true;
 
-    if (this.gestureTarget) {
-      this.gestureTarget.removeEventListener('pointerdown', this.handleUserGesture, true);
-      this.gestureTarget.removeEventListener('keydown', this.handleUserGesture, true);
-    }
+    this.detachGestureListeners();
     if (this.visibilityTarget) {
       this.visibilityTarget.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }

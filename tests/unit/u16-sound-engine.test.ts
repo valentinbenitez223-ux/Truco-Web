@@ -285,4 +285,69 @@ describe('U-16: Procedural SoundEngine (iOS unlock, cached noise buffer, visibil
       noAudioEngine.dispose();
     }).not.toThrow();
   });
+
+  it('unlocks on touchend/click, detaches gesture listeners only once running, and synthesizes organic non-triangle audio', async () => {
+    const gestureTarget = new MockEventTarget();
+    const visibilityTarget = new MockEventTarget();
+    let allowRunning = false;
+    const oscTypes: OscillatorType[] = [];
+
+    const mock = createMockAudioContext();
+    const origCreateOsc = mock.ctx.createOscillator.bind(mock.ctx);
+    mock.ctx.createOscillator = () => {
+      const osc = origCreateOsc();
+      let currentType: OscillatorType = osc.type;
+      Object.defineProperty(osc, 'type', {
+        get: () => currentType,
+        set: (v: OscillatorType) => {
+          currentType = v;
+          oscTypes.push(v);
+        },
+        configurable: true,
+      });
+      return osc;
+    };
+    mock.ctx.resume = async () => {
+      if (allowRunning) {
+        mock.setState('running');
+      }
+    };
+
+    const engine = new SoundEngine({
+      enabled: true,
+      volume: 0.8,
+      gestureTarget,
+      visibilityTarget,
+      createAudioContext: () => mock.ctx,
+    });
+
+    // First gesture fails to transition AudioContext to running -> must NOT prime or detach listeners yet
+    gestureTarget.dispatch('pointerdown');
+    await Promise.resolve();
+    expect(mock.getMetrics().bufferCreations).toBe(0);
+
+    // Subsequent touchend succeeds in moving AudioContext to running -> primes once and detaches listeners
+    allowRunning = true;
+    gestureTarget.dispatch('touchend');
+    await Promise.resolve();
+    expect(mock.getMetrics().state).toBe('running');
+    expect(mock.getMetrics().bufferCreations).toBe(1);
+
+    // Further click gestures do not re-trigger unlock priming because listeners were detached
+    const sourcesAfterUnlock = mock.getMetrics().sourceCount;
+    gestureTarget.dispatch('click');
+    await Promise.resolve();
+    expect(mock.getMetrics().sourceCount).toBe(sourcesAfterUnlock);
+
+    // Organic calls and warm match chords must not use retro triangle oscillators
+    engine.play('call_accent');
+    engine.play('call_accept');
+    engine.play('call_reject');
+    engine.play('match_win');
+    engine.play('match_loss');
+    expect(oscTypes.length).toBeGreaterThan(0);
+    expect(oscTypes.every((t) => t === 'sine')).toBe(true);
+
+    engine.dispose();
+  });
 });

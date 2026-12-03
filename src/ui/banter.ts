@@ -972,6 +972,7 @@ export interface BotPacingInput {
   readonly hadRecentCallOrReveal: boolean;
   readonly personality: PersonalityId;
   readonly rngState: number;
+  readonly playerCount?: 2 | 4 | 6;
 }
 
 export interface BotPacingResult {
@@ -979,6 +980,16 @@ export interface BotPacingResult {
   readonly readingPauseMs: number;
   readonly totalDelayMs: number;
   readonly nextRngState: number;
+}
+
+function getTeamPacingFactor(playerCount: 2 | 4 | 6 | undefined): number {
+  if (playerCount === 6) {
+    return 0.48;
+  }
+  if (playerCount === 4) {
+    return 0.55;
+  }
+  return 1;
 }
 
 /**
@@ -989,9 +1000,10 @@ export function computeBotPacingDelay(input: BotPacingInput): BotPacingResult {
   const s1 = nextFloat(input.rngState);
   const s2 = nextFloat(s1.nextState);
   const s3 = nextFloat(s2.nextState);
+  const teamFactor = getTeamPacingFactor(input.playerCount);
 
   if (input.speed === 'fast') {
-    const fastDelay = Math.round(150 + s1.value * 70);
+    const fastDelay = Math.round((150 + s1.value * 70) * teamFactor);
     return {
       thinkingDelayMs: fastDelay,
       readingPauseMs: 0,
@@ -1030,10 +1042,10 @@ export function computeBotPacingDelay(input: BotPacingInput): BotPacingResult {
       break;
   }
 
-  const thinkingDelayMs = Math.round(baseMs * multiplier + dramaticBonus);
+  const thinkingDelayMs = Math.round((baseMs * multiplier + dramaticBonus) * teamFactor);
   const readingPauseMs =
     input.hadRecentCallOrReveal && input.decisionKind === 'play_card'
-      ? Math.round(450 + s3.value * 200)
+      ? Math.round((450 + s3.value * 200) * teamFactor)
       : 0;
 
   return {

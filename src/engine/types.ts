@@ -35,6 +35,14 @@ export interface RulesConfig {
 
 export type HandMode = 'REDONDO' | 'PICA_PICA';
 
+export type ScoreReason = 'FLOR' | 'ENVIDO' | 'TRUCO' | 'MAZO' | 'HAND';
+
+export interface PicaPicaScoreEntry {
+  readonly teamId: TeamId;
+  readonly points: number;
+  readonly reason: ScoreReason;
+}
+
 export interface PicaPicaDuelSummary {
   readonly duelIndex: 0 | 1 | 2;
   readonly seatA: SeatId;
@@ -42,6 +50,7 @@ export interface PicaPicaDuelSummary {
   readonly pointsTeam0: number;
   readonly pointsTeam1: number;
   readonly completed: boolean;
+  readonly scoreBreakdown?: readonly PicaPicaScoreEntry[];
 }
 
 export interface PicaPicaObservationView {
