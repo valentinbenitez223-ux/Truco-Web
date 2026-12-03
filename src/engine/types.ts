@@ -102,6 +102,7 @@ export interface SeatState {
   readonly declaredEnvido: number | null;
   readonly declaredFlor: number | null;
   readonly saidSonBuenas: boolean;
+  readonly hasFolded: boolean;
 }
 
 export interface TrickPlay {
@@ -267,6 +268,7 @@ export interface PublicSeatView {
   readonly declaredEnvido: number | null;
   readonly declaredFlor: number | null;
   readonly saidSonBuenas: boolean;
+  readonly hasFolded: boolean;
 }
 
 export interface PlayerObservation {

@@ -580,6 +580,7 @@ export function projectPicaPicaObservation(
     declaredEnvido: seat.declaredEnvido,
     declaredFlor: seat.declaredFlor,
     saidSonBuenas: seat.saidSonBuenas,
+    hasFolded: Boolean(seat.hasFolded),
   }));
 
   const legalActions = isFinished

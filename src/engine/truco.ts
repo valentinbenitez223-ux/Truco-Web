@@ -36,7 +36,7 @@ function isBlockedByFourInThird(state: MatchState, seat: SeatState): boolean {
     return false;
   }
   const lastCard = seat.hand[0];
-  if (seat.hand.length === 1 && lastCard && getTrucoStrength(lastCard) === 1) {
+  if (!seat.hasFolded && seat.hand.length === 1 && lastCard && getTrucoStrength(lastCard) === 1) {
     return true;
   }
   const thirdTrick = state.tricks[2];

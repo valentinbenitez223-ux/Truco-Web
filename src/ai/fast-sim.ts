@@ -29,6 +29,7 @@ export interface FastSimState {
   readonly mazoPrimeraValeDos: boolean;
   readonly allowTrucoOnFourInThird: boolean;
   readonly hands: number[][];
+  readonly folded: boolean[];
   readonly teamOfSeat: TeamId[];
   readonly manoSeatId: number;
   playTurnSeatId: number;
@@ -52,16 +53,26 @@ function computePlayTurnSeatId(obs: PlayerObservation): number {
   if (obs.phase === 'PLAYING' && obs.activeSeatId !== null) {
     return obs.activeSeatId;
   }
+  const seatCount = obs.seats.length;
+  const firstActiveFrom = (start: number): number => {
+    for (let off = 0; off < seatCount; off += 1) {
+      const cand = (start + off) % seatCount;
+      if (!obs.seats[cand]?.hasFolded) {
+        return cand;
+      }
+    }
+    return start;
+  };
   const currentTrick = obs.tricks[obs.trickIndex];
   if (currentTrick && currentTrick.plays.length > 0) {
     const lastPlay = currentTrick.plays[currentTrick.plays.length - 1]!;
-    return (lastPlay.seatId + 1) % obs.seats.length;
+    return firstActiveFrom((lastPlay.seatId + 1) % seatCount);
   }
   if (obs.trickIndex === 0) {
-    return obs.manoSeatId;
+    return firstActiveFrom(obs.manoSeatId);
   }
   const prevTrick = obs.tricks[obs.trickIndex - 1];
-  return prevTrick?.winnerSeatId ?? obs.manoSeatId;
+  return prevTrick?.winnerSeatId ?? firstActiveFrom(obs.manoSeatId);
 }
 
 /**
@@ -74,12 +85,16 @@ export function createFastSimFromObservation(
 ): FastSimState {
   const seatCount = obs.seats.length;
   const hands: number[][] = new Array(seatCount);
+  const folded: boolean[] = new Array(seatCount);
   const teamOfSeat: TeamId[] = new Array(seatCount);
 
   for (let s = 0; s < seatCount; s += 1) {
     const seat = obs.seats[s]!;
     teamOfSeat[s] = seat.teamId;
-    if (s === obs.viewerSeatId) {
+    folded[s] = Boolean(seat.hasFolded);
+    if (seat.hasFolded) {
+      hands[s] = [];
+    } else if (s === obs.viewerSeatId) {
       hands[s] = obs.myHand.map((c) => cardIdToIndex(c.id));
     } else {
       const rem = sampledRemainingBySeat.get(s);
@@ -118,6 +133,7 @@ export function createFastSimFromObservation(
     mazoPrimeraValeDos: obs.config.mazoPrimeraValeDos,
     allowTrucoOnFourInThird: obs.config.allowTrucoOnFourInThird,
     hands,
+    folded,
     teamOfSeat,
     manoSeatId: obs.manoSeatId,
     playTurnSeatId,
@@ -142,6 +158,7 @@ export function cloneFastSim(sim: FastSimState): FastSimState {
   return {
     ...sim,
     hands: sim.hands.map((h) => h.slice()),
+    folded: sim.folded.slice(),
     teamOfSeat: sim.teamOfSeat.slice(),
     trickPlays: sim.trickPlays.slice(),
     trickOutcomes: sim.trickOutcomes.slice(),
@@ -157,7 +174,7 @@ function isLockedByFourInThird(sim: FastSimState, seatId: number): boolean {
     return false;
   }
   const hand = sim.hands[seatId]!;
-  if (hand.length === 1 && CARD_STRENGTH[hand[0]!] === 1) {
+  if (!sim.folded[seatId] && hand.length === 1 && CARD_STRENGTH[hand[0]!] === 1) {
     return true;
   }
   const myTeam = sim.teamOfSeat[seatId]!;
@@ -217,8 +234,69 @@ function resolveTrickWinnerFast(
   return { winnerTeam: winTeam, winnerSeatId: winSeat };
 }
 
+function getFirstActiveSeatFast(sim: FastSimState, startSeatId: number): number {
+  for (let off = 0; off < sim.seatCount; off += 1) {
+    const cand = (startSeatId + off) % sim.seatCount;
+    if (!sim.folded[cand]) {
+      return cand;
+    }
+  }
+  return startSeatId;
+}
+
+function getNextActiveSeatFast(sim: FastSimState, seatId: number): number {
+  return getFirstActiveSeatFast(sim, (seatId + 1) % sim.seatCount);
+}
+
+function isTrickCompleteFast(sim: FastSimState): boolean {
+  if (sim.trickPlays.length === 0) {
+    return false;
+  }
+  for (let s = 0; s < sim.seatCount; s += 1) {
+    if (!sim.folded[s] && !sim.trickPlays.some((p) => p.seatId === s)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function completeTrickFast(sim: FastSimState): void {
+  const res = resolveTrickWinnerFast(sim.trickPlays, sim.teamOfSeat);
+  sim.trickOutcomes.push(res.winnerTeam);
+  const manoTeam = sim.teamOfSeat[sim.manoSeatId]!;
+  const winner = determineHandWinnerFast(sim.trickOutcomes, manoTeam);
+
+  if (winner !== null) {
+    const stake = getHandStakeFast(sim.trucoLevel);
+    sim.handWinner = winner;
+    sim.phase = 'HAND_OVER';
+    if (winner === sim.myTeamId) {
+      sim.deltaMy += stake;
+    } else {
+      sim.deltaOpp += stake;
+    }
+    return;
+  }
+
+  sim.trickIndex = (sim.trickIndex + 1) as 0 | 1 | 2;
+  sim.trickPlays.length = 0;
+  sim.envidoOpen = false;
+  const nextLead = res.winnerSeatId ?? getFirstActiveSeatFast(sim, sim.manoSeatId);
+  sim.playTurnSeatId = nextLead;
+  sim.activeSeatId = nextLead;
+}
+
 function getOpposingSeatFast(sim: FastSimState, seatId: number): number {
   const myTeam = sim.teamOfSeat[seatId]!;
+  if (sim.seatCount > 2 && myTeam === 1) {
+    return 0;
+  }
+  for (let off = 1; off < sim.seatCount; off += 1) {
+    const cand = (seatId + off) % sim.seatCount;
+    if (sim.teamOfSeat[cand] !== myTeam && !sim.folded[cand]) {
+      return cand;
+    }
+  }
   for (let off = 1; off < sim.seatCount; off += 1) {
     const cand = (seatId + off) % sim.seatCount;
     if (sim.teamOfSeat[cand] !== myTeam) {
@@ -321,20 +399,51 @@ export function stepFastSim(sim: FastSimState, action: FastAction): void {
 
     case 'MAZO': {
       const winnerTeam: TeamId = seatTeam === 0 ? 1 : 0;
-      let pts: number;
       if (sim.phase === 'AWAITING_TRUCO_RESPONSE' && sim.pendingLevel !== null) {
-        pts = sim.pendingLevel;
-      } else {
-        const base = getHandStakeFast(sim.trucoLevel);
-        const extra =
-          sim.mazoPrimeraValeDos &&
-          sim.trickIndex === 0 &&
-          sim.envidoOpen &&
-          !sim.florResolved
-            ? 1
-            : 0;
-        pts = base + extra;
+        const pts = sim.pendingLevel;
+        sim.pendingLevel = null;
+        sim.pendingCallerSeatId = null;
+        sim.handWinner = winnerTeam;
+        sim.phase = 'HAND_OVER';
+        if (winnerTeam === sim.myTeamId) {
+          sim.deltaMy += pts;
+        } else {
+          sim.deltaOpp += pts;
+        }
+        return;
       }
+
+      sim.folded[seatId] = true;
+      sim.hands[seatId]!.length = 0;
+
+      let teamStillActive = false;
+      for (let s = 0; s < sim.seatCount; s += 1) {
+        if (sim.teamOfSeat[s] === seatTeam && !sim.folded[s]) {
+          teamStillActive = true;
+          break;
+        }
+      }
+
+      if (teamStillActive) {
+        if (isTrickCompleteFast(sim)) {
+          completeTrickFast(sim);
+        } else {
+          const nextSeat = getNextActiveSeatFast(sim, seatId);
+          sim.playTurnSeatId = nextSeat;
+          sim.activeSeatId = nextSeat;
+        }
+        return;
+      }
+
+      const base = getHandStakeFast(sim.trucoLevel);
+      const extra =
+        sim.mazoPrimeraValeDos &&
+        sim.trickIndex === 0 &&
+        sim.envidoOpen &&
+        !sim.florResolved
+          ? 1
+          : 0;
+      const pts = base + extra;
       sim.handWinner = winnerTeam;
       sim.phase = 'HAND_OVER';
       if (winnerTeam === sim.myTeamId) {
@@ -353,36 +462,14 @@ export function stepFastSim(sim: FastSimState, action: FastAction): void {
       }
       sim.trickPlays.push({ seatId, cardIdx: action.cardIdx });
 
-      if (sim.trickPlays.length < sim.seatCount) {
-        const nextSeat = (seatId + 1) % sim.seatCount;
+      if (!isTrickCompleteFast(sim)) {
+        const nextSeat = getNextActiveSeatFast(sim, seatId);
         sim.playTurnSeatId = nextSeat;
         sim.activeSeatId = nextSeat;
         return;
       }
 
-      const res = resolveTrickWinnerFast(sim.trickPlays, sim.teamOfSeat);
-      sim.trickOutcomes.push(res.winnerTeam);
-      const manoTeam = sim.teamOfSeat[sim.manoSeatId]!;
-      const winner = determineHandWinnerFast(sim.trickOutcomes, manoTeam);
-
-      if (winner !== null) {
-        const stake = getHandStakeFast(sim.trucoLevel);
-        sim.handWinner = winner;
-        sim.phase = 'HAND_OVER';
-        if (winner === sim.myTeamId) {
-          sim.deltaMy += stake;
-        } else {
-          sim.deltaOpp += stake;
-        }
-        return;
-      }
-
-      sim.trickIndex = (sim.trickIndex + 1) as 0 | 1 | 2;
-      sim.trickPlays.length = 0;
-      sim.envidoOpen = false;
-      const nextLead = res.winnerSeatId ?? sim.manoSeatId;
-      sim.playTurnSeatId = nextLead;
-      sim.activeSeatId = nextLead;
+      completeTrickFast(sim);
       return;
     }
   }

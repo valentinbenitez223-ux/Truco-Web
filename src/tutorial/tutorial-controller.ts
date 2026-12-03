@@ -82,6 +82,7 @@ export class TutorialController {
       highlightActionType: guidance.highlightActionType,
       isHandOverStep: this.state.phase === 'HAND_OVER',
       isFinalHand: this.handIndex === 3,
+      allowedHumanActions: guidance.allowedHumanActions,
     };
   }
 

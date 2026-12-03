@@ -1,4 +1,4 @@
-import { SeatId } from '../engine/index.js';
+import { Action, SeatId } from '../engine/index.js';
 import { AiRuntimeMode, BotSpeed, DifficultyId, PersonalityId } from '../ai/types.js';
 
 export type ScreenId =
@@ -32,6 +32,7 @@ export interface TutorialCoachPrompt {
   readonly highlightActionType: string | null;
   readonly isHandOverStep: boolean;
   readonly isFinalHand: boolean;
+  readonly allowedHumanActions: readonly Action[];
 }
 
 export interface ShowdownBannerState {

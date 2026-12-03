@@ -25,7 +25,11 @@ export function calculateFlorPoints(cards: readonly [Card, Card, Card]): number 
 }
 
 export function hasUndeclaredFlor(seat: SeatState, config: RulesConfig): boolean {
-  return config.withFlor && !seat.hasDeclaredFlor && hasFlor(seat.initialHand);
+  return config.withFlor && !seat.hasFolded && !seat.hasDeclaredFlor && hasFlor(seat.initialHand);
+}
+
+export function getUnopposedFlorPoints(florCount: number): number {
+  return 3 * florCount;
 }
 
 export function getFlorAcceptPoints(
@@ -37,22 +41,30 @@ export function getFlorAcceptPoints(
   if (level === 'CONTRAFLOR_RESTO') {
     return calculateFaltaEnvidoPoints(scores, config);
   }
+  const extra = 3 * Math.max(0, florParticipantCount - 2);
   if (level === 'CONTRAFLOR') {
-    return 6;
+    return 6 + extra;
   }
   if (config.florScoringMode === 'acumulativa_casi') {
-    return 3 * florParticipantCount;
+    return 6 + extra;
   }
-  return 4;
+  return 4 + extra;
 }
 
 export function getFlorAchicoPoints(
   level: Exclude<FlorLevel, 'NONE'>,
   cameFromContraflor: boolean,
+  florParticipantCount = 2,
 ): number {
-  if (level === 'FLOR') return 3;
-  if (level === 'CONTRAFLOR') return 4;
-  return cameFromContraflor ? 6 : 4;
+  const base =
+    level === 'FLOR'
+      ? 3
+      : level === 'CONTRAFLOR'
+        ? 4
+        : cameFromContraflor
+          ? 6
+          : 4;
+  return base + 3 * Math.max(0, florParticipantCount - 2);
 }
 
 /**

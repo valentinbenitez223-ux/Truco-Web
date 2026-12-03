@@ -5,7 +5,8 @@ import {
   TournamentRound,
   TournamentState,
 } from '../competition/index.js';
-import { escapeHtml, renderSubscreenHeader } from './setup-components.js';
+import { escapeHtml } from './html-escape.js';
+import { renderSubscreenHeader } from './setup-components.js';
 
 export interface TournamentViewCallbacks {
   readonly onBackToMenu: () => void;

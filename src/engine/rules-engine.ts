@@ -7,6 +7,7 @@ import {
 import {
   getFlorAcceptPoints,
   getFlorAchicoPoints,
+  getUnopposedFlorPoints,
   hasFlor,
   hasUndeclaredFlor,
   resolveFlorShowdown,
@@ -14,11 +15,14 @@ import {
 import {
   awardPoints,
   calculateFaltaEnvidoPoints,
+  getFirstActiveSeatFrom,
+  getNextActiveSeat,
   getNextSeat,
-  getOpposingSeat,
   getOpposingTeam,
   getOpposingTeamPieSeat,
   getSeatById,
+  getTrucoResponderSeat,
+  hasActiveSeatOnTeam,
   isTeamPie,
 } from './scoring.js';
 import {
@@ -55,6 +59,7 @@ import {
   TeamId,
   TransitionResult,
   TrickOutcome,
+  TrickPlay,
   TrickState,
   TrucoState,
 } from './types.js';
@@ -117,6 +122,7 @@ function buildHandSeats(
     declaredEnvido: null,
     declaredFlor: null,
     saidSonBuenas: false,
+    hasFolded: false,
   }));
 }
 
@@ -281,6 +287,7 @@ export function dealScriptedNextHand(
 function canOpenEnvidoInPlaying(state: MatchState, seat: SeatState): boolean {
   return (
     state.trickIndex === 0 &&
+    !seat.hasFolded &&
     seat.cardsPlayed.length === 0 &&
     state.envido.status === 'OPEN' &&
     state.flor.status === 'OPEN' &&
@@ -299,10 +306,23 @@ function canInterruptTrucoWithEnvido(state: MatchState, responder: SeatState): b
   return (
     state.truco.pendingLevel === 1 &&
     state.trickIndex === 0 &&
+    !responder.hasFolded &&
     state.envido.status === 'OPEN' &&
     state.flor.status === 'OPEN' &&
     isTeamPie(responder.seatId, state.manoSeatId, state.seats.length) &&
     !hasUndeclaredFlor(responder, state.config)
+  );
+}
+
+function mustDeclareFlorInTrick0(state: MatchState, seat: SeatState): boolean {
+  if (state.trickIndex !== 0 || !hasUndeclaredFlor(seat, state.config)) {
+    return false;
+  }
+  if (state.flor.status !== 'RESOLVED') {
+    return true;
+  }
+  return state.flor.declaredSeatIds.every(
+    (id) => getSeatById(state.seats, id).teamId === seat.teamId,
   );
 }
 
@@ -367,7 +387,7 @@ export function getLegalActions(state: MatchState): readonly Action[] {
   switch (state.phase) {
     case 'PLAYING': {
       // Adjustment 2: Undeclared Flor in trick 0 locks PLAY_CARD, Envido, AND CALL_TRUCO while Flor is not yet resolved.
-      if (state.trickIndex === 0 && state.flor.status !== 'RESOLVED' && hasUndeclaredFlor(seat, state.config)) {
+      if (mustDeclareFlorInTrick0(state, seat)) {
         actions.push({ type: 'DECLARE_FLOR', seatId });
         actions.push({ type: 'GO_TO_MAZO', seatId });
         return actions;
@@ -418,7 +438,7 @@ export function getLegalActions(state: MatchState): readonly Action[] {
 
     case 'AWAITING_TRUCO_RESPONSE': {
       // Adjustment 2: If responder has undeclared Flor in trick 0 while Flor is not yet resolved, must declare Flor (or fold).
-      if (state.trickIndex === 0 && state.flor.status !== 'RESOLVED' && hasUndeclaredFlor(seat, state.config)) {
+      if (mustDeclareFlorInTrick0(state, seat)) {
         actions.push({ type: 'DECLARE_FLOR', seatId });
         actions.push({ type: 'REJECT_TRUCO', seatId });
         actions.push({ type: 'GO_TO_MAZO', seatId });
@@ -523,51 +543,25 @@ function resumeAfterSubgame(state: MatchState, events: DomainEvent[]): MatchStat
   };
 }
 
-function handlePlayCard(
-  state: MatchState,
-  seatId: SeatId,
-  cardId: Action & { type: 'PLAY_CARD' } extends { cardId: infer C } ? C : never,
-): TransitionResult {
-  const events: DomainEvent[] = [];
-  const seat = getSeatById(state.seats, seatId);
-  const cardIndex = seat.hand.findIndex((c) => c.id === cardId);
-  const card = seat.hand[cardIndex]!;
-
-  const newHand = seat.hand.filter((_, idx) => idx !== cardIndex);
-  const updatedSeats = state.seats.map((s) =>
-    s.seatId === seatId
-      ? { ...s, hand: newHand, cardsPlayed: [...s.cardsPlayed, card] }
-      : s,
-  );
-
-  events.push({ type: 'CARD_PLAYED', seatId, card, trickIndex: state.trickIndex });
-
-  const currentTrick = state.tricks[state.trickIndex]!;
-  const updatedPlays = [...currentTrick.plays, { seatId, card }];
-
-  if (updatedPlays.length < state.seats.length) {
-    const updatedTricks = state.tricks.map((t, idx) =>
-      idx === state.trickIndex ? { ...t, plays: updatedPlays } : t,
-    );
-    const nextSeatId = getNextSeat(seatId, state.seats.length);
-    return {
-      state: {
-        ...state,
-        seats: updatedSeats,
-        tricks: updatedTricks,
-        playTurnSeatId: nextSeatId,
-        activeSeatId: nextSeatId,
-      },
-      events,
-    };
+function isTrickComplete(plays: readonly TrickPlay[], seats: readonly SeatState[]): boolean {
+  if (plays.length === 0) {
+    return false;
   }
+  const played = new Set(plays.map((p) => p.seatId));
+  return seats.every((s) => s.hasFolded || played.has(s.seatId));
+}
 
-  // Trick complete
-  const trickResult = resolveTrickWinner(updatedPlays, updatedSeats);
+function completeCurrentTrick(
+  state: MatchState,
+  updatedSeats: readonly SeatState[],
+  trickPlays: readonly TrickPlay[],
+  events: DomainEvent[],
+): TransitionResult {
+  const trickResult = resolveTrickWinner(trickPlays, updatedSeats);
   const resolvedTricks = state.tricks.map((t, idx) =>
     idx === state.trickIndex
       ? {
-          plays: updatedPlays,
+          plays: trickPlays,
           winnerTeam: trickResult.winnerTeam,
           winnerSeatId: trickResult.winnerSeatId,
         }
@@ -614,7 +608,8 @@ function handlePlayCard(
 
   // Advance to next trick
   const nextTrickIndex = (state.trickIndex + 1) as 0 | 1 | 2;
-  const nextLeadSeatId = trickResult.winnerSeatId ?? state.manoSeatId;
+  const nextLeadSeatId =
+    trickResult.winnerSeatId ?? getFirstActiveSeatFrom(state.manoSeatId, updatedSeats);
   const nextEnvido: EnvidoState =
     state.envido.status === 'OPEN' ? { ...state.envido, status: 'CLOSED' } : state.envido;
   const nextFlor: FlorState =
@@ -633,6 +628,48 @@ function handlePlayCard(
     },
     events,
   };
+}
+
+function handlePlayCard(
+  state: MatchState,
+  seatId: SeatId,
+  cardId: Action & { type: 'PLAY_CARD' } extends { cardId: infer C } ? C : never,
+): TransitionResult {
+  const events: DomainEvent[] = [];
+  const seat = getSeatById(state.seats, seatId);
+  const cardIndex = seat.hand.findIndex((c) => c.id === cardId);
+  const card = seat.hand[cardIndex]!;
+
+  const newHand = seat.hand.filter((_, idx) => idx !== cardIndex);
+  const updatedSeats = state.seats.map((s) =>
+    s.seatId === seatId
+      ? { ...s, hand: newHand, cardsPlayed: [...s.cardsPlayed, card] }
+      : s,
+  );
+
+  events.push({ type: 'CARD_PLAYED', seatId, card, trickIndex: state.trickIndex });
+
+  const currentTrick = state.tricks[state.trickIndex]!;
+  const updatedPlays = [...currentTrick.plays, { seatId, card }];
+
+  if (!isTrickComplete(updatedPlays, updatedSeats)) {
+    const updatedTricks = state.tricks.map((t, idx) =>
+      idx === state.trickIndex ? { ...t, plays: updatedPlays } : t,
+    );
+    const nextSeatId = getNextActiveSeat(seatId, updatedSeats);
+    return {
+      state: {
+        ...state,
+        seats: updatedSeats,
+        tricks: updatedTricks,
+        playTurnSeatId: nextSeatId,
+        activeSeatId: nextSeatId,
+      },
+      events,
+    };
+  }
+
+  return completeCurrentTrick(state, updatedSeats, updatedPlays, events);
 }
 
 function handleCallEnvido(state: MatchState, seatId: SeatId, call: EnvidoCall): TransitionResult {
@@ -731,6 +768,7 @@ function findOpposingSeatWithUndeclaredFlor(
     const candidate = getSeatById(state.seats, candidateId);
     if (
       candidate.teamId !== caller.teamId &&
+      !candidate.hasFolded &&
       !candidate.hasDeclaredFlor &&
       hasFlor(candidate.initialHand)
     ) {
@@ -763,29 +801,13 @@ function handleDeclareFlor(state: MatchState, seatId: SeatId): TransitionResult 
   }
 
   const declarerTeam = getSeatById(state.seats, seatId).teamId;
-  const sameTeamFlorSeats: SeatId[] = [seatId];
-  for (let offset = 1; offset < state.seats.length; offset += 1) {
-    const candidateId = (seatId + offset) % state.seats.length;
-    const candidate = getSeatById(state.seats, candidateId);
-    if (
-      candidate.teamId === declarerTeam &&
-      !candidate.hasDeclaredFlor &&
-      hasFlor(candidate.initialHand)
-    ) {
-      sameTeamFlorSeats.push(candidateId);
-    }
-  }
-  const sameTeamSet = new Set(sameTeamFlorSeats);
   const updatedSeats = state.seats.map((s) =>
-    sameTeamSet.has(s.seatId) ? { ...s, hasDeclaredFlor: true } : s,
+    s.seatId === seatId ? { ...s, hasDeclaredFlor: true } : s,
   );
-  const declaredSeatIds = [...state.flor.declaredSeatIds];
-  for (const sId of sameTeamFlorSeats) {
-    if (!declaredSeatIds.includes(sId)) {
-      declaredSeatIds.push(sId);
-    }
-    events.push({ type: 'FLOR_DECLARED', seatId: sId });
-  }
+  const declaredSeatIds = state.flor.declaredSeatIds.includes(seatId)
+    ? state.flor.declaredSeatIds.slice()
+    : [...state.flor.declaredSeatIds, seatId];
+  events.push({ type: 'FLOR_DECLARED', seatId });
 
   const opposingFlorSeatId = findOpposingSeatWithUndeclaredFlor(
     { ...state, seats: updatedSeats },
@@ -815,8 +837,8 @@ function handleDeclareFlor(state: MatchState, seatId: SeatId): TransitionResult 
     };
   }
 
-  // Flor única (o de un solo equipo): 3 puntos por cada Flor del equipo declarante
-  const points = 3 * sameTeamFlorSeats.length;
+  // Flor sin oposición rival: cada asiento acredita sus 3 puntos al declarar en su turno real (1->3, 2->6, 3->9)
+  const points = getUnopposedFlorPoints(1);
   const nextState: MatchState = {
     ...state,
     seats: updatedSeats,
@@ -830,7 +852,7 @@ function handleDeclareFlor(state: MatchState, seatId: SeatId): TransitionResult 
       pendingCallerSeatId: null,
       pendingResponderSeatId: null,
       winnerTeam: declarerTeam,
-      pointsAwarded: points,
+      pointsAwarded: state.flor.pointsAwarded + points,
     },
   };
 
@@ -894,9 +916,9 @@ function handleResolveFlor(
     events.push({ type: 'FLOR_DECLARED', seatId });
   }
 
-  if (accepted && state.config.withFlor) {
+  if (state.config.withFlor) {
     for (const s of state.seats) {
-      if (!baseDeclared.includes(s.seatId) && hasFlor(s.initialHand)) {
+      if (!s.hasFolded && !baseDeclared.includes(s.seatId) && hasFlor(s.initialHand)) {
         baseDeclared.push(s.seatId);
         if (!s.hasDeclaredFlor) {
           events.push({ type: 'FLOR_DECLARED', seatId: s.seatId });
@@ -927,7 +949,7 @@ function handleResolveFlor(
   } else {
     const callerSeat = getSeatById(updatedSeatsBase, state.flor.pendingCallerSeatId!);
     winnerTeam = callerSeat.teamId;
-    points = getFlorAchicoPoints(level, state.flor.cameFromContraflor);
+    points = getFlorAchicoPoints(level, state.flor.cameFromContraflor, declaredSeatIds.length);
     events.push({ type: 'FLOR_ACHICO', seatId, points, winnerTeam });
   }
 
@@ -959,7 +981,7 @@ function handleCallTruco(
 ): TransitionResult {
   const events: DomainEvent[] = [];
   const caller = getSeatById(state.seats, seatId);
-  const responderSeatId = getOpposingSeat(seatId, state.seats);
+  const responderSeatId = getTrucoResponderSeat(seatId, state.seats);
 
   // If escalating while responding to an existing pending Truco, the previous level is implicitly accepted.
   const acceptedLevel =
@@ -1082,6 +1104,28 @@ function handleGoToMazo(state: MatchState, seatId: SeatId): TransitionResult {
   const events: DomainEvent[] = [];
   const seat = getSeatById(state.seats, seatId);
   const winnerTeam = getOpposingTeam(seat.teamId);
+  const updatedSeats = state.seats.map((s) =>
+    s.seatId === seatId ? { ...s, hasFolded: true, hand: [] } : s,
+  );
+
+  if (hasActiveSeatOnTeam(seat.teamId, updatedSeats)) {
+    events.push({ type: 'WENT_TO_MAZO', seatId, points: 0, winnerTeam });
+    const currentTrick = state.tricks[state.trickIndex]!;
+    if (isTrickComplete(currentTrick.plays, updatedSeats)) {
+      return completeCurrentTrick(state, updatedSeats, currentTrick.plays, events);
+    }
+    const nextSeatId = getNextActiveSeat(seatId, updatedSeats);
+    return {
+      state: {
+        ...state,
+        seats: updatedSeats,
+        playTurnSeatId: nextSeatId,
+        activeSeatId: nextSeatId,
+      },
+      events,
+    };
+  }
+
   const points = calculateMazoPoints(state);
 
   events.push({ type: 'WENT_TO_MAZO', seatId, points, winnerTeam });
@@ -1093,7 +1137,7 @@ function handleGoToMazo(state: MatchState, seatId: SeatId): TransitionResult {
   });
 
   const awarded = finalizePointsAward(
-    { ...state, handWinner: winnerTeam },
+    { ...state, seats: updatedSeats, handWinner: winnerTeam },
     winnerTeam,
     points,
     'MAZO',
@@ -1263,6 +1307,7 @@ export function toPlayerObservation(state: MatchState, seatId: SeatId): PlayerOb
     declaredEnvido: seat.declaredEnvido,
     declaredFlor: seat.declaredFlor,
     saidSonBuenas: seat.saidSonBuenas,
+    hasFolded: Boolean(seat.hasFolded),
   }));
 
   const viewerLegalActions =

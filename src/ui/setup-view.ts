@@ -3,7 +3,7 @@ import {
   DIFFICULTY_SPECS,
   PERSONALITY_ORDER,
   PERSONALITY_SPECS,
-} from '../ai/index.js';
+} from '../ai/public-meta.js';
 import { BotSpeed } from '../ai/types.js';
 import {
   calculateMatchEloChange,
@@ -22,10 +22,10 @@ import {
 import { PwaUiState } from '../pwa/register-sw.js';
 import { ActiveMatchSnapshot } from '../storage/index.js';
 import { renderCardSvg } from './card-svg.js';
+import { escapeHtml } from './html-escape.js';
 import { bindSettingsBodyListeners, renderSettingsBody } from './modals.js';
 import {
   bindFormatSelectorListeners,
-  escapeHtml,
   renderFormatSelectors,
   renderMenuTopBar,
   renderReadOnlyRulesBadge,

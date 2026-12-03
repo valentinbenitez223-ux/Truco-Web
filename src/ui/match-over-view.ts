@@ -5,7 +5,7 @@ import {
 } from '../competition/index.js';
 import { StatsSummary } from '../storage/index.js';
 import { formatCriolloTeamScore } from './matchsticks-svg.js';
-import { escapeHtml } from './setup-components.js';
+import { escapeHtml } from './html-escape.js';
 import { MatchScoreBreakdown } from './types.js';
 
 export interface MatchOverCallbacks {

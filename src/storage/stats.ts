@@ -1,4 +1,4 @@
-import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/index.js';
+import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/public-meta.js';
 import { DifficultyId } from '../ai/types.js';
 import { MatchScoreBreakdown } from '../ui/types.js';
 import { TrucoStorageAdapter } from './db.js';

@@ -13,21 +13,19 @@ import {
   TrickState,
 } from '../engine/index.js';
 import {
-  AiWorkerClient,
+  BotSpeed,
   computePartnerInitialSignals,
+  DifficultyId,
   getDifficultySpec,
   getPersonalitySpec,
   PERSONALITY_ORDER,
-  TEAM_SIGNAL_SPECS,
-  toPublicAiEvents,
-} from '../ai/index.js';
-import {
-  BotSpeed,
-  DifficultyId,
   PersonalityId,
   PublicAiEvent,
+  TEAM_SIGNAL_SPECS,
   TeamSignalId,
-} from '../ai/types.js';
+  toPublicAiEvents,
+} from '../ai/public-meta.js';
+import { AiWorkerClient } from '../ai/worker-client.js';
 import { SoundEngine } from '../audio/sound-engine.js';
 import {
   ActiveMatchContext,
@@ -98,21 +96,14 @@ import {
 } from './banter.js';
 import { renderSharedSvgDefs } from './card-svg.js';
 import { formatDomainEvents } from './event-formatter.js';
-import { renderLearnView } from './learn-view.js';
 import { renderMatchOverView } from './match-over-view.js';
 import { isCriticalMazo, renderModal } from './modals.js';
 import { renderPwaOverlays } from './pwa-ui.js';
+import type { ScorerState } from './scorer-view.js';
 import {
   readQuickPersonalityPreference,
   writeQuickPersonalityPreference,
 } from './setup-components.js';
-import {
-  readScorerState,
-  renderScorerView,
-  sanitizeScorerTeamName,
-  ScorerState,
-  writeScorerState,
-} from './scorer-view.js';
 import {
   renderMainMenuView,
   renderRankedView,
@@ -130,7 +121,11 @@ import {
   TableCompetitiveInfo,
   TeamTableUiState,
 } from './table-view.js';
-import { renderTournamentView } from './tournament-view.js';
+
+type LearnViewModule = typeof import('./learn-view.js');
+type TournamentViewModule = typeof import('./tournament-view.js');
+type ScorerViewModule = typeof import('./scorer-view.js');
+type StatsModalModule = typeof import('./stats-modal.js');
 import {
   AcademyTab,
   ActiveModal,
@@ -309,11 +304,22 @@ export class GameController {
   private cachedPicaDuel0Tricks: readonly TrickState[] | null = null;
 
   // Anotador / Scorer state + Wake Lock
-  private scorerState: ScorerState = readScorerState();
+  private scorerState: ScorerState | null = null;
   private scorerPrevScores: readonly [number, number] = [0, 0];
   private scorerConfirmReset = false;
   private wakeLockSentinel: WakeLockSentinelLike | null = null;
   private wakeLockActive = false;
+
+  // Lazy-loaded secondary views & modal caches
+  private learnViewMod: LearnViewModule | null = null;
+  private learnViewPromise: Promise<LearnViewModule> | null = null;
+  private tournamentViewMod: TournamentViewModule | null = null;
+  private tournamentViewPromise: Promise<TournamentViewModule> | null = null;
+  private scorerViewMod: ScorerViewModule | null = null;
+  private scorerViewPromise: Promise<ScorerViewModule> | null = null;
+  private statsModalMod: StatsModalModule | null = null;
+  private statsModalPromise: Promise<StatsModalModule> | null = null;
+  private disposed = false;
 
   // Centro de Aprendizaje / Academia & Partida Guiada (isolated from persistence/stats/Elo)
   private academyTab: AcademyTab = 'tutorials';
@@ -335,6 +341,8 @@ export class GameController {
   private persistenceQueue: Promise<void> = Promise.resolve();
   private persistRevision = 0;
   private persistedSeq = 0;
+  private persistDebounceTimerId: number | null = null;
+  private pendingDebouncedPersist = false;
 
   private pendingAnimHints: TableAnimationHints = {
     lastPlayedCardKey: null,
@@ -363,6 +371,7 @@ export class GameController {
 
     const prefs = options.initialPreferences;
     this.config = { ...DEFAULT_RULES_CONFIG, ...prefs.rules, playerCount: 2 };
+    this.quickMatchPlayerCount = prefs.quickMatchPlayerCount;
     this.quickMatchTargetScore = this.config.targetScore;
     this.quickMatchWithFlor = this.config.withFlor;
     this.settings = {
@@ -415,8 +424,6 @@ export class GameController {
     this.modalRoot = this.root.querySelector('#modal-root')!;
     this.pwaRoot = this.root.querySelector('#pwa-root')!;
     this.liveAnnouncer = this.root.querySelector('#live-announcer')!;
-
-    this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
 
     this.applyThemeAttribute();
     window.addEventListener('keydown', this.handleKeyDown);
@@ -499,6 +506,7 @@ export class GameController {
     return {
       schemaVersion: STORAGE_SCHEMA_VERSION,
       rules: { ...this.config, playerCount: 2 },
+      quickMatchPlayerCount: this.quickMatchPlayerCount,
       difficulty: this.settings.difficulty,
       personality: this.settings.personality,
       speed: this.settings.speed,
@@ -572,14 +580,26 @@ export class GameController {
     };
   }
 
-  private enqueuePersistSnapshot(
-    wasInTable: boolean,
-    explicitSnapshot?: ActiveMatchSnapshot | null,
-  ): void {
-    const snapshot = explicitSnapshot !== undefined ? explicitSnapshot : this.buildSnapshot(wasInTable);
-    if (!snapshot) {
+  private cancelPendingDebouncedPersist(): void {
+    if (this.persistDebounceTimerId !== null) {
+      window.clearTimeout(this.persistDebounceTimerId);
+      this.persistDebounceTimerId = null;
+    }
+    this.pendingDebouncedPersist = false;
+  }
+
+  private flushPendingPersistSnapshot(): void {
+    if (!this.pendingDebouncedPersist) {
       return;
     }
+    this.cancelPendingDebouncedPersist();
+    const snapshot = this.buildSnapshot(true);
+    if (snapshot) {
+      this.commitPersistSnapshot(true, snapshot);
+    }
+  }
+
+  private commitPersistSnapshot(wasInTable: boolean, snapshot: ActiveMatchSnapshot): void {
     this.persistRevision += 1;
     const rev = this.persistRevision;
 
@@ -605,7 +625,35 @@ export class GameController {
       .catch(() => undefined);
   }
 
+  private enqueuePersistSnapshot(
+    wasInTable: boolean,
+    explicitSnapshot?: ActiveMatchSnapshot | null,
+  ): void {
+    if (explicitSnapshot !== undefined || !wasInTable) {
+      this.cancelPendingDebouncedPersist();
+      const snapshot =
+        explicitSnapshot !== undefined ? explicitSnapshot : this.buildSnapshot(wasInTable);
+      if (!snapshot) {
+        return;
+      }
+      this.commitPersistSnapshot(wasInTable, snapshot);
+      return;
+    }
+
+    if (!this.matchState || this.matchState.phase === 'MATCH_OVER' || !this.currentMatchId) {
+      return;
+    }
+    this.pendingDebouncedPersist = true;
+    if (this.persistDebounceTimerId !== null) {
+      window.clearTimeout(this.persistDebounceTimerId);
+    }
+    this.persistDebounceTimerId = window.setTimeout(() => {
+      this.flushPendingPersistSnapshot();
+    }, 80);
+  }
+
   private enqueueClearSnapshot(): void {
+    this.cancelPendingDebouncedPersist();
     this.persistRevision += 1;
     this.persistenceQueue = this.persistenceQueue
       .then(() => clearActiveMatchSnapshot(this.storage))
@@ -672,6 +720,7 @@ export class GameController {
     if (!this.currentMatchId || finalState.matchWinner === null) {
       return;
     }
+    this.cancelPendingDebouncedPersist();
     this.persistRevision += 1;
     const mode = this.activeMatchContext.mode;
     const leagueToSave = mode === 'ranked' || mode === 'tournament' ? this.league : null;
@@ -713,6 +762,7 @@ export class GameController {
   }
 
   private restoreFromSnapshot(snapshot: ActiveMatchSnapshot, intoTable: boolean): void {
+    this.cancelPendingDebouncedPersist();
     this.clearTimers();
     this.turnGeneration += 1;
 
@@ -753,7 +803,6 @@ export class GameController {
         speed: snapshot.rival.speed,
       };
     } else {
-      this.quickMatchPlayerCount = 2;
       this.settings = {
         ...this.settings,
         speed: snapshot.rival.speed,
@@ -848,6 +897,7 @@ export class GameController {
 
   private handleVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden') {
+      this.flushPendingPersistSnapshot();
       void this.releaseScorerWakeLock();
     } else if (document.visibilityState === 'visible' && this.screen === 'scorer') {
       void this.acquireScorerWakeLock();
@@ -885,10 +935,87 @@ export class GameController {
     }
   }
 
+  private ensureLearnViewLoaded(): void {
+    if (this.learnViewMod || this.learnViewPromise) {
+      return;
+    }
+    this.learnViewPromise = import('./learn-view.js')
+      .then((mod) => {
+        this.learnViewMod = mod;
+        if (!this.disposed && this.screen === 'learn') {
+          this.render();
+        }
+        return mod;
+      })
+      .finally(() => {
+        this.learnViewPromise = null;
+      });
+  }
+
+  private ensureTournamentViewLoaded(): void {
+    if (this.tournamentViewMod || this.tournamentViewPromise) {
+      return;
+    }
+    this.tournamentViewPromise = import('./tournament-view.js')
+      .then((mod) => {
+        this.tournamentViewMod = mod;
+        if (!this.disposed && this.screen === 'tournament') {
+          this.render();
+        }
+        return mod;
+      })
+      .finally(() => {
+        this.tournamentViewPromise = null;
+      });
+  }
+
+  private ensureScorerViewLoaded(): void {
+    if (this.scorerViewMod || this.scorerViewPromise) {
+      return;
+    }
+    this.scorerViewPromise = import('./scorer-view.js')
+      .then((mod) => {
+        this.scorerViewMod = mod;
+        if (this.scorerState === null) {
+          this.scorerState = mod.readScorerState();
+          this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
+        }
+        if (!this.disposed && this.screen === 'scorer') {
+          this.render();
+        }
+        return mod;
+      })
+      .finally(() => {
+        this.scorerViewPromise = null;
+      });
+  }
+
+  private ensureStatsModalLoaded(): void {
+    if (this.statsModalMod || this.statsModalPromise) {
+      return;
+    }
+    this.statsModalPromise = import('./stats-modal.js')
+      .then((mod) => {
+        this.statsModalMod = mod;
+        if (!this.disposed && this.activeModal === 'stats') {
+          this.renderModalLayer();
+        }
+        return mod;
+      })
+      .finally(() => {
+        this.statsModalPromise = null;
+      });
+  }
+
   private openScorerScreen(): void {
     this.clearTimers();
-    this.scorerState = readScorerState();
-    this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
+    if (this.scorerViewMod) {
+      this.scorerState = this.scorerViewMod.readScorerState();
+      this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
+    } else {
+      this.scorerState = null;
+      this.ensureScorerViewLoaded();
+    }
     this.scorerConfirmReset = false;
     this.returnScreen = 'setup';
     this.activeModal = 'none';
@@ -906,6 +1033,7 @@ export class GameController {
     this.academyTab = initialTab;
     this.activeModal = 'none';
     this.screen = 'learn';
+    this.ensureLearnViewLoaded();
     void this.releaseScorerWakeLock();
     this.render();
   }
@@ -1308,6 +1436,21 @@ export class GameController {
     );
   }
 
+  private startRematch(): void {
+    if (!this.matchState) {
+      this.startQuickMatch(true);
+      return;
+    }
+    const exactConfig: RulesConfig = { ...this.matchState.config };
+    const chosenPersonality = this.resolveQuickMatchPersonality();
+    this.launchTableMatch(
+      exactConfig,
+      this.settings.difficulty,
+      chosenPersonality,
+      { mode: 'quick' },
+    );
+  }
+
   private startRankedMatch(): void {
     const human = getHumanParticipant(this.league);
     let opp = getParticipantById(this.league, this.league.nextOpponentId);
@@ -1364,6 +1507,7 @@ export class GameController {
     this.selectedBracketMatchId = null;
     this.screen = 'tournament';
     this.activeModal = 'none';
+    this.ensureTournamentViewLoaded();
     this.enqueuePersistLeague();
     this.enqueuePersistTournament();
     this.render();
@@ -1380,6 +1524,7 @@ export class GameController {
     );
     this.screen = 'tournament';
     this.activeModal = 'none';
+    this.ensureTournamentViewLoaded();
     this.render();
   }
 
@@ -3159,6 +3304,7 @@ export class GameController {
               this.screen === 'settings'
             ) {
               this.config = { ...preferences.rules, playerCount: 2 };
+              this.quickMatchPlayerCount = preferences.quickMatchPlayerCount;
               this.quickMatchTargetScore = this.config.targetScore;
               this.quickMatchWithFlor = this.config.withFlor;
               this.settings = {
@@ -3216,6 +3362,7 @@ export class GameController {
     }
     if (modal === 'stats') {
       this.backupFeedback = null;
+      this.ensureStatsModalLoaded();
     }
     this.activeModal = modal;
     this.renderModalLayer();
@@ -3449,15 +3596,24 @@ export class GameController {
     const obs = this.matchState ? toPlayerObservation(this.matchState, 0) : null;
     const activeSettingsSummary =
       obs && this.activeMatchContext.mode !== 'quick' ? this.getRivalLabel() : undefined;
+    let statsBodyHtml: string | undefined;
+    if (this.activeModal === 'stats') {
+      if (this.statsModalMod) {
+        statsBodyHtml = this.statsModalMod.renderStatsBody(
+          this.stats,
+          this.matchHistory,
+          this.backupFeedback,
+        );
+      } else {
+        this.ensureStatsModalLoaded();
+      }
+    }
     renderModal(
       this.modalRoot,
       this.activeModal,
       this.settings,
       obs,
       this.eventLogs,
-      this.stats,
-      this.matchHistory,
-      this.backupFeedback,
       this.pwa.getState(),
       {
         onClose: () => this.closeModal(),
@@ -3476,6 +3632,7 @@ export class GameController {
         },
         onChangeQuickPlayerCount: (playerCount) => {
           this.quickMatchPlayerCount = playerCount;
+          this.persistPreferences();
           this.renderModalLayer();
         },
         onChangeQuickPersonality: (mode) => {
@@ -3527,7 +3684,7 @@ export class GameController {
         onPauseToMenu: () => this.pauseToMenu(),
         onRestartMatch: () => {
           if (this.activeMatchContext.mode === 'quick') {
-            this.startQuickMatch();
+            this.startRematch();
           }
         },
         onAbandonMatch: () => this.abandonToMenu(),
@@ -3556,6 +3713,7 @@ export class GameController {
       this.profileStack,
       this.quickMatchPlayerCount,
       this.quickMatchWithFlor,
+      statsBodyHtml,
     );
   }
 
@@ -3697,162 +3855,187 @@ export class GameController {
         onOpenIosInstall: () => this.openModal('ios_install'),
       });
     } else if (this.screen === 'scorer') {
-      renderScorerView(
-        this.screenRoot,
-        this.scorerState,
-        this.scorerPrevScores,
-        this.scorerConfirmReset,
-        this.wakeLockActive,
-        {
-          onBack: () => {
-            void this.releaseScorerWakeLock();
-            this.scorerConfirmReset = false;
-            this.screen = 'setup';
-            this.render();
-          },
-          onChangeTarget: (targetScore) => {
-            this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
-            this.scorerConfirmReset = false;
-            this.scorerState = {
-              ...this.scorerState,
-              targetScore,
-              scoreA: Math.min(targetScore, this.scorerState.scoreA),
-              scoreB: Math.min(targetScore, this.scorerState.scoreB),
-            };
-            writeScorerState(this.scorerState);
-            this.render();
-          },
-          onRequestReset: () => {
-            if (this.scorerState.scoreA <= 0 && this.scorerState.scoreB <= 0) {
+      const scorerMod = this.scorerViewMod;
+      if (!scorerMod) {
+        this.screenRoot.innerHTML = '<div class="lazy-view-loading" role="status">Cargando…</div>';
+        this.ensureScorerViewLoaded();
+      } else {
+        const currentScorer = this.scorerState ?? scorerMod.readScorerState();
+        this.scorerState = currentScorer;
+        scorerMod.renderScorerView(
+          this.screenRoot,
+          currentScorer,
+          this.scorerPrevScores,
+          this.scorerConfirmReset,
+          this.wakeLockActive,
+          {
+            onBack: () => {
+              void this.releaseScorerWakeLock();
               this.scorerConfirmReset = false;
-              return;
-            }
-            this.scorerConfirmReset = !this.scorerConfirmReset;
-            this.render();
+              this.screen = 'setup';
+              this.render();
+            },
+            onChangeTarget: (targetScore) => {
+              const cur = this.scorerState ?? currentScorer;
+              this.scorerPrevScores = [cur.scoreA, cur.scoreB];
+              this.scorerConfirmReset = false;
+              this.scorerState = {
+                ...cur,
+                targetScore,
+                scoreA: Math.min(targetScore, cur.scoreA),
+                scoreB: Math.min(targetScore, cur.scoreB),
+              };
+              scorerMod.writeScorerState(this.scorerState);
+              this.render();
+            },
+            onRequestReset: () => {
+              const cur = this.scorerState ?? currentScorer;
+              if (cur.scoreA <= 0 && cur.scoreB <= 0) {
+                this.scorerConfirmReset = false;
+                return;
+              }
+              this.scorerConfirmReset = !this.scorerConfirmReset;
+              this.render();
+            },
+            onConfirmReset: () => {
+              const cur = this.scorerState ?? currentScorer;
+              this.scorerPrevScores = [0, 0];
+              this.scorerConfirmReset = false;
+              this.scorerState = {
+                ...cur,
+                scoreA: 0,
+                scoreB: 0,
+              };
+              scorerMod.writeScorerState(this.scorerState);
+              this.render();
+            },
+            onCancelReset: () => {
+              this.scorerConfirmReset = false;
+              this.render();
+            },
+            onDeltaScore: (team, delta) => {
+              const cur = this.scorerState ?? currentScorer;
+              this.scorerPrevScores = [cur.scoreA, cur.scoreB];
+              this.scorerConfirmReset = false;
+              const max = cur.targetScore;
+              const nextA =
+                team === 'A'
+                  ? Math.max(0, Math.min(max, cur.scoreA + delta))
+                  : cur.scoreA;
+              const nextB =
+                team === 'B'
+                  ? Math.max(0, Math.min(max, cur.scoreB + delta))
+                  : cur.scoreB;
+              this.scorerState = {
+                ...cur,
+                scoreA: nextA,
+                scoreB: nextB,
+              };
+              scorerMod.writeScorerState(this.scorerState);
+              if (delta > 0) {
+                const reachedWin =
+                  (team === 'A' && nextA >= max) || (team === 'B' && nextB >= max);
+                this.sound.play(reachedWin ? 'match_win' : 'score_tick', 1);
+              }
+              this.render();
+            },
+            onRenameTeam: (team, rawName) => {
+              const cur = this.scorerState ?? currentScorer;
+              const cleaned = scorerMod.sanitizeScorerTeamName(
+                rawName,
+                team === 'A' ? 'Nosotros' : 'Ellos',
+              );
+              this.scorerState =
+                team === 'A'
+                  ? { ...cur, teamAName: cleaned }
+                  : { ...cur, teamBName: cleaned };
+              scorerMod.writeScorerState(this.scorerState);
+            },
           },
-          onConfirmReset: () => {
-            this.scorerPrevScores = [0, 0];
-            this.scorerConfirmReset = false;
-            this.scorerState = {
-              ...this.scorerState,
-              scoreA: 0,
-              scoreB: 0,
-            };
-            writeScorerState(this.scorerState);
-            this.render();
-          },
-          onCancelReset: () => {
-            this.scorerConfirmReset = false;
-            this.render();
-          },
-          onDeltaScore: (team, delta) => {
-            this.scorerPrevScores = [this.scorerState.scoreA, this.scorerState.scoreB];
-            this.scorerConfirmReset = false;
-            const max = this.scorerState.targetScore;
-            const nextA =
-              team === 'A'
-                ? Math.max(0, Math.min(max, this.scorerState.scoreA + delta))
-                : this.scorerState.scoreA;
-            const nextB =
-              team === 'B'
-                ? Math.max(0, Math.min(max, this.scorerState.scoreB + delta))
-                : this.scorerState.scoreB;
-            this.scorerState = {
-              ...this.scorerState,
-              scoreA: nextA,
-              scoreB: nextB,
-            };
-            writeScorerState(this.scorerState);
-            if (delta > 0) {
-              const reachedWin =
-                (team === 'A' && nextA >= max) || (team === 'B' && nextB >= max);
-              this.sound.play(reachedWin ? 'match_win' : 'score_tick', 1);
-            }
-            this.render();
-          },
-          onRenameTeam: (team, rawName) => {
-            const cleaned = sanitizeScorerTeamName(
-              rawName,
-              team === 'A' ? 'Nosotros' : 'Ellos',
-            );
-            this.scorerState =
-              team === 'A'
-                ? { ...this.scorerState, teamAName: cleaned }
-                : { ...this.scorerState, teamBName: cleaned };
-            writeScorerState(this.scorerState);
-          },
-        },
-      );
+        );
+      }
     } else if (this.screen === 'learn') {
-      const human = getHumanParticipant(this.league);
-      renderLearnView(
-        this.screenRoot,
-        this.academyTab,
-        this.rulesSubTab,
-        human.elo,
-        this.tutorialCompleted,
-        {
-          onBack: () => {
-            this.tutorialCompleted = false;
-            this.screen = this.returnScreen === 'learn' ? 'setup' : this.returnScreen;
-            this.render();
+      const learnMod = this.learnViewMod;
+      if (!learnMod) {
+        this.screenRoot.innerHTML = '<div class="lazy-view-loading" role="status">Cargando…</div>';
+        this.ensureLearnViewLoaded();
+      } else {
+        const human = getHumanParticipant(this.league);
+        learnMod.renderLearnView(
+          this.screenRoot,
+          this.academyTab,
+          this.rulesSubTab,
+          human.elo,
+          this.tutorialCompleted,
+          {
+            onBack: () => {
+              this.tutorialCompleted = false;
+              this.screen = this.returnScreen === 'learn' ? 'setup' : this.returnScreen;
+              this.render();
+            },
+            onChangeAcademyTab: (tab) => {
+              this.academyTab = tab;
+              this.render();
+            },
+            onChangeRulesSubTab: (subTab) => {
+              this.rulesSubTab = subTab;
+              this.render();
+            },
+            onStartTutorial: () => this.startGuidedTutorial(),
+            onPlayFirstMatch: () => {
+              this.tutorialCompleted = false;
+              this.startQuickMatch(false);
+            },
           },
-          onChangeAcademyTab: (tab) => {
-            this.academyTab = tab;
-            this.render();
-          },
-          onChangeRulesSubTab: (subTab) => {
-            this.rulesSubTab = subTab;
-            this.render();
-          },
-          onStartTutorial: () => this.startGuidedTutorial(),
-          onPlayFirstMatch: () => {
-            this.tutorialCompleted = false;
-            this.startQuickMatch(false);
-          },
-        },
-      );
+        );
+      }
     } else if (this.screen === 'tournament' && this.activeTournament) {
-      renderTournamentView(
-        this.screenRoot,
-        this.activeTournament,
-        this.selectedBracketRound,
-        this.selectedBracketMatchId,
-        {
-          onBackToMenu: () => {
-            this.tournamentConfirmState = 'none';
-            this.backToMenu('tournaments');
+      const tournamentMod = this.tournamentViewMod;
+      if (!tournamentMod) {
+        this.screenRoot.innerHTML = '<div class="lazy-view-loading" role="status">Cargando…</div>';
+        this.ensureTournamentViewLoaded();
+      } else {
+        tournamentMod.renderTournamentView(
+          this.screenRoot,
+          this.activeTournament,
+          this.selectedBracketRound,
+          this.selectedBracketMatchId,
+          {
+            onBackToMenu: () => {
+              this.tournamentConfirmState = 'none';
+              this.backToMenu('tournaments');
+            },
+            onSelectRound: (roundIdx) => {
+              this.selectedBracketRound = roundIdx;
+              this.render();
+            },
+            onSelectMatch: (matchId) => {
+              this.selectedBracketMatchId = matchId;
+              this.render();
+            },
+            onPlayMyMatch: () => {
+              this.tournamentConfirmState = 'none';
+              this.startCurrentTournamentMatch();
+            },
+            onSimulateRemaining: () => {
+              this.tournamentConfirmState = 'none';
+              this.handleSimulateRemainingTournament();
+            },
+            onFinishTournament: () => this.finishAndClearTournament(),
+            onStartNewTournament: () => this.finishAndClearTournament(),
+            onRequestAbandon: () => {
+              this.tournamentConfirmState = 'discard';
+              this.render();
+            },
+            onConfirmAbandon: () => this.discardActiveTournament(),
+            onCancelAbandon: () => {
+              this.tournamentConfirmState = 'none';
+              this.render();
+            },
           },
-          onSelectRound: (roundIdx) => {
-            this.selectedBracketRound = roundIdx;
-            this.render();
-          },
-          onSelectMatch: (matchId) => {
-            this.selectedBracketMatchId = matchId;
-            this.render();
-          },
-          onPlayMyMatch: () => {
-            this.tournamentConfirmState = 'none';
-            this.startCurrentTournamentMatch();
-          },
-          onSimulateRemaining: () => {
-            this.tournamentConfirmState = 'none';
-            this.handleSimulateRemainingTournament();
-          },
-          onFinishTournament: () => this.finishAndClearTournament(),
-          onStartNewTournament: () => this.finishAndClearTournament(),
-          onRequestAbandon: () => {
-            this.tournamentConfirmState = 'discard';
-            this.render();
-          },
-          onConfirmAbandon: () => this.discardActiveTournament(),
-          onCancelAbandon: () => {
-            this.tournamentConfirmState = 'none';
-            this.render();
-          },
-        },
-        this.tournamentConfirmState === 'discard',
-      );
+          this.tournamentConfirmState === 'discard',
+        );
+      }
     } else if (this.screen === 'table' && this.matchState) {
       const preRects = capturePreRenderRects(this.screenRoot);
       const cue = this.pendingAnimationCue;
@@ -3951,7 +4134,7 @@ export class GameController {
         this.matchBreakdown,
         this.stats,
         {
-          onRematch: () => this.startQuickMatch(),
+          onRematch: () => this.startRematch(),
           onOpenStats: () => this.openModal('stats'),
           onBackToMenu: () => this.backToMenu(),
           onNextRankedMatch: () => this.startRankedMatch(),
@@ -3969,6 +4152,8 @@ export class GameController {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.cancelPendingDebouncedPersist();
     cancelActiveAnimations();
     this.clearTimers();
     void this.releaseScorerWakeLock();

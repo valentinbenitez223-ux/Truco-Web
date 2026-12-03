@@ -107,21 +107,25 @@ export function resolveEnvidoShowdown(
   let bestScore = -1;
   let winnerSeatId = manoSeatId;
   let winnerTeam = getSeatById(seats, manoSeatId).teamId;
+  let declaredFirst = false;
 
   let cursor = manoSeatId;
   for (let i = 0; i < seatCount; i += 1) {
     const seat = getSeatById(updated, cursor);
-    const score = calculateEnvidoPoints(seat.initialHand);
+    if (!seat.hasFolded) {
+      const score = calculateEnvidoPoints(seat.initialHand);
 
-    if (i === 0 || score > bestScore) {
-      bestScore = score;
-      winnerSeatId = cursor;
-      winnerTeam = seat.teamId;
-      updated[cursor] = { ...seat, declaredEnvido: score };
-      events.push({ type: 'ENVIDO_SCORE_DECLARED', seatId: cursor, score });
-    } else {
-      updated[cursor] = { ...seat, saidSonBuenas: true };
-      events.push({ type: 'ENVIDO_SON_BUENAS', seatId: cursor });
+      if (!declaredFirst || score > bestScore) {
+        declaredFirst = true;
+        bestScore = score;
+        winnerSeatId = cursor;
+        winnerTeam = seat.teamId;
+        updated[cursor] = { ...seat, declaredEnvido: score };
+        events.push({ type: 'ENVIDO_SCORE_DECLARED', seatId: cursor, score });
+      } else {
+        updated[cursor] = { ...seat, saidSonBuenas: true };
+        events.push({ type: 'ENVIDO_SON_BUENAS', seatId: cursor });
+      }
     }
 
     cursor = getNextSeat(cursor, seatCount);

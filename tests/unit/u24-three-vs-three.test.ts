@@ -55,6 +55,23 @@ function setupControlled6pMatch(options: {
   };
 }
 
+function foldWholeTeamRedondo(state: MatchState, targetTeam: 0 | 1): MatchState {
+  let cur = state;
+  let guard = 0;
+  while (cur.phase !== 'HAND_OVER' && cur.phase !== 'MATCH_OVER' && guard < 20) {
+    guard += 1;
+    const seatId = cur.activeSeatId!;
+    if (cur.seats[seatId]!.teamId === targetTeam) {
+      cur = applyAction(cur, { type: 'GO_TO_MAZO', seatId }).state;
+    } else {
+      const legal = getLegalActions(cur);
+      const play = legal.find((a) => a.type === 'PLAY_CARD') ?? legal[0]!;
+      cur = applyAction(cur, play).state;
+    }
+  }
+  return cur;
+}
+
 describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadores)', () => {
   it('asigna equipos alternados (0,2,4 vs 1,3,5), orden antihorario, Pie en Envido y parda en 6 cartas', () => {
     const state = setupControlled6pMatch({
@@ -104,8 +121,11 @@ describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadore
     expect(after5.tricks[0]?.winnerTeam).toBe('TIE');
     expect(after5.trickIndex).toBe(1);
 
-    // Ir al mazo y pasar a mano 2 -> rota manoSeatId a 1
-    const handOver = applyAction(after5, { type: 'GO_TO_MAZO', seatId: after5.activeSeatId! }).state;
+    // Ir al mazo individual deja la mano abierta hasta que se plieguen los 3 integrantes; al cerrar, rota manoSeatId a 1
+    const firstFold = applyAction(after5, { type: 'GO_TO_MAZO', seatId: after5.activeSeatId! }).state;
+    expect(firstFold.phase).toBe('PLAYING');
+    expect(firstFold.seats[after5.activeSeatId!]?.hasFolded).toBe(true);
+    const handOver = foldWholeTeamRedondo(firstFold, after5.seats[after5.activeSeatId!]!.teamId);
     expect(handOver.phase).toBe('HAND_OVER');
     const next = applyAction(handOver, { type: 'START_NEXT_HAND' }).state;
     expect(next.manoSeatId).toBe(1);
@@ -184,8 +204,8 @@ describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadore
       ],
     });
 
-    // Cerrar mano 1 en Redondo para arrancar mano 2 en Pica-Pica (score [7, 4] in [5, 25))
-    const m1 = applyAction(start, { type: 'GO_TO_MAZO', seatId: 0 }).state;
+    // Cerrar mano 1 en Redondo plegando al Equipo 0 para arrancar mano 2 en Pica-Pica (score [6, 6] in [5, 25))
+    const m1 = foldWholeTeamRedondo(start, 0);
     const ppHand = applyAction(m1, { type: 'START_NEXT_HAND' }).state;
     expect(ppHand.handMode).toBe('PICA_PICA');
     expect(ppHand.picaPica?.activeDuelIndex).toBe(0);
@@ -240,8 +260,7 @@ describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadore
         Hand3,
       ],
     });
-    const endH = applyAction(highScoreBase, { type: 'GO_TO_MAZO', seatId: 0 }).state;
-    // score now [24, 25] -> stays Redondo because team 1 >= 25! Test [24, 23] + 1 = [24, 24]
+    const endH = foldWholeTeamRedondo(highScoreBase, 0);
     void endH;
 
     const closeMatch = setupControlled6pMatch({
@@ -257,7 +276,7 @@ describe('U-24: Modo 3 vs 3 (Redondo, Pica-Pica oficial ASART e IA de 6 jugadore
         Hand3,
       ],
     });
-    const rMazo = applyAction(closeMatch, { type: 'GO_TO_MAZO', seatId: 1 }).state; // mazo 1ra (+2) -> [24, 22] < 25
+    const rMazo = foldWholeTeamRedondo(closeMatch, 1); // mazo 1ra (+2) -> [24, 22] < 25
     let nearEndPP = applyAction(rMazo, { type: 'START_NEXT_HAND' }).state;
     expect(nearEndPP.handMode).toBe('PICA_PICA');
     // Force Team 0 to earn 6 pts via Falta Envido -> reaches 30 -> MATCH_OVER

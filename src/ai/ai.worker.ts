@@ -1,5 +1,4 @@
-import { createAiAgent } from './agent.js';
-import { getHandTable } from './hand-table.js';
+import { createAiAgent, getHandTable } from './engine-entry.js';
 import { AiAgent, AiWorkerRequest, AiWorkerResponse } from './types.js';
 
 interface WorkerScopeLike {

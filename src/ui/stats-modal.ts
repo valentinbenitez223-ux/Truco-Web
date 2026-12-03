@@ -1,14 +1,7 @@
-import { DIFFICULTY_ORDER, DIFFICULTY_SPECS, getPersonalitySpec } from '../ai/index.js';
+import { DIFFICULTY_ORDER, DIFFICULTY_SPECS, getPersonalitySpec } from '../ai/public-meta.js';
 import { MatchHistoryEntry, StatsSummary } from '../storage/index.js';
+import { escapeHtml } from './html-escape.js';
 import { BackupFeedback } from './types.js';
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function formatWinRate(wins: number, played: number): string {
   if (played <= 0) {

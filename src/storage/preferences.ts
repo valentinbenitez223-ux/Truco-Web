@@ -9,7 +9,7 @@ import {
   DEFAULT_PERSONALITY,
   isDifficultyId,
   isPersonalityId,
-} from '../ai/index.js';
+} from '../ai/public-meta.js';
 import { BotSpeed } from '../ai/types.js';
 import { TrucoStorageAdapter } from './db.js';
 import {
@@ -27,6 +27,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   soundEnabled: true,
   soundVolume: 0.75,
   highContrast: false,
+  quickMatchPlayerCount: 2,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,6 +48,10 @@ export function isFlorScoringMode(value: unknown): value is FlorScoringMode {
 
 export function isBotSpeed(value: unknown): value is BotSpeed {
   return value === 'normal' || value === 'fast';
+}
+
+export function isPlayerCount(value: unknown): value is 2 | 4 | 6 {
+  return value === 2 || value === 4 || value === 6;
 }
 
 export function sanitizeRulesConfig(raw: unknown): RulesConfig {
@@ -107,6 +112,9 @@ export function sanitizePreferences(raw: unknown): UserPreferences {
       typeof raw.highContrast === 'boolean'
         ? raw.highContrast
         : (readThemeMirror() ?? DEFAULT_PREFERENCES.highContrast),
+    quickMatchPlayerCount: isPlayerCount(raw.quickMatchPlayerCount)
+      ? raw.quickMatchPlayerCount
+      : DEFAULT_PREFERENCES.quickMatchPlayerCount,
   };
 }
 

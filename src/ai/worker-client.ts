@@ -1,6 +1,7 @@
 import { Action, PlayerObservation } from '../engine/index.js';
-import { createAiAgent } from './agent.js';
+import { trimPublicAiEvents } from './public-meta.js';
 import {
+  AiAgent,
   AiAgentConfig,
   AiRuntimeMode,
   AiWorkerRequest,
@@ -27,16 +28,24 @@ interface PendingRequest {
 }
 
 const WORKER_TIMEOUT_MS = 2500;
+const MAX_CONSECUTIVE_WORKER_ERRORS = 2;
 
 /**
  * Manages the dedicated AI Web Worker with clean request cancellation,
- * timeout safety, and synchronous fallback if Worker is unavailable.
+ * timeout recovery (recreating a clean Worker), event trimming, and dynamic
+ * code-split fallback when Worker is unavailable.
  */
 export class AiWorkerClient {
   private worker: Worker | null = null;
   private runtimeMode: AiRuntimeMode = 'fallback';
+  private workerSupported = true;
+  private consecutiveWorkerErrors = 0;
   private nextRequestId = 1;
+  private cancelGeneration = 0;
   private pending: PendingRequest | null = null;
+
+  private fallbackModulePromise: Promise<typeof import('./agent.js')> | null = null;
+  private readonly fallbackAgentCache = new Map<string, AiAgent>();
 
   public constructor() {
     this.initWorker();
@@ -44,6 +53,7 @@ export class AiWorkerClient {
 
   private initWorker(): void {
     if (typeof Worker === 'undefined') {
+      this.workerSupported = false;
       this.runtimeMode = 'fallback';
       this.worker = null;
       return;
@@ -57,18 +67,85 @@ export class AiWorkerClient {
         this.handleWorkerMessage(event.data);
       };
       worker.onerror = (): void => {
-        this.fallbackCurrentPending();
+        this.handleWorkerError();
       };
       this.worker = worker;
       this.runtimeMode = 'worker';
     } catch {
+      this.workerSupported = false;
       this.worker = null;
       this.runtimeMode = 'fallback';
     }
   }
 
+  private terminateWorker(): void {
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+  }
+
+  private recreateWorker(): void {
+    this.terminateWorker();
+    if (!this.workerSupported) {
+      this.runtimeMode = 'fallback';
+      return;
+    }
+    this.initWorker();
+  }
+
   public getRuntimeMode(): AiRuntimeMode {
     return this.runtimeMode;
+  }
+
+  private async getOrCreateFallbackAgent(config: AiAgentConfig): Promise<AiAgent> {
+    const key = `${config.difficulty}:${config.personality}`;
+    const cached = this.fallbackAgentCache.get(key);
+    if (cached) {
+      return cached;
+    }
+    if (!this.fallbackModulePromise) {
+      this.fallbackModulePromise = import('./agent.js');
+    }
+    const mod = await this.fallbackModulePromise;
+    let agent = this.fallbackAgentCache.get(key);
+    if (!agent) {
+      agent = mod.createAiAgent(config);
+      this.fallbackAgentCache.set(key, agent);
+    }
+    return agent;
+  }
+
+  private async runAsyncFallback(
+    observation: PlayerObservation,
+    config: AiAgentConfig,
+    matchHistoryEvents: readonly PublicAiEvent[],
+    seed: number,
+    partnerSignals: readonly TeamSignalId[] | undefined,
+    generation: number,
+  ): Promise<AiDecisionResult | null> {
+    const agent = await this.getOrCreateFallbackAgent(config);
+    if (generation !== this.cancelGeneration) {
+      return null;
+    }
+    const t0 = performance.now();
+    const action = agent.decide(observation, { seed, matchHistoryEvents, partnerSignals });
+    const elapsedMs = performance.now() - t0;
+    return { action, elapsedMs, runtime: 'fallback' };
+  }
+
+  private resolvePendingWithFallback(req: PendingRequest): void {
+    const gen = this.cancelGeneration;
+    void this.runAsyncFallback(
+      req.observation,
+      req.config,
+      req.matchHistoryEvents,
+      req.seed,
+      req.partnerSignals,
+      gen,
+    )
+      .then((res) => req.resolve(res))
+      .catch(() => req.resolve(null));
   }
 
   private handleWorkerMessage(response: AiWorkerResponse): void {
@@ -81,6 +158,7 @@ export class AiWorkerClient {
     this.pending = null;
 
     if (response.type === 'DECISION') {
+      this.consecutiveWorkerErrors = 0;
       req.resolve({
         action: response.action,
         elapsedMs: response.elapsedMs,
@@ -89,59 +167,49 @@ export class AiWorkerClient {
       return;
     }
 
-    // Worker reported error -> fallback synchronously
-    const action = this.runSyncFallback(
-      req.observation,
-      req.config,
-      req.matchHistoryEvents,
-      req.seed,
-      req.partnerSignals,
-    );
-    req.resolve(action);
+    this.resolvePendingWithFallback(req);
   }
 
-  private fallbackCurrentPending(): void {
+  private handleWorkerTimeout(): void {
     const req = this.pending;
     this.pending = null;
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
-    this.runtimeMode = 'fallback';
+    // Recreate a clean Worker for subsequent turns instead of permanently degrading to main thread.
+    this.recreateWorker();
 
     if (req) {
       globalThis.clearTimeout(req.timeoutId);
-      const res = this.runSyncFallback(
-        req.observation,
-        req.config,
-        req.matchHistoryEvents,
-        req.seed,
-        req.partnerSignals,
-      );
-      req.resolve(res);
+      this.resolvePendingWithFallback(req);
     }
   }
 
-  private runSyncFallback(
-    observation: PlayerObservation,
-    config: AiAgentConfig,
-    matchHistoryEvents: readonly PublicAiEvent[],
-    seed: number,
-    partnerSignals?: readonly TeamSignalId[],
-  ): AiDecisionResult {
-    const t0 = performance.now();
-    const agent = createAiAgent(config);
-    const action = agent.decide(observation, { seed, matchHistoryEvents, partnerSignals });
-    const elapsedMs = performance.now() - t0;
-    return { action, elapsedMs, runtime: 'fallback' };
+  private handleWorkerError(): void {
+    const req = this.pending;
+    this.pending = null;
+    this.consecutiveWorkerErrors += 1;
+
+    if (this.consecutiveWorkerErrors < MAX_CONSECUTIVE_WORKER_ERRORS) {
+      this.recreateWorker();
+    } else {
+      this.terminateWorker();
+      this.runtimeMode = 'fallback';
+    }
+
+    if (req) {
+      globalThis.clearTimeout(req.timeoutId);
+      this.resolvePendingWithFallback(req);
+    }
   }
 
-  public cancelPending(): void {
+  public cancelPending(recreateIfBusy = true): void {
+    this.cancelGeneration += 1;
     if (this.pending) {
       globalThis.clearTimeout(this.pending.timeoutId);
       const resolve = this.pending.resolve;
       this.pending = null;
       resolve(null);
+      if (recreateIfBusy && this.workerSupported) {
+        this.recreateWorker();
+      }
     }
   }
 
@@ -152,11 +220,18 @@ export class AiWorkerClient {
     seed: number,
     partnerSignals?: readonly TeamSignalId[],
   ): Promise<AiDecisionResult | null> {
-    this.cancelPending();
+    this.cancelPending(true);
+    const trimmedEvents = trimPublicAiEvents(matchHistoryEvents);
 
     if (!this.worker || this.runtimeMode === 'fallback') {
-      return Promise.resolve(
-        this.runSyncFallback(observation, config, matchHistoryEvents, seed, partnerSignals),
+      const gen = this.cancelGeneration;
+      return this.runAsyncFallback(
+        observation,
+        config,
+        trimmedEvents,
+        seed,
+        partnerSignals,
+        gen,
       );
     }
 
@@ -166,7 +241,7 @@ export class AiWorkerClient {
     return new Promise<AiDecisionResult | null>((resolve) => {
       const timeoutId = globalThis.setTimeout(() => {
         if (this.pending?.requestId === requestId) {
-          this.fallbackCurrentPending();
+          this.handleWorkerTimeout();
         }
       }, WORKER_TIMEOUT_MS);
 
@@ -174,7 +249,7 @@ export class AiWorkerClient {
         requestId,
         observation,
         config,
-        matchHistoryEvents,
+        matchHistoryEvents: trimmedEvents,
         seed,
         partnerSignals,
         timeoutId,
@@ -186,7 +261,7 @@ export class AiWorkerClient {
         requestId,
         observation,
         config,
-        matchHistoryEvents,
+        matchHistoryEvents: trimmedEvents,
         seed,
         partnerSignals,
       };
@@ -194,16 +269,13 @@ export class AiWorkerClient {
       try {
         this.worker!.postMessage(message);
       } catch {
-        this.fallbackCurrentPending();
+        this.handleWorkerError();
       }
     });
   }
 
   public dispose(): void {
-    this.cancelPending();
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
+    this.cancelPending(false);
+    this.terminateWorker();
   }
 }

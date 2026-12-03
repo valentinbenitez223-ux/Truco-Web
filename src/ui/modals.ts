@@ -8,14 +8,15 @@ import {
   Suit,
 } from '../engine/index.js';
 import {
+  BotSpeed,
   DIFFICULTY_ORDER,
   DIFFICULTY_SPECS,
+  DifficultyId,
   getDifficultySpec,
   getPersonalitySpec,
   PERSONALITY_ORDER,
   PERSONALITY_SPECS,
-} from '../ai/index.js';
-import { BotSpeed, DifficultyId } from '../ai/types.js';
+} from '../ai/public-meta.js';
 import {
   CompetitiveMode,
   getDivisionForElo,
@@ -28,14 +29,12 @@ import {
   LeagueState,
 } from '../competition/index.js';
 import { PwaUiState } from '../pwa/register-sw.js';
-import { MatchHistoryEntry, StatsSummary } from '../storage/index.js';
 import { renderSuitIconSvg } from './card-svg.js';
+import { escapeHtml } from './html-escape.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { renderIosInstallGuideBody } from './pwa-ui.js';
-import { renderStatsBody } from './stats-modal.js';
 import {
   ActiveModal,
-  BackupFeedback,
   EventLogEntry,
   QuickPersonalityMode,
   UiSettings,
@@ -97,14 +96,6 @@ const FALTA_MODES: readonly { readonly value: FaltaEnvidoMode; readonly label: s
   { value: 'siempre_al_puntero', label: 'Siempre al puntero' },
   { value: 'dos_faltas_litoral', label: 'Dos faltas (Litoral)' },
 ];
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function renderHelpBody(): string {
   const rowsHtml = HIERARCHY_ROWS.map((row) => {
@@ -521,13 +512,27 @@ export function getMazoAwardPoints(obs: PlayerObservation): number {
   return getHandStake(obs.truco.level) + extraFirstTrick;
 }
 
+function hasActiveHumanTeammate(obs: PlayerObservation): boolean {
+  return (
+    obs.config.playerCount > 2 &&
+    obs.phase === 'PLAYING' &&
+    obs.seats.some((s) => s.seatId !== 0 && s.teamId === 0 && !s.hasFolded)
+  );
+}
+
 /**
  * Returns true iff folding to Mazo requires an explicit confirmation modal:
- * 1) 1st trick worth 2 pts (Envido still open),
+ * 1) 1st trick worth 2 pts (Envido still open) when folding ends the hand,
  * 2) player holds own undeclared Flor in trick 0, or
  * 3) folding awards enough points for the rival to reach targetScore and win the match.
  */
 export function isCriticalMazo(obs: PlayerObservation): boolean {
+  if (hasUndeclaredOwnFlor(obs)) {
+    return true;
+  }
+  if (hasActiveHumanTeammate(obs)) {
+    return false;
+  }
   const twoPtsFirstTrick =
     obs.phase === 'PLAYING' &&
     obs.trickIndex === 0 &&
@@ -535,9 +540,6 @@ export function isCriticalMazo(obs: PlayerObservation): boolean {
     obs.envido.status === 'OPEN' &&
     obs.flor.status !== 'RESOLVED';
   if (twoPtsFirstTrick) {
-    return true;
-  }
-  if (hasUndeclaredOwnFlor(obs)) {
     return true;
   }
   const mazoPts = getMazoAwardPoints(obs);
@@ -554,14 +556,18 @@ function renderMazoConfirmBody(obs: PlayerObservation): string {
     obs.handMode === 'PICA_PICA' && obs.picaPica
       ? obs.picaPica.summaries.reduce((acc, s) => acc + (s.completed ? s.pointsTeam1 : 0), 0)
       : 0;
-  const definesMatch = obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
-  const info = definesMatch
-    ? `Si te vas al mazo ahora (+${mazoPts} pt${mazoPts === 1 ? '' : 's'}), el rival alcanza ${obs.config.targetScore} puntos y gana el partido.`
-    : hasUndeclaredOwnFlor(obs)
-      ? 'Tenés Flor propia sin declarar en esta mano. Si te vas al mazo perderás esos puntos.'
-      : obs.trickIndex === 0 && obs.config.mazoPrimeraValeDos && obs.envido.status === 'OPEN'
-        ? 'En 1.ª baza sin Envido cerrado el mazo entrega 2 puntos.'
-        : 'Entregás la mano actual al rival.';
+  const teammateActive = hasActiveHumanTeammate(obs);
+  const definesMatch =
+    !teammateActive && obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
+  const info = hasUndeclaredOwnFlor(obs)
+    ? 'Tenés Flor propia sin declarar en esta mano. Si te vas al mazo perderás esos puntos.'
+    : teammateActive
+      ? 'Te plegás de esta mano y continúa tu equipo en mesa.'
+      : definesMatch
+        ? `Si te vas al mazo ahora (+${mazoPts} pt${mazoPts === 1 ? '' : 's'}), el rival alcanza ${obs.config.targetScore} puntos y gana el partido.`
+        : obs.trickIndex === 0 && obs.config.mazoPrimeraValeDos && obs.envido.status === 'OPEN'
+          ? 'En 1.ª baza sin Envido cerrado el mazo entrega 2 puntos.'
+          : 'Entregás la mano actual al rival.';
 
   return `
     <div class="mazo-confirm-body">
@@ -999,9 +1005,6 @@ export function renderModal(
   settings: UiSettings,
   obs: PlayerObservation | null,
   logs: readonly EventLogEntry[],
-  stats: StatsSummary,
-  matchHistory: readonly MatchHistoryEntry[],
-  backupFeedback: BackupFeedback,
   pwaState: PwaUiState,
   callbacks: ModalCallbacks,
   activeMatchMode: CompetitiveMode = 'quick',
@@ -1012,6 +1015,7 @@ export function renderModal(
   profileStack: readonly string[] = [],
   quickPlayerCount: 2 | 4 | 6 = 2,
   quickWithFlor: boolean = config.withFlor,
+  statsBodyHtml?: string,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -1075,7 +1079,7 @@ export function renderModal(
       break;
     case 'stats':
       title = 'Estadísticas y respaldo';
-      body = renderStatsBody(stats, matchHistory, backupFeedback);
+      body = statsBodyHtml ?? '<p class="lazy-loading-note" role="status">Cargando estadísticas…</p>';
       sizeClass = 'modal-lg';
       break;
     case 'ios_install':

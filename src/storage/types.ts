@@ -31,6 +31,7 @@ export interface UserPreferences {
   readonly soundEnabled: boolean;
   readonly soundVolume: number;
   readonly highContrast: boolean;
+  readonly quickMatchPlayerCount: 2 | 4 | 6;
 }
 
 export interface PointsByCategory {

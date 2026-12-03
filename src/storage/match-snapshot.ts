@@ -1,5 +1,5 @@
 import { MatchPhase } from '../engine/index.js';
-import { isDifficultyId, isPersonalityId, isTeamSignalId } from '../ai/index.js';
+import { isDifficultyId, isPersonalityId, isTeamSignalId } from '../ai/public-meta.js';
 import { isValidActiveMatchContext } from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
 import { isBotSpeed, isFaltaEnvidoMode, isFlorScoringMode } from './preferences.js';

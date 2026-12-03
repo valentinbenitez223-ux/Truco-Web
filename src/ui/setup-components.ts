@@ -1,17 +1,10 @@
-import { isPersonalityId } from '../ai/index.js';
+import { isPersonalityId } from '../ai/public-meta.js';
 import { DivisionSpec } from '../competition/index.js';
+import { escapeHtml } from './html-escape.js';
 import { renderOfflineBadge } from './pwa-ui.js';
 import { QuickPersonalityMode } from './types.js';
 
 export const QUICK_PERSONALITY_STORAGE_KEY = 'truco_quick_personality';
-
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 export function readQuickPersonalityPreference(): QuickPersonalityMode {
   try {

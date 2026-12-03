@@ -1,5 +1,6 @@
+import { escapeHtml } from './html-escape.js';
 import { renderMatchsticksColumnSvg } from './matchsticks-svg.js';
-import { escapeHtml, renderSubscreenHeader } from './setup-components.js';
+import { renderSubscreenHeader } from './setup-components.js';
 
 export const SCORER_STORAGE_KEY = 'truco_scorer';
 

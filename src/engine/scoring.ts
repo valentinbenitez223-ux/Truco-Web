@@ -58,6 +58,25 @@ export function getNextSeat(seatId: SeatId, seatCount: number): SeatId {
   return (seatId + 1) % seatCount;
 }
 
+export function hasActiveSeatOnTeam(teamId: TeamId, seats: readonly SeatState[]): boolean {
+  return seats.some((s) => s.teamId === teamId && !s.hasFolded);
+}
+
+export function getFirstActiveSeatFrom(startSeatId: SeatId, seats: readonly SeatState[]): SeatId {
+  const count = seats.length;
+  for (let offset = 0; offset < count; offset += 1) {
+    const candidateId = (startSeatId + offset) % count;
+    if (!seats[candidateId]?.hasFolded) {
+      return candidateId;
+    }
+  }
+  return startSeatId;
+}
+
+export function getNextActiveSeat(seatId: SeatId, seats: readonly SeatState[]): SeatId {
+  return getFirstActiveSeatFrom(getNextSeat(seatId, seats.length), seats);
+}
+
 /**
  * Returns true if `seatId` is one of the two Pies (last player per team to act).
  * In 1v1 (`seatCount === 2`), both seats are Pie; in 2v2 (`seatCount === 4`),
@@ -74,13 +93,31 @@ export function getOpposingTeamPieSeat(
   seats: readonly SeatState[],
 ): SeatId {
   const caller = getSeatById(seats, callerSeatId);
+  for (let offset = seats.length - 1; offset >= 0; offset -= 1) {
+    const candidateId = (manoSeatId + offset) % seats.length;
+    const candidate = getSeatById(seats, candidateId);
+    if (candidate.teamId !== caller.teamId && !candidate.hasFolded) {
+      return candidateId;
+    }
+  }
+  return getOpposingSeat(callerSeatId, seats);
+}
+
+/**
+ * Resolves the Truco responder seat under ASART team rules:
+ * In team modes (2v2 / 3v3), any opposing Truco/Retruco/Vale Cuatro call routes
+ * to Seat 0 (the human captain of Nosotros), even if Seat 0 already folded while
+ * a teammate remains active.
+ */
+export function getTrucoResponderSeat(callerSeatId: SeatId, seats: readonly SeatState[]): SeatId {
+  const caller = getSeatById(seats, callerSeatId);
+  if (seats.length > 2 && caller.teamId === 1) {
+    return 0;
+  }
   for (let offset = 1; offset < seats.length; offset += 1) {
     const candidateId = (callerSeatId + offset) % seats.length;
     const candidate = getSeatById(seats, candidateId);
-    if (
-      candidate.teamId !== caller.teamId &&
-      isTeamPie(candidate.seatId, manoSeatId, seats.length)
-    ) {
+    if (candidate.teamId !== caller.teamId && !candidate.hasFolded) {
       return candidateId;
     }
   }

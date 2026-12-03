@@ -1,4 +1,4 @@
-import { isDifficultyId, isPersonalityId } from '../ai/index.js';
+import { isDifficultyId, isPersonalityId } from '../ai/public-meta.js';
 import {
   ActiveMatchContext,
   BOT_ROSTER_SEEDS,

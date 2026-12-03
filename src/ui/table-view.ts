@@ -1,6 +1,10 @@
 import { Action, PlayerObservation, SeatId, TrickState } from '../engine/index.js';
-import { AiRuntimeMode, TeamSignalId } from '../ai/types.js';
-import { TEAM_SIGNAL_ORDER, TEAM_SIGNAL_SPECS } from '../ai/team-ai.js';
+import {
+  AiRuntimeMode,
+  TEAM_SIGNAL_ORDER,
+  TEAM_SIGNAL_SPECS,
+  TeamSignalId,
+} from '../ai/public-meta.js';
 import { getCardLandingTilt } from './animations.js';
 import { attachHandCardDrag } from './card-drag.js';
 import { getCardAriaLabel, isBravoCard, renderCardBackSvg, renderCardSvg } from './card-svg.js';
@@ -9,6 +13,7 @@ import {
   getSeatActorName,
   getVisibleActionButtons,
 } from './event-formatter.js';
+import { escapeHtml } from './html-escape.js';
 import {
   formatCompactScoreText,
   formatUltraCompactScoreText,
@@ -58,14 +63,6 @@ export interface TableCallbacks {
   readonly onExitTutorial?: () => void;
   readonly onToggleSignalsPopover?: () => void;
   readonly onSendTeamSignal?: (signal: TeamSignalId) => void;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 const signalsMediaCleanup = new WeakMap<HTMLElement, () => void>();
@@ -507,18 +504,25 @@ function renderActionBar(
     return `<div class="action-bar" data-testid="action-bar"></div>`;
   }
 
+  const tutorialAllowedActionTypes = tutorialCoach
+    ? new Set(tutorialCoach.allowedHumanActions.map((a) => a.type))
+    : null;
+
   const renderBtn = (btn: (typeof buttons)[number]): string => {
     const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
+    const isTutorialLocked =
+      tutorialAllowedActionTypes !== null && !tutorialAllowedActionTypes.has(btn.action.type);
     const isArmedMazo = btn.action.type === 'GO_TO_MAZO' && mazoConfirmArmed;
     const btnLabel = isArmedMazo ? '¿Mazo?' : btn.label;
     const btnAria = isArmedMazo ? 'Confirmar irse al Mazo (tocá otra vez)' : btn.ariaLabel;
     return `
       <button
         type="button"
-        class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isArmedMazo ? 'is-armed' : ''} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
+        class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isArmedMazo ? 'is-armed' : ''} ${isHighlighted ? 'is-tutorial-highlight' : ''} ${isTutorialLocked ? 'is-tutorial-locked' : ''}"
         data-action-type="${btn.action.type}"
         data-testid="action-${btn.action.type}"
         aria-label="${btnAria}"
+        ${isTutorialLocked ? 'disabled aria-disabled="true"' : ''}
       >
         <span class="action-btn-label">${btnLabel}</span>
         <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
@@ -677,6 +681,7 @@ function renderSideSeatZone(
   },
 ): string {
   const seat = obs.seats[seatId];
+  const isFolded = Boolean(seat?.hasFolded);
   const cardsCount = seat?.cardsRemaining ?? 0;
   const backsHtml = Array.from({ length: cardsCount }, () =>
     `<div class="side-mini-card">${renderCardBackSvg()}</div>`,
@@ -705,16 +710,18 @@ function renderSideSeatZone(
 
   return `
     <aside
-      class="team-side-seat ${sidePos === 'west' ? 'is-west' : 'is-east'} ${isTeammate ? 'is-teammate' : ''} ${isDimmed ? 'is-pica-dimmed' : ''} ${isTurn ? 'is-active-turn' : ''}"
+      class="team-side-seat ${sidePos === 'west' ? 'is-west' : 'is-east'} ${isTeammate ? 'is-teammate' : ''} ${isDimmed ? 'is-pica-dimmed' : ''} ${isFolded ? 'is-folded' : ''} ${isTurn ? 'is-active-turn' : ''}"
       data-testid="${testId}"
       data-seat-id="${seatId}"
-      aria-label="${seatLabel} (${isTeammate ? 'Compañero' : 'Rival'})"
+      data-folded="${isFolded ? 'true' : 'false'}"
+      aria-label="${seatLabel} (${isTeammate ? 'Compañero' : 'Rival'})${isFolded ? ' · Al mazo' : ''}"
     >
       <div class="side-seat-head">
         <span class="team-dot ${isTeammate ? 'is-us' : 'is-them'}" aria-hidden="true"></span>
         <span class="seat-name seat-name-full">${seatLabel}</span>
         ${shortLabel ? `<span class="seat-name seat-name-short" aria-hidden="true">${shortLabel}</span>` : ''}
         ${obs.manoSeatId === seatId && !isDimmed ? `<span class="mano-badge side-mano-badge" data-testid="mano-badge-${seatId}" title="Es mano">M</span>` : ''}
+        ${isFolded && !isDimmed ? `<span class="folded-badge" data-testid="folded-badge-${seatId}" title="Se fue al mazo">Mazo</span>` : ''}
       </div>
       <div class="side-seat-rail-meta" aria-hidden="true">
         <span class="side-seat-count" title="${cardsCount} cartas">${cardsCount}</span>
@@ -777,11 +784,19 @@ export function renderTableView(
             .filter((a): a is Extract<Action, { type: 'PLAY_CARD' }> => a.type === 'PLAY_CARD')
             .map((a) => a.cardId),
         );
+  const tutorialAllowedCardIds = tutorialCoach
+    ? new Set<string>(
+        tutorialCoach.allowedHumanActions
+          .filter((a): a is Extract<Action, { type: 'PLAY_CARD' }> => a.type === 'PLAY_CARD')
+          .map((a) => a.cardId),
+      )
+    : null;
 
   const totalHand = obs.myHand.length;
   const playerCardsHtml = obs.myHand
     .map((card, index) => {
-      const canPlay = playableCardIds.has(card.id);
+      const isTutLocked = tutorialAllowedCardIds !== null && !tutorialAllowedCardIds.has(card.id);
+      const canPlay = playableCardIds.has(card.id) && !isTutLocked;
       const label = getCardAriaLabel(card);
       const bravo = isBravoCard(card.id);
       const isTutHighlight = tutorialCoach?.highlightCardId === card.id;
@@ -789,7 +804,7 @@ export function renderTableView(
       return `
         <button
           type="button"
-          class="hand-card-btn ${fanClass} ${bravo ? 'is-bravo' : ''} ${isTutHighlight ? 'is-tutorial-highlight' : ''}"
+          class="hand-card-btn ${fanClass} ${bravo ? 'is-bravo' : ''} ${isTutHighlight ? 'is-tutorial-highlight' : ''} ${isTutLocked ? 'is-tutorial-locked' : ''}"
           data-testid="hand-card"
           data-card-id="${card.id}"
           data-card-index="${index}"
@@ -880,6 +895,7 @@ export function renderTableView(
 
   if (isTeam3v3) {
     const northSeat = obs.seats[3];
+    const isNorthFolded = Boolean(northSeat?.hasFolded);
     const northBacks = Array.from({ length: northSeat?.cardsRemaining ?? 0 }, () =>
       `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
     ).join('');
@@ -890,15 +906,17 @@ export function renderTableView(
 
     topZoneHtml = `
       <section
-        class="opponent-zone team-north-zone ${obs.activeSeatId === 3 && !isMatchOverFelt && !isResolvingPicaParallel ? 'is-active-turn' : ''}"
+        class="opponent-zone team-north-zone ${isNorthFolded ? 'is-folded' : ''} ${obs.activeSeatId === 3 && !isMatchOverFelt && !isResolvingPicaParallel ? 'is-active-turn' : ''}"
         data-testid="seat-north"
         data-seat-id="3"
-        aria-label="Zona de Rival 3 (Norte)"
+        data-folded="${isNorthFolded ? 'true' : 'false'}"
+        aria-label="Zona de Rival 3 (Norte)${isNorthFolded ? ' · Al mazo' : ''}"
       >
         <div class="player-tag">
           <span class="team-dot is-them" aria-hidden="true"></span>
           <span class="seat-name" data-testid="north-label">Rival 3</span>
           ${obs.manoSeatId === 3 ? '<span class="mano-badge" data-testid="mano-badge-3">MANO</span>' : ''}
+          ${isNorthFolded ? '<span class="folded-badge" data-testid="folded-badge-3">Al mazo</span>' : ''}
         </div>
         <div class="opp-cards" data-seat-cards="3" aria-label="Cartas de Rival 3: ${northSeat?.cardsRemaining ?? 0}">
           ${northBacks}
@@ -973,6 +991,7 @@ export function renderTableView(
       : '';
   } else if (isTeam2v2) {
     const northSeat = obs.seats[2];
+    const isNorthFolded = Boolean(northSeat?.hasFolded);
     const northBacks = Array.from({ length: northSeat?.cardsRemaining ?? 0 }, () =>
       `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
     ).join('');
@@ -991,15 +1010,17 @@ export function renderTableView(
 
     topZoneHtml = `
       <section
-        class="opponent-zone team-north-zone ${obs.activeSeatId === 2 && !isMatchOverFelt ? 'is-active-turn' : ''}"
+        class="opponent-zone team-north-zone ${isNorthFolded ? 'is-folded' : ''} ${obs.activeSeatId === 2 && !isMatchOverFelt ? 'is-active-turn' : ''}"
         data-testid="seat-north"
         data-seat-id="2"
-        aria-label="Zona de Compañero (Norte)"
+        data-folded="${isNorthFolded ? 'true' : 'false'}"
+        aria-label="Zona de Compañero (Norte)${isNorthFolded ? ' · Al mazo' : ''}"
       >
         <div class="player-tag">
           <span class="team-dot is-us" aria-hidden="true"></span>
           <span class="seat-name" data-testid="north-label">Compañero</span>
           ${obs.manoSeatId === 2 ? '<span class="mano-badge" data-testid="mano-badge-2">MANO</span>' : ''}
+          ${isNorthFolded ? '<span class="folded-badge" data-testid="folded-badge-2">Al mazo</span>' : ''}
           ${partnerChipsHtml}
         </div>
         <div class="opp-cards" data-seat-cards="2" aria-label="Cartas de Compañero: ${northSeat?.cardsRemaining ?? 0}">
@@ -1083,6 +1104,11 @@ export function renderTableView(
       : '';
 
   const isHandOverFelt = obs.phase === 'HAND_OVER' && !showdownBanner;
+  const isSelfFolded = isTeamMode && Boolean(obs.seats[0]?.hasFolded);
+  const renderedHandHtml =
+    isSelfFolded && obs.myHand.length === 0
+      ? '<div class="folded-hand-note" data-testid="folded-hand-note">Te fuiste al mazo · sigue tu equipo</div>'
+      : playerCardsHtml;
 
   container.innerHTML = `
     <div
@@ -1168,9 +1194,10 @@ export function renderTableView(
         </section>
 
         <section
-          class="player-hand-zone ${obs.activeSeatId === 0 && obs.phase === 'PLAYING' ? 'is-active-turn' : ''}"
+          class="player-hand-zone ${isSelfFolded ? 'is-folded' : ''} ${obs.activeSeatId === 0 && obs.phase === 'PLAYING' ? 'is-active-turn' : ''}"
           data-testid="player-hand-zone"
           data-seat-id="0"
+          data-folded="${isSelfFolded ? 'true' : 'false'}"
           aria-label="Tu mano"
         >
           <div class="self-tag-row ${canUseSignals ? 'has-signals-slot' : ''}">
@@ -1178,6 +1205,7 @@ export function renderTableView(
               ${isTeamMode ? '<span class="team-dot is-us" aria-hidden="true"></span>' : ''}
               <span class="seat-name">${selfLabel}</span>
               ${obs.manoSeatId === 0 ? '<span class="mano-badge" data-testid="mano-badge-you">MANO</span>' : ''}
+              ${isSelfFolded ? '<span class="folded-badge" data-testid="folded-badge-0">Al mazo</span>' : ''}
               ${sentSignalChipHtml}
             </div>
             ${
@@ -1191,7 +1219,7 @@ export function renderTableView(
             data-testid="player-hand"
             data-seat-cards="0"
           >
-            ${playerCardsHtml}
+            ${renderedHandHtml}
           </div>
         </section>
       </div>
@@ -1322,6 +1350,9 @@ export function renderTableView(
   const visibleButtons = getVisibleActionButtons(obs.legalActions);
   container.querySelectorAll<HTMLButtonElement>('[data-action-type]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (btn.disabled) {
+        return;
+      }
       const actionType = btn.dataset.actionType;
       if (actionType === 'GO_TO_MAZO') {
         if (callbacks.onRequestMazo) {
@@ -1340,6 +1371,9 @@ export function renderTableView(
 
   container.querySelectorAll<HTMLButtonElement>('[data-testid="hand-card"]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (btn.disabled) {
+        return;
+      }
       const cardId = btn.dataset.cardId;
       const playAction = obs.legalActions.find(
         (a): a is Extract<Action, { type: 'PLAY_CARD' }> =>
@@ -1352,6 +1386,9 @@ export function renderTableView(
   });
 
   attachHandCardDrag(container, (cardId) => {
+    if (tutorialAllowedCardIds !== null && !tutorialAllowedCardIds.has(cardId)) {
+      return;
+    }
     const playAction = obs.legalActions.find(
       (a): a is Extract<Action, { type: 'PLAY_CARD' }> =>
         a.type === 'PLAY_CARD' && a.cardId === cardId,

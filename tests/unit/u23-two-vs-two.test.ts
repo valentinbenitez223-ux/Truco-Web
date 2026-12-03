@@ -71,8 +71,23 @@ describe('U-23: Modo 2 vs 2 (Motor ASART + IA Cooperativa de Parejas)', () => {
     }
     expect(playedOrder).toEqual([0, 1, 2, 3]);
 
-    // Finish hand by going to mazo
-    cur = applyAction(cur, { type: 'GO_TO_MAZO', seatId: cur.activeSeatId! }).state;
+    // First GO_TO_MAZO folds only active seat; hand ends once teammate also folds
+    const firstFoldSeat = cur.activeSeatId!;
+    const foldingTeam = cur.seats[firstFoldSeat]!.teamId;
+    cur = applyAction(cur, { type: 'GO_TO_MAZO', seatId: firstFoldSeat }).state;
+    expect(cur.phase).toBe('PLAYING');
+    expect(cur.seats[firstFoldSeat]?.hasFolded).toBe(true);
+
+    while (cur.phase !== 'HAND_OVER' && cur.phase !== 'MATCH_OVER') {
+      const s = cur.activeSeatId!;
+      if (cur.seats[s]!.teamId === foldingTeam) {
+        cur = applyAction(cur, { type: 'GO_TO_MAZO', seatId: s }).state;
+      } else {
+        const legal = getLegalActions(cur);
+        const play = legal.find((a) => a.type === 'PLAY_CARD') ?? legal[0]!;
+        cur = applyAction(cur, play).state;
+      }
+    }
     expect(cur.phase).toBe('HAND_OVER');
 
     const next = applyAction(cur, { type: 'START_NEXT_HAND' }).state;
@@ -151,7 +166,7 @@ describe('U-23: Modo 2 vs 2 (Motor ASART + IA Cooperativa de Parejas)', () => {
     expect(getLegalActions(afterTrucoPie).some((a) => a.type === 'CALL_ENVIDO')).toBe(true);
   });
 
-  it('soporta Flor múltiple (mismo equipo suma 3 pts por Flor y rivales comparan todos) sin bloquear PLAY_CARD tras resolver', () => {
+  it('soporta Flor múltiple (cada asiento canta en su turno y acumula 3 pts por Flor participante) sin bloquear PLAY_CARD tras resolver', () => {
     const sameTeamFlor = setupControlled4pMatch({
       config: { withFlor: true },
       manoSeatId: 0,
@@ -163,19 +178,23 @@ describe('U-23: Modo 2 vs 2 (Motor ASART + IA Cooperativa de Parejas)', () => {
       ],
     });
 
-    // Declarar Flor en equipo con 2 Flores sin rivales con Flor acredita 6 pts (3 x 2) y resuelve Flor
-    // sin bloquear PLAY_CARD del compañero cuando le toca jugar
+    // Sin rivales con Flor: cada asiento declara su Flor en su turno real (3 + 3 = 6), sin pre-cantar al compañero
     let cur = applyAction(sameTeamFlor, { type: 'DECLARE_FLOR', seatId: 0 }).state;
-    expect(cur.teams[0].score).toBe(6);
+    expect(cur.teams[0].score).toBe(3);
+    expect(cur.seats[2]?.hasDeclaredFlor).toBe(false);
     expect(cur.flor.status).toBe('RESOLVED');
     cur = applyAction(cur, { type: 'PLAY_CARD', seatId: 0, cardId: c(7, 'espada').id }).state;
     cur = applyAction(cur, { type: 'PLAY_CARD', seatId: 1, cardId: c(1, 'oro').id }).state;
     expect(cur.activeSeatId).toBe(2);
+    expect(getLegalActions(cur).some((a) => a.type === 'DECLARE_FLOR')).toBe(true);
+    expect(getLegalActions(cur).some((a) => a.type === 'PLAY_CARD')).toBe(false);
+    cur = applyAction(cur, { type: 'DECLARE_FLOR', seatId: 2 }).state;
+    expect(cur.teams[0].score).toBe(6);
     expect(getLegalActions(cur).some((a) => a.type === 'PLAY_CARD')).toBe(true);
     cur = applyAction(cur, { type: 'PLAY_CARD', seatId: 2, cardId: c(7, 'oro').id }).state;
     expect(cur.tricks[0]?.plays).toHaveLength(3);
 
-    // Opposing Flor showdown with both Team 0 (38, 25) and Team 1 (34)
+    // Opposing Flor showdown 2v1 with Team 0 (38, 27) vs Team 1 (34): base 4 + 3*(3-2) = 7 pts
     const oppFlor = setupControlled4pMatch({
       config: { withFlor: true, florScoringMode: 'standard_ar_1v1' },
       manoSeatId: 0,
@@ -188,9 +207,10 @@ describe('U-23: Modo 2 vs 2 (Motor ASART + IA Cooperativa de Parejas)', () => {
     });
     const declared = applyAction(oppFlor, { type: 'DECLARE_FLOR', seatId: 0 }).state;
     expect(declared.activeSeatId).toBe(3);
+    expect(declared.seats[2]?.hasDeclaredFlor).toBe(false);
     const wanted = applyAction(declared, { type: 'CON_FLOR_QUIERO', seatId: 3 });
     expect(wanted.state.flor.status).toBe('RESOLVED');
-    expect(wanted.state.teams[0].score).toBe(4);
+    expect(wanted.state.teams[0].score).toBe(7);
     expect(wanted.state.activeSeatId).toBe(0);
     expect(getLegalActions(wanted.state).some((a) => a.type === 'PLAY_CARD')).toBe(true);
   });
@@ -438,8 +458,12 @@ describe('U-23: Modo 2 vs 2 (Motor ASART + IA Cooperativa de Parejas)', () => {
       { type: 'PLAY_CARD', seatId: 0, cardId: c(12, 'copa').id },
       { type: 'CALL_TRUCO', seatId: 1 },
     ]).state;
-    expect(pendingTrucoState.activeSeatId).toBe(2);
-    const respObs = toPlayerObservation(pendingTrucoState, 2);
+    // En equipos, cualquier Truco rival enruta siempre al capitán humano (Asiento 0)
+    expect(pendingTrucoState.activeSeatId).toBe(0);
+
+    const botResponderState = applyAction(stateA2, { type: 'CALL_TRUCO', seatId: 0 }).state;
+    expect(botResponderState.activeSeatId).toBe(1);
+    const respObs = toPlayerObservation(botResponderState, 1);
 
     const noSignalAction = decideTeamAction(
       respObs,

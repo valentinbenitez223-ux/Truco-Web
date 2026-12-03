@@ -7449,3 +7449,93 @@
   border-color: #ffe14d;
   color: #ffffff;
 }
+
+/* ============================================================
+   Sprint 4: Mazo individual, bloqueo visual tutorial & lazy UI
+   ============================================================ */
+.team-side-seat.is-folded .side-seat-head,
+.team-side-seat.is-folded .side-seat-rail-meta,
+.team-side-seat.is-folded .side-seat-cards,
+.opponent-zone.is-folded .player-tag,
+.opponent-zone.is-folded .opp-cards,
+.player-hand-zone.is-folded .player-hand {
+  opacity: 0.58;
+  filter: saturate(0.55);
+  transition: opacity 160ms ease, filter 160ms ease;
+}
+
+.folded-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(145, 48, 38, 0.85);
+  border: 1px solid rgba(235, 165, 145, 0.45);
+  color: #fbeae5;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.folded-hand-note {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 54px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px dashed rgba(214, 164, 62, 0.36);
+  background: rgba(12, 22, 17, 0.55);
+  color: var(--text-muted, #cbbba0);
+  font-size: 0.84rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+.action-btn:disabled,
+.action-btn.is-tutorial-locked {
+  opacity: 0.36;
+  filter: grayscale(0.45);
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.action-btn:disabled:hover,
+.action-btn.is-tutorial-locked:hover {
+  filter: grayscale(0.45);
+  transform: none;
+}
+
+.hand-card-btn.is-tutorial-locked {
+  opacity: 0.38;
+  filter: saturate(0.45);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.lazy-view-loading,
+.lazy-loading-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  padding: 24px 16px;
+  color: var(--deco-gold-light, #f6dc8d);
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+:root[data-contrast='high'] .folded-badge {
+  background: #5a120a;
+  border-color: #ffe14d;
+  color: #ffffff;
+}
+

@@ -1,5 +1,5 @@
 import { RulesConfig } from '../engine/index.js';
-import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/index.js';
+import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/public-meta.js';
 import { DifficultyId } from '../ai/types.js';
 import { LeagueState, TournamentState } from '../competition/types.js';
 import {
@@ -12,6 +12,7 @@ import {
   isBotSpeed,
   isFaltaEnvidoMode,
   isFlorScoringMode,
+  isPlayerCount,
   loadPreferences,
   writeThemeMirror,
 } from './preferences.js';
@@ -97,6 +98,9 @@ function validatePreferences(raw: unknown): UserPreferences | null {
   ) {
     return null;
   }
+  if (raw.quickMatchPlayerCount !== undefined && !isPlayerCount(raw.quickMatchPlayerCount)) {
+    return null;
+  }
 
   return {
     schemaVersion: STORAGE_SCHEMA_VERSION,
@@ -107,6 +111,9 @@ function validatePreferences(raw: unknown): UserPreferences | null {
     soundEnabled: raw.soundEnabled,
     soundVolume: raw.soundVolume,
     highContrast: raw.highContrast,
+    quickMatchPlayerCount: isPlayerCount(raw.quickMatchPlayerCount)
+      ? raw.quickMatchPlayerCount
+      : 2,
   };
 }
 

@@ -517,7 +517,10 @@ export function formatDomainEvents(
       case 'WENT_TO_MAZO': {
         const actor = getSeatActorName(event.seatId, playerCount);
         pushBubble(event.seatId, 'Al mazo', 'mazo');
-        const msg = `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`;
+        const msg =
+          event.points > 0
+            ? `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`
+            : `${actor} se fue al mazo.`;
         pushLog(msg, 'neutral');
         liveAnnouncements.push(msg);
         break;

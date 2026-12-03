@@ -2,7 +2,7 @@ import './ui/styles/tokens.css';
 import './ui/styles/layout.css';
 import './ui/styles/components.css';
 
-import { isDifficultyId, isPersonalityId } from './ai/index.js';
+import { isDifficultyId, isPersonalityId } from './ai/public-meta.js';
 import { BotSpeed, DifficultyId, PersonalityId } from './ai/types.js';
 import { SoundEngine } from './audio/sound-engine.js';
 import { createInitialLeagueState } from './competition/index.js';

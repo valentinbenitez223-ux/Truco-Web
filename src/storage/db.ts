@@ -189,15 +189,26 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
 
 const OPEN_TIMEOUT_MS = 1200;
 
+function isPermanentIdbError(err: unknown): boolean {
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    const name = String((err as { readonly name: unknown }).name);
+    return name === 'QuotaExceededError' || name === 'SecurityError';
+  }
+  return false;
+}
+
 /**
  * Resilient IndexedDB storage adapter with schema versioning (v1 -> v2) and
  * automatic degradation to MemoryStorageAdapter on Safari Private / quota errors.
  */
 export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
+  private static readonly MAX_CONSECUTIVE_FAILURES = 3;
+
   private db: IDBDatabase | null = null;
   private openPromise: Promise<IDBDatabase | null> | null = null;
   private readonly fallback = new MemoryStorageAdapter();
   private degraded = false;
+  private consecutiveFailures = 0;
 
   private async getDb(): Promise<IDBDatabase | null> {
     if (this.degraded) {
@@ -216,24 +227,31 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
 
     this.openPromise = new Promise<IDBDatabase | null>((resolve) => {
       let settled = false;
-      const finish = (db: IDBDatabase | null): void => {
+      const finish = (db: IDBDatabase | null, permanent = false): void => {
         if (settled) {
           return;
         }
         settled = true;
         globalThis.clearTimeout(timer);
         if (!db) {
-          this.degraded = true;
           this.db = null;
+          this.consecutiveFailures += 1;
+          if (
+            permanent ||
+            this.consecutiveFailures >= IndexedDbStorageAdapter.MAX_CONSECUTIVE_FAILURES
+          ) {
+            this.degraded = true;
+          }
         } else {
           this.db = db;
+          this.consecutiveFailures = 0;
         }
         this.openPromise = null;
         resolve(db);
       };
 
       const timer = globalThis.setTimeout(() => {
-        finish(null);
+        finish(null, false);
       }, OPEN_TIMEOUT_MS);
 
       try {
@@ -280,14 +298,14 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
         };
 
         request.onerror = () => {
-          finish(null);
+          finish(null, isPermanentIdbError(request.error));
         };
 
         request.onblocked = () => {
-          finish(null);
+          finish(null, false);
         };
-      } catch {
-        finish(null);
+      } catch (err) {
+        finish(null, isPermanentIdbError(err));
       }
     });
 
@@ -303,15 +321,48 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
       return runFallback();
     }
     try {
-      return await runDb(db);
-    } catch {
-      this.degraded = true;
+      const res = await runDb(db);
+      this.consecutiveFailures = 0;
+      return res;
+    } catch (err) {
       try {
         db.close();
       } catch {
         // Ignore close errors
       }
-      this.db = null;
+      if (this.db === db) {
+        this.db = null;
+      }
+      if (isPermanentIdbError(err)) {
+        this.degraded = true;
+        return runFallback();
+      }
+
+      const retryDb = await this.getDb();
+      if (retryDb) {
+        try {
+          const res = await runDb(retryDb);
+          this.consecutiveFailures = 0;
+          return res;
+        } catch (retryErr) {
+          try {
+            retryDb.close();
+          } catch {
+            // Ignore close errors
+          }
+          if (this.db === retryDb) {
+            this.db = null;
+          }
+          if (isPermanentIdbError(retryErr)) {
+            this.degraded = true;
+          } else {
+            this.consecutiveFailures += 1;
+            if (this.consecutiveFailures >= IndexedDbStorageAdapter.MAX_CONSECUTIVE_FAILURES) {
+              this.degraded = true;
+            }
+          }
+        }
+      }
       return runFallback();
     }
   }
@@ -330,26 +381,24 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
   }
 
   public async putActiveMatch(snapshot: ActiveMatchSnapshot): Promise<void> {
-    await this.fallback.putActiveMatch(snapshot);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(STORE_ACTIVE_MATCH, 'readwrite');
         tx.objectStore(STORE_ACTIVE_MATCH).put(snapshot, ACTIVE_MATCH_KEY);
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.putActiveMatch(snapshot),
     );
   }
 
   public async deleteActiveMatch(): Promise<void> {
-    await this.fallback.deleteActiveMatch();
     await this.withDb(
       async (db) => {
         const tx = db.transaction(STORE_ACTIVE_MATCH, 'readwrite');
         tx.objectStore(STORE_ACTIVE_MATCH).delete(ACTIVE_MATCH_KEY);
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.deleteActiveMatch(),
     );
   }
 
@@ -366,14 +415,13 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
   }
 
   public async putPreferences(prefs: UserPreferences): Promise<void> {
-    await this.fallback.putPreferences(prefs);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(STORE_PREFERENCES, 'readwrite');
         tx.objectStore(STORE_PREFERENCES).put(prefs, PREFERENCES_KEY);
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.putPreferences(prefs),
     );
   }
 
@@ -405,51 +453,40 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
     entry: MatchHistoryEntry,
     updater: FinishedMatchCommitUpdater,
   ): Promise<StatsSummary> {
-    const db = await this.getDb();
-    if (!db) {
-      return this.fallback.commitFinishedMatch(entry, updater);
-    }
+    return this.withDb(
+      async (db) => {
+        const tx = db.transaction(
+          [STORE_STATS, STORE_MATCH_HISTORY, STORE_ACTIVE_MATCH],
+          'readwrite',
+        );
+        const statsStore = tx.objectStore(STORE_STATS);
+        const historyStore = tx.objectStore(STORE_MATCH_HISTORY);
+        const activeStore = tx.objectStore(STORE_ACTIVE_MATCH);
 
-    try {
-      const tx = db.transaction(
-        [STORE_STATS, STORE_MATCH_HISTORY, STORE_ACTIVE_MATCH],
-        'readwrite',
-      );
-      const statsStore = tx.objectStore(STORE_STATS);
-      const historyStore = tx.objectStore(STORE_MATCH_HISTORY);
-      const activeStore = tx.objectStore(STORE_ACTIVE_MATCH);
+        const [rawStats, rawHistory] = await Promise.all([
+          requestToPromise(statsStore.get(STATS_KEY)),
+          requestToPromise(historyStore.getAll()),
+        ]);
 
-      const [rawStats, rawHistory] = await Promise.all([
-        requestToPromise(statsStore.get(STATS_KEY)),
-        requestToPromise(historyStore.getAll()),
-      ]);
+        const existingHistory = Array.isArray(rawHistory)
+          ? (rawHistory as MatchHistoryEntry[])
+          : [];
+        const plan = updater(rawStats ?? null, existingHistory);
 
-      const existingHistory = Array.isArray(rawHistory)
-        ? (rawHistory as MatchHistoryEntry[])
-        : [];
-      const plan = updater(rawStats ?? null, existingHistory);
+        statsStore.put(plan.stats, STATS_KEY);
+        if (plan.shouldInsert) {
+          historyStore.put(entry);
+        }
+        for (const id of plan.trimIds) {
+          historyStore.delete(id);
+        }
+        activeStore.delete(ACTIVE_MATCH_KEY);
 
-      statsStore.put(plan.stats, STATS_KEY);
-      if (plan.shouldInsert) {
-        historyStore.put(entry);
-      }
-      for (const id of plan.trimIds) {
-        historyStore.delete(id);
-      }
-      activeStore.delete(ACTIVE_MATCH_KEY);
-
-      await transactionDone(tx);
-      return cloneValue(plan.stats);
-    } catch {
-      this.degraded = true;
-      try {
-        db.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.db = null;
-      return this.fallback.commitFinishedMatch(entry, updater);
-    }
+        await transactionDone(tx);
+        return cloneValue(plan.stats);
+      },
+      () => this.fallback.commitFinishedMatch(entry, updater),
+    );
   }
 
   public async getLeagueState(): Promise<unknown | null> {
@@ -465,14 +502,13 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
   }
 
   public async putLeagueState(league: LeagueState): Promise<void> {
-    await this.fallback.putLeagueState(league);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(STORE_COMPETITION, 'readwrite');
         tx.objectStore(STORE_COMPETITION).put(league, LEAGUE_STATE_KEY);
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.putLeagueState(league),
     );
   }
 
@@ -491,7 +527,6 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
   }
 
   public async putActiveTournament(tournament: TournamentState | null): Promise<void> {
-    await this.fallback.putActiveTournament(tournament);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(STORE_COMPETITION, 'readwrite');
@@ -503,12 +538,11 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
         }
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.putActiveTournament(tournament),
     );
   }
 
   public async replaceBackupData(payload: BackupPayload): Promise<void> {
-    await this.fallback.replaceBackupData(payload);
     await this.withDb(
       async (db) => {
         const tx = db.transaction(
@@ -544,7 +578,7 @@ export class IndexedDbStorageAdapter implements TrucoStorageAdapter {
 
         await transactionDone(tx);
       },
-      async () => undefined,
+      () => this.fallback.replaceBackupData(payload),
     );
   }
 
