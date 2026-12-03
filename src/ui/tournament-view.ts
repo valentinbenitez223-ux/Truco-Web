@@ -1,9 +1,11 @@
 import {
   BracketMatchSlot,
   getCurrentHumanTournamentMatch,
+  TournamentPlacement,
   TournamentRound,
   TournamentState,
 } from '../competition/index.js';
+import { escapeHtml, renderSubscreenHeader } from './setup-components.js';
 
 export interface TournamentViewCallbacks {
   readonly onBackToMenu: () => void;
@@ -13,21 +15,36 @@ export interface TournamentViewCallbacks {
   readonly onSimulateRemaining: () => void;
   readonly onFinishTournament: () => void;
   readonly onStartNewTournament: () => void;
+  readonly onRequestAbandon?: () => void;
+  readonly onConfirmAbandon?: () => void;
+  readonly onCancelAbandon?: () => void;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+const PLACEMENT_LABELS: Readonly<Record<TournamentPlacement, string>> = {
+  champion: 'Campeón',
+  runner_up: 'Subcampeón',
+  semifinal: 'Semifinales',
+  quarterfinal: 'Cuartos de Final',
+  participant: 'Primera Ronda',
+};
 
 function renderDeltaLabel(delta: number | null): string {
   if (delta === null) return '';
   if (delta > 0) return `<span class="slot-elo-delta is-up">+${delta}</span>`;
   if (delta < 0) return `<span class="slot-elo-delta is-down">${delta}</span>`;
   return '<span class="slot-elo-delta">0</span>';
+}
+
+function renderTrophyCrestSvg(isChampion: boolean): string {
+  const stroke = isChampion ? 'var(--deco-gold-light, #f6dc8d)' : 'var(--antique-brass, #c8a45d)';
+  return `
+    <svg class="tourn-hero-crest" width="38" height="38" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <circle cx="20" cy="20" r="18" stroke="${stroke}" stroke-opacity="0.45" stroke-width="1.2" />
+      <path d="M13 11 H27 V18 C27 22.2 23.9 25 20 25 C16.1 25 13 22.2 13 18 Z" stroke="${stroke}" stroke-width="1.8" fill="${stroke}" fill-opacity="0.14" />
+      <path d="M13 13 H9.5 C9.5 17 10.8 19.2 13.2 19.6 M27 13 H30.5 C30.5 17 29.2 19.2 26.8 19.6" stroke="${stroke}" stroke-width="1.5" stroke-linecap="round" />
+      <path d="M20 25 V29 M15.5 29 H24.5" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round" />
+    </svg>
+  `;
 }
 
 function renderBracketSlot(
@@ -51,7 +68,7 @@ function renderBracketSlot(
   return `
     <button
       type="button"
-      class="bracket-match-card ${isHumanMatch ? 'is-human-match' : ''} ${slot.status === 'completed' ? 'is-completed' : ''} ${isSelected ? 'is-selected' : ''}"
+      class="bracket-match-card ${isHumanMatch ? 'is-human-match' : ''} ${slot.status === 'completed' ? 'is-completed' : ''} ${slot.status === 'ready' ? 'is-ready' : ''} ${isSelected ? 'is-selected' : ''}"
       data-testid="bracket-match-card"
       data-match-id="${slot.id}"
       data-round="${slot.roundIndex}"
@@ -85,6 +102,15 @@ function renderRoundColumn(
   activeMobileRound: number,
 ): string {
   const isMobileVisible = round.roundIndex === activeMobileRound;
+  const completedCount = round.matches.filter((m) => m.status === 'completed').length;
+  const totalCount = round.matches.length;
+  const statusTag =
+    completedCount === totalCount
+      ? 'Finalizada'
+      : completedCount > 0
+        ? `${completedCount}/${totalCount}`
+        : `${totalCount} ${totalCount === 1 ? 'cruce' : 'cruces'}`;
+
   const slotsHtml = round.matches
     .map((slot) => renderBracketSlot(slot, humanId, selectedMatchId))
     .join('');
@@ -95,7 +121,10 @@ function renderRoundColumn(
       data-testid="bracket-round-col-${round.roundIndex}"
       aria-label="${round.label}"
     >
-      <h3 class="bracket-round-title">${round.label}</h3>
+      <div class="bracket-round-head">
+        <h3 class="bracket-round-title">${round.label}</h3>
+        <span class="bracket-round-counter">${statusTag}</span>
+      </div>
       <div class="bracket-round-slots">${slotsHtml}</div>
     </section>
   `;
@@ -107,6 +136,7 @@ export function renderTournamentView(
   selectedRoundIndex: number,
   selectedMatchId: string | null,
   callbacks: TournamentViewCallbacks,
+  confirmAbandonOpen = false,
 ): void {
   const maxRound = tournament.rounds.length - 1;
   const activeMobileRound = Math.max(0, Math.min(maxRound, selectedRoundIndex));
@@ -118,70 +148,111 @@ export function renderTournamentView(
     const humanIsA = currentMatch.playerAId === tournament.humanPlayerId;
     const oppName = humanIsA ? currentMatch.playerBName : currentMatch.playerAName;
     const oppElo = humanIsA ? currentMatch.playerBEloAtMatch : currentMatch.playerAEloAtMatch;
+    const oppSeed = humanIsA ? currentMatch.playerBSeed : currentMatch.playerASeed;
     const myName = humanIsA ? currentMatch.playerAName : currentMatch.playerBName;
     const myElo = humanIsA ? currentMatch.playerAEloAtMatch : currentMatch.playerBEloAtMatch;
+    const mySeed = humanIsA ? currentMatch.playerASeed : currentMatch.playerBSeed;
 
     heroActionHtml = `
-      <div class="tourn-hero-banner is-active-round">
+      <section class="tourn-hero-banner is-active-round" aria-label="Tu próximo partido">
         <div class="tourn-matchup-copy">
-          <span class="tourn-kicker">${currentRoundLabel} · Tu próximo cruce</span>
-          <strong>${escapeHtml(myName)} (${myElo ?? '—'}) vs ${escapeHtml(oppName)} (${oppElo ?? '—'})</strong>
+          <div class="tourn-hero-top-row">
+            <span class="tourn-kicker">${escapeHtml(currentRoundLabel)}</span>
+            <span class="tourn-status-pill is-live">Tu cruce</span>
+          </div>
+          <div class="tourn-featured-versus">
+            <div class="tourn-fighter is-human">
+              <span class="tourn-fighter-name">${escapeHtml(myName)}</span>
+              <span class="tourn-fighter-meta">${mySeed !== null ? `#${mySeed} · ` : ''}${myElo ?? '—'} Elo</span>
+            </div>
+            <span class="tourn-vs-badge" aria-hidden="true">VS</span>
+            <div class="tourn-fighter is-rival">
+              <span class="tourn-fighter-name">${escapeHtml(oppName)}</span>
+              <span class="tourn-fighter-meta">${oppSeed !== null ? `#${oppSeed} · ` : ''}${oppElo ?? '—'} Elo</span>
+            </div>
+          </div>
         </div>
         <button type="button" class="btn btn-cta tourn-cta-btn" data-testid="play-tournament-match-btn">
-          Jugar mi partido
+          Jugar partido
         </button>
-      </div>
+      </section>
     `;
   } else if (tournament.status === 'eliminated_pending') {
-    const bonusNote =
+    const placementLabel = tournament.humanPlacement
+      ? PLACEMENT_LABELS[tournament.humanPlacement]
+      : 'la copa';
+    const bonusBadge =
       tournament.humanBonusElo > 0
-        ? ` Ganaste +${tournament.humanBonusElo} Elo por llegar a ${tournament.humanPlacement}.`
-        : '';
+        ? `<span class="tourn-status-pill is-bonus">+${tournament.humanBonusElo} Elo · ${placementLabel}</span>`
+        : `<span class="tourn-status-pill is-eliminated">${placementLabel}</span>`;
     heroActionHtml = `
-      <div class="tourn-hero-banner is-eliminated">
+      <section class="tourn-hero-banner is-eliminated" aria-label="Eliminado de la copa">
         <div class="tourn-matchup-copy">
-          <span class="tourn-kicker">Eliminado de la copa</span>
-          <strong>Podés simular el resto de las llaves para coronar al campeón.${bonusNote}</strong>
+          <div class="tourn-hero-top-row">
+            <span class="tourn-kicker">Eliminado de la copa</span>
+            ${bonusBadge}
+          </div>
+          <strong class="tourn-hero-headline">Simulá las llaves restantes para coronar al campeón o empezá una nueva copa.</strong>
         </div>
         <div class="tourn-action-pair">
           <button type="button" class="btn btn-cta tourn-cta-btn" data-testid="simulate-remaining-btn">
             Simular resto del torneo
           </button>
-          <button type="button" class="btn btn-secondary" data-testid="finish-tournament-btn">
-            Finalizar torneo
+          <button type="button" class="btn btn-secondary tourn-secondary-btn" data-testid="finish-tournament-btn">
+            Nueva Copa
           </button>
         </div>
-      </div>
+      </section>
     `;
   } else {
     const humanChampion = tournament.championId === tournament.humanPlayerId;
-    const bonusText =
-      tournament.humanBonusElo > 0 ? ` · Bonus aplicado: +${tournament.humanBonusElo} Elo` : '';
+    const bonusPill =
+      tournament.humanBonusElo > 0
+        ? `<span class="tourn-status-pill is-bonus">Bonus +${tournament.humanBonusElo} Elo</span>`
+        : '';
     heroActionHtml = `
-      <div class="tourn-hero-banner ${humanChampion ? 'is-champion' : 'is-finished'}" data-testid="tournament-champion-banner">
-        <div class="tourn-matchup-copy">
-          <span class="tourn-kicker">${humanChampion ? '¡Campeón de la Copa!' : 'Torneo finalizado'}</span>
-          <strong>Campeón: ${escapeHtml(tournament.championName ?? 'IA')}${bonusText}</strong>
+      <section
+        class="tourn-hero-banner ${humanChampion ? 'is-champion' : 'is-finished'}"
+        data-testid="tournament-champion-banner"
+        aria-label="Resultado de la copa"
+      >
+        <div class="tourn-champion-row">
+          ${renderTrophyCrestSvg(humanChampion)}
+          <div class="tourn-matchup-copy">
+            <div class="tourn-hero-top-row">
+              <span class="tourn-kicker">${humanChampion ? '¡Campeón de la Copa!' : 'Copa finalizada'}</span>
+              ${bonusPill}
+            </div>
+            <strong class="tourn-hero-headline">Campeón: ${escapeHtml(tournament.championName ?? 'IA')}</strong>
+          </div>
         </div>
         <button type="button" class="btn btn-cta tourn-cta-btn" data-testid="new-tournament-btn">
-          Volver a Torneos
+          Nueva Copa
         </button>
-      </div>
+      </section>
     `;
   }
 
   const roundTabsHtml = tournament.rounds
-    .map(
-      (r) => `
+    .map((r) => {
+      const allDone = r.matches.every((m) => m.status === 'completed');
+      const isCurrent =
+        tournament.status === 'in_progress' && r.roundIndex === tournament.currentRoundIndex;
+      return `
         <button
           type="button"
-          class="bracket-tab-btn ${r.roundIndex === activeMobileRound ? 'is-selected' : ''}"
+          class="bracket-tab-btn ${r.roundIndex === activeMobileRound ? 'is-selected' : ''} ${allDone ? 'is-done' : ''} ${isCurrent ? 'is-current-round' : ''}"
           data-testid="bracket-round-tab-${r.roundIndex}"
           data-round-tab="${r.roundIndex}"
+          role="tab"
+          aria-selected="${r.roundIndex === activeMobileRound ? 'true' : 'false'}"
           aria-pressed="${r.roundIndex === activeMobileRound ? 'true' : 'false'}"
-        >${r.shortLabel}</button>
-      `,
-    )
+        >
+          <span>${r.shortLabel}</span>
+          ${isCurrent ? '<span class="bracket-tab-dot" aria-hidden="true"></span>' : ''}
+        </button>
+      `;
+    })
     .join('');
 
   const columnsHtml = tournament.rounds
@@ -190,18 +261,51 @@ export function renderTournamentView(
     )
     .join('');
 
+  const headerRightHtml = `<span class="tourn-header-rules-pill">${tournament.targetScore} pts</span>`;
+
+  const abandonFooterHtml =
+    tournament.status !== 'completed'
+      ? `
+        <footer class="tourn-abandon-footer">
+          ${
+            confirmAbandonOpen
+              ? `
+                <div class="tourn-inline-confirm" data-testid="tournament-abandon-confirm" role="alert">
+                  <span class="tourn-confirm-text">¿Abandonar esta copa y descartar el progreso?</span>
+                  <div class="tourn-confirm-btns">
+                    <button type="button" class="btn btn-secondary" data-testid="cancel-abandon-tournament-btn">
+                      Cancelar
+                    </button>
+                    <button type="button" class="btn btn-danger" data-testid="confirm-abandon-tournament-btn">
+                      Sí, abandonar
+                    </button>
+                  </div>
+                </div>
+              `
+              : `
+                <button
+                  type="button"
+                  class="btn btn-ghost tourn-abandon-btn"
+                  data-testid="tournament-abandon-btn"
+                >Abandonar copa</button>
+              `
+          }
+        </footer>
+      `
+      : '';
+
   container.innerHTML = `
-    <main class="tournament-screen" data-testid="tournament-screen">
+    <main class="subscreen-page tournament-screen" data-testid="tournament-screen">
+      ${renderSubscreenHeader(tournament.name, 'tournament-back-btn', headerRightHtml)}
+
       <div class="tournament-shell">
-        <header class="tournament-header">
-          <button type="button" class="btn btn-secondary tourn-back-btn" data-testid="tournament-back-btn">
-            ← Menú
-          </button>
-          <div class="tourn-title-group">
-            <h1>${escapeHtml(tournament.name)}</h1>
-            <span class="tourn-rules-meta">${tournament.size} jugadores · ${tournament.targetScore} pts · ${tournament.withFlor ? 'Con Flor' : 'Sin Flor'}</span>
-          </div>
-        </header>
+        <div class="tourn-rules-strip">
+          <span>${tournament.size} jugadores</span>
+          <span aria-hidden="true">·</span>
+          <span>${tournament.targetScore} pts</span>
+          <span aria-hidden="true">·</span>
+          <span>${tournament.withFlor ? 'Con Flor' : 'Sin Flor'}</span>
+        </div>
 
         ${heroActionHtml}
 
@@ -214,6 +318,8 @@ export function renderTournamentView(
             ${columnsHtml}
           </div>
         </div>
+
+        ${abandonFooterHtml}
       </div>
     </main>
   `;
@@ -237,6 +343,19 @@ export function renderTournamentView(
   container.querySelector('[data-testid="new-tournament-btn"]')?.addEventListener('click', () => {
     callbacks.onStartNewTournament();
   });
+  container.querySelector('[data-testid="tournament-abandon-btn"]')?.addEventListener('click', () => {
+    callbacks.onRequestAbandon?.();
+  });
+  container
+    .querySelector('[data-testid="confirm-abandon-tournament-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.onConfirmAbandon?.();
+    });
+  container
+    .querySelector('[data-testid="cancel-abandon-tournament-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.onCancelAbandon?.();
+    });
 
   container.querySelectorAll<HTMLButtonElement>('[data-round-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {

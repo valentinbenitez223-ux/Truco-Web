@@ -1307,6 +1307,9 @@ export class GameController {
     this.tournamentConfirmState = 'none';
     this.activeTournament = null;
     this.selectedBracketMatchId = null;
+    if (this.screen === 'tournament') {
+      this.screen = 'tournaments';
+    }
     this.enqueuePersistTournament();
     this.render();
   }
@@ -2895,9 +2898,18 @@ export class GameController {
         this.render();
         return;
       }
-      if (this.screen === 'tournaments' && this.tournamentConfirmState !== 'none') {
+      if (
+        (this.screen === 'tournaments' || this.screen === 'tournament') &&
+        this.tournamentConfirmState !== 'none'
+      ) {
         event.preventDefault();
         this.tournamentConfirmState = 'none';
+        this.render();
+        return;
+      }
+      if (this.screen === 'scorer' && this.scorerConfirmReset) {
+        event.preventDefault();
+        this.scorerConfirmReset = false;
         this.render();
         return;
       }
@@ -3300,6 +3312,10 @@ export class GameController {
             this.render();
           },
           onRequestReset: () => {
+            if (this.scorerState.scoreA <= 0 && this.scorerState.scoreB <= 0) {
+              this.scorerConfirmReset = false;
+              return;
+            }
             this.scorerConfirmReset = !this.scorerConfirmReset;
             this.render();
           },
@@ -3392,7 +3408,10 @@ export class GameController {
         this.selectedBracketRound,
         this.selectedBracketMatchId,
         {
-          onBackToMenu: () => this.backToMenu('tournaments'),
+          onBackToMenu: () => {
+            this.tournamentConfirmState = 'none';
+            this.backToMenu('tournaments');
+          },
           onSelectRound: (roundIdx) => {
             this.selectedBracketRound = roundIdx;
             this.render();
@@ -3401,11 +3420,27 @@ export class GameController {
             this.selectedBracketMatchId = matchId;
             this.render();
           },
-          onPlayMyMatch: () => this.startCurrentTournamentMatch(),
-          onSimulateRemaining: () => this.handleSimulateRemainingTournament(),
+          onPlayMyMatch: () => {
+            this.tournamentConfirmState = 'none';
+            this.startCurrentTournamentMatch();
+          },
+          onSimulateRemaining: () => {
+            this.tournamentConfirmState = 'none';
+            this.handleSimulateRemainingTournament();
+          },
           onFinishTournament: () => this.finishAndClearTournament(),
           onStartNewTournament: () => this.finishAndClearTournament(),
+          onRequestAbandon: () => {
+            this.tournamentConfirmState = 'discard';
+            this.render();
+          },
+          onConfirmAbandon: () => this.discardActiveTournament(),
+          onCancelAbandon: () => {
+            this.tournamentConfirmState = 'none';
+            this.render();
+          },
         },
+        this.tournamentConfirmState === 'discard',
       );
     } else if (this.screen === 'table' && this.matchState) {
       const preRects = capturePreRenderRects(this.screenRoot);

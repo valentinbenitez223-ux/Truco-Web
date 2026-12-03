@@ -1,4 +1,5 @@
 import { renderMatchsticksColumnSvg } from './matchsticks-svg.js';
+import { escapeHtml, renderSubscreenHeader } from './setup-components.js';
 
 export const SCORER_STORAGE_KEY = 'truco_scorer';
 
@@ -26,14 +27,6 @@ export interface ScorerCallbacks {
   readonly onCancelReset: () => void;
   readonly onDeltaScore: (team: 'A' | 'B', delta: 1 | -1) => void;
   readonly onRenameTeam: (team: 'A' | 'B', name: string) => void;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 export function sanitizeScorerTeamName(raw: string, fallback: string): string {
@@ -112,6 +105,8 @@ export function renderScorerView(
   wakeLockActive: boolean,
   callbacks: ScorerCallbacks,
 ): void {
+  const hasAnyScore = state.scoreA > 0 || state.scoreB > 0;
+  const resetArmed = confirmResetOpen && hasAnyScore;
   const winnerName =
     state.scoreA >= state.targetScore
       ? state.teamAName
@@ -119,12 +114,31 @@ export function renderScorerView(
         ? state.teamBName
         : null;
 
+  const targetToggleHtml = `
+    <div class="segmented scorer-header-toggle" role="group" aria-label="Puntaje objetivo">
+      <button
+        type="button"
+        class="seg-btn ${state.targetScore === 15 ? 'is-selected' : ''}"
+        data-testid="scorer-target-15"
+        aria-label="Anotador a 15 puntos"
+        aria-pressed="${state.targetScore === 15 ? 'true' : 'false'}"
+      >15</button>
+      <button
+        type="button"
+        class="seg-btn ${state.targetScore === 30 ? 'is-selected' : ''}"
+        data-testid="scorer-target-30"
+        aria-label="Anotador a 30 puntos"
+        aria-pressed="${state.targetScore === 30 ? 'true' : 'false'}"
+      >30</button>
+    </div>
+  `;
+
   const victoryBanner = winnerName
     ? `
-      <div class="scorer-victory-banner" data-testid="scorer-victory-banner">
-        <div>
-          <strong>¡Ganó ${escapeHtml(winnerName)}!</strong> (${state.scoreA} – ${state.scoreB})
-        </div>
+      <div class="scorer-victory-banner" data-testid="scorer-victory-banner" role="status">
+        <span class="scorer-victory-copy">
+          <strong>¡Ganó ${escapeHtml(winnerName)}!</strong> (${state.scoreA}–${state.scoreB})
+        </span>
         <button type="button" class="btn btn-cta scorer-new-btn" data-testid="scorer-new-game-btn">
           Nueva partida
         </button>
@@ -132,49 +146,39 @@ export function renderScorerView(
     `
     : '';
 
-  const resetBar = confirmResetOpen
+  const resetControlHtml = resetArmed
     ? `
-      <div class="scorer-confirm-bar" data-testid="scorer-confirm-bar">
-        <span>¿Reiniciar ambos marcadores a 0?</span>
-        <div class="scorer-confirm-actions">
-          <button type="button" class="btn btn-danger" data-testid="scorer-reset-confirm-btn">Sí, reiniciar</button>
-          <button type="button" class="btn btn-secondary" data-testid="scorer-reset-cancel-btn">Cancelar</button>
-        </div>
+      <div class="scorer-confirm-inline" data-testid="scorer-confirm-bar" role="status">
+        <button type="button" class="btn btn-danger scorer-reset-confirm-btn" data-testid="scorer-reset-confirm-btn">
+          Confirmar reinicio
+        </button>
+        <button type="button" class="btn btn-secondary scorer-reset-cancel-btn" data-testid="scorer-reset-cancel-btn">
+          Cancelar
+        </button>
       </div>
     `
-    : '';
+    : `
+      <button
+        type="button"
+        class="btn btn-secondary scorer-reset-btn"
+        data-testid="scorer-reset-btn"
+        ${!hasAnyScore ? 'disabled' : ''}
+      >Reiniciar</button>
+    `;
 
   container.innerHTML = `
-    <main class="scorer-screen" data-testid="scorer-screen">
-      <div class="scorer-shell">
-        <header class="scorer-top-bar">
-          <button type="button" class="btn btn-secondary scorer-back-btn" data-testid="scorer-back-btn">
-            ← Volver
-          </button>
-          <div class="segmented scorer-target-seg" role="group" aria-label="Puntaje objetivo">
-            <button
-              type="button"
-              class="seg-btn ${state.targetScore === 15 ? 'is-selected' : ''}"
-              data-testid="scorer-target-15"
-              aria-pressed="${state.targetScore === 15 ? 'true' : 'false'}"
-            >15 pts</button>
-            <button
-              type="button"
-              class="seg-btn ${state.targetScore === 30 ? 'is-selected' : ''}"
-              data-testid="scorer-target-30"
-              aria-pressed="${state.targetScore === 30 ? 'true' : 'false'}"
-            >30 pts</button>
-          </div>
-          <button type="button" class="btn btn-secondary scorer-reset-btn" data-testid="scorer-reset-btn">
-            Reiniciar
-          </button>
-        </header>
+    <main class="subscreen-page scorer-screen" data-testid="scorer-screen">
+      ${renderSubscreenHeader('Anotador', 'scorer-back-btn', targetToggleHtml)}
 
-        ${resetBar}
+      <div class="scorer-shell">
         ${victoryBanner}
 
-        <section class="scorer-board" aria-label="Anotador de fósforos">
-          <div class="scorer-col">
+        <section
+          class="scorer-board ${state.targetScore === 15 ? 'is-target-15' : 'is-target-30'}"
+          data-target-score="${state.targetScore}"
+          aria-label="Anotador de fósforos"
+        >
+          <div class="scorer-col ${state.scoreA >= state.targetScore ? 'is-winner-col' : ''}">
             <label for="scorer-name-a" class="sr-only">Nombre equipo 1</label>
             <input
               id="scorer-name-a"
@@ -185,8 +189,10 @@ export function renderScorerView(
               value="${escapeHtml(state.teamAName)}"
               aria-label="Nombre primer equipo"
             />
-            <div class="scorer-num" data-testid="scorer-score-a">${state.scoreA}</div>
-            <div class="scorer-zone-label">${getZoneLabel(state.scoreA, state.targetScore)}</div>
+            <div class="scorer-score-readout">
+              <div class="scorer-num" data-testid="scorer-score-a">${state.scoreA}</div>
+              <div class="scorer-zone-label">${getZoneLabel(state.scoreA, state.targetScore)}</div>
+            </div>
             <div class="scorer-sticks-wrap">
               ${renderMatchsticksColumnSvg(state.scoreA, state.targetScore, prevScores[0])}
             </div>
@@ -210,7 +216,7 @@ export function renderScorerView(
 
           <div class="scorer-divider" aria-hidden="true"></div>
 
-          <div class="scorer-col">
+          <div class="scorer-col ${state.scoreB >= state.targetScore ? 'is-winner-col' : ''}">
             <label for="scorer-name-b" class="sr-only">Nombre equipo 2</label>
             <input
               id="scorer-name-b"
@@ -221,8 +227,10 @@ export function renderScorerView(
               value="${escapeHtml(state.teamBName)}"
               aria-label="Nombre segundo equipo"
             />
-            <div class="scorer-num" data-testid="scorer-score-b">${state.scoreB}</div>
-            <div class="scorer-zone-label">${getZoneLabel(state.scoreB, state.targetScore)}</div>
+            <div class="scorer-score-readout">
+              <div class="scorer-num" data-testid="scorer-score-b">${state.scoreB}</div>
+              <div class="scorer-zone-label">${getZoneLabel(state.scoreB, state.targetScore)}</div>
+            </div>
             <div class="scorer-sticks-wrap">
               ${renderMatchsticksColumnSvg(state.scoreB, state.targetScore, prevScores[1])}
             </div>
@@ -246,8 +254,13 @@ export function renderScorerView(
         </section>
 
         <footer class="scorer-footer">
-          <span>Guardado automático local</span>
-          ${wakeLockActive ? '<span class="wake-lock-badge">Pantalla activa</span>' : ''}
+          <div class="scorer-footer-meta">
+            <span>Guardado local</span>
+            ${wakeLockActive ? '<span class="wake-lock-badge">Pantalla activa</span>' : ''}
+          </div>
+          <div class="scorer-footer-reset">
+            ${resetControlHtml}
+          </div>
         </footer>
       </div>
     </main>
@@ -263,7 +276,9 @@ export function renderScorerView(
     callbacks.onChangeTarget(30);
   });
   container.querySelector('[data-testid="scorer-reset-btn"]')?.addEventListener('click', () => {
-    callbacks.onRequestReset();
+    if (hasAnyScore) {
+      callbacks.onRequestReset();
+    }
   });
   container.querySelector('[data-testid="scorer-reset-confirm-btn"]')?.addEventListener('click', () => {
     callbacks.onConfirmReset();

@@ -83,8 +83,14 @@ export function renderSharedSvgDefs(): string {
           <stop offset="100%" stop-color="#76101e" />
         </linearGradient>
         <linearGradient id="truco-back-felt" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#17523e" />
-          <stop offset="100%" stop-color="var(--card-back-bg, #0d3024)" />
+          <stop offset="0%" stop-color="var(--deco-ebony-top, #221a16)" />
+          <stop offset="52%" stop-color="var(--surface-ebony, #18110d)" />
+          <stop offset="100%" stop-color="var(--ebony-ground, #100906)" />
+        </linearGradient>
+        <linearGradient id="truco-deco-bronze" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="var(--deco-gold-light, #f6dc8d)" />
+          <stop offset="50%" stop-color="var(--antique-brass, #c8a45d)" />
+          <stop offset="100%" stop-color="#8b6528" />
         </linearGradient>
         <linearGradient id="truco-match-wood" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="var(--matchstick-wood, #ebd094)" />
@@ -272,44 +278,70 @@ function renderPintaFrame(suit: Suit, isBravo: boolean): string {
 function renderCourtEmblem(rank: 10 | 11 | 12, suit: Suit): string {
   let figure = '';
   if (rank === 10) {
-    // 10 (Sota): Renaissance page bust with feathered beret, tunic & crisp facial details
+    // 10 (Sota): Geometric Art Deco heraldic escutcheon & three-plume fan crest
     figure = [
-      '<path d="M34 84 C35 71 42 66 50 66 C58 66 65 71 66 84 Z" fill="currentColor" fill-opacity="0.9" />',
-      '<path d="M43 67 L50 76 L57 67" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.9" stroke-linejoin="round" />',
-      '<circle cx="50" cy="57.8" r="6.8" fill="#efd2b5" stroke="#5a3b22" stroke-width="0.9" />',
-      '<circle cx="47.8" cy="57.2" r="0.8" fill="#3a2414" />',
-      '<circle cx="52.2" cy="57.2" r="0.8" fill="#3a2414" />',
-      '<path d="M48.5 60.5 Q50 61.5 51.5 60.5" fill="none" stroke="#8a5638" stroke-width="0.8" stroke-linecap="round" />',
-      '<path d="M41.2 53.8 C41.5 47 58.5 46 59 53.2 C53 51.5 46 51.5 41.2 53.8 Z" fill="currentColor" />',
-      '<path d="M56.5 49.5 C61.2 43.8 65.5 44.5 66.5 47.6 C62.5 48.6 59 50 56.5 51 Z" fill="url(#truco-gold-foil)" />',
+      // Three-plume geometric fan above shield
+      '<polygon points="50,38 52.8,47 50,49.5 47.2,47" fill="url(#truco-gold-foil)" />',
+      '<polygon points="40.5,41.5 46.8,47.5 44.8,50 38.8,46.2" fill="currentColor" fill-opacity="0.82" />',
+      '<polygon points="59.5,41.5 61.2,46.2 55.2,50 53.2,47.5" fill="currentColor" fill-opacity="0.82" />',
+      // Faceted hexagonal heraldic shield
+      '<polygon points="50,48 63,55 60.5,70.5 50,77.5 39.5,70.5 37,55" fill="currentColor" fill-opacity="0.9" stroke="#2c1e12" stroke-opacity="0.45" stroke-width="0.7" />',
+      '<polygon points="50,51.5 59.5,56.8 57.6,68.8 50,74 42.4,68.8 40.5,56.8" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.15" />',
+      // Internal Art Deco chevron & diamond boss
+      '<path d="M41.5 61.5 L50 67.5 L58.5 61.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.5" stroke-linejoin="round" />',
+      '<line x1="50" y1="51.5" x2="50" y2="74" stroke="url(#truco-gold-foil)" stroke-opacity="0.65" stroke-width="0.9" />',
+      '<polygon points="50,56.5 53.6,60.5 50,64.5 46.4,60.5" fill="url(#truco-gold-foil)" />',
     ].join('');
   } else if (rank === 11) {
-    // 11 (Caballo): Noble heraldic horse head/neck profile with mane & bridle
+    // 11 (Caballo): Clean geometric Art Deco faceted heraldic steed emblem
     figure = [
-      '<path d="M36 84 C36 73 41 64 46 57 L43 49 L49 52 L53 45 L56 52 C62 55 66 60 65 65 C64 68 59 68 56 66 L54 70 C57 74 59 79 59 84 Z" fill="currentColor" fill-opacity="0.9" stroke="#2c1e12" stroke-width="0.9" stroke-linejoin="round" />',
-      '<path d="M40 77 C41 69 44 62 47 57" fill="none" stroke="url(#truco-gold-foil)" stroke-width="2" stroke-linecap="round" />',
-      '<path d="M54 57 L62 63" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.6" stroke-linecap="round" />',
-      '<circle cx="55.5" cy="56" r="1.3" fill="#fff7d6" />',
+      // Subtle Deco fan arc behind crest
+      '<path d="M35 76 C35 55 42 43 50 40 C58 43 65 55 65 76" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.38" stroke-width="0.9" />',
+      // Angular faceted knight-steed silhouette
+      '<polygon points="37,76 39.5,59 45,49 43.5,41.5 49,45.5 53.5,40.5 55.5,47.5 63.5,53.5 65,59.5 60,62.5 54.8,59.5 53.5,64.5 59,70.5 61,76" fill="currentColor" fill-opacity="0.92" stroke="#2c1e12" stroke-opacity="0.45" stroke-width="0.75" stroke-linejoin="round" />',
+      // Geometric stepped mane & bridle inlays in gold foil
+      '<path d="M40.5 72.5 L43 59.5 L47.5 50.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />',
+      '<path d="M44.5 72.5 L46.5 61.5 L50 54.5" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="1.1" stroke-linecap="round" />',
+      '<path d="M53.5 51 L62.5 57.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.4" stroke-linecap="round" />',
+      '<polygon points="54.2,49.5 56.8,51.2 54.2,52.9 51.6,51.2" fill="url(#truco-gold-foil)" />',
+      // Architectural pedestal collar
+      '<rect x="34.5" y="74.5" width="31" height="3.2" rx="1" fill="url(#truco-gold-foil)" />',
     ].join('');
   } else {
-    // 12 (Rey): Imperial sovereign bust with 5-point jeweled crown, royal beard & mantle
+    // 12 (Rey): Geometric Art Deco 5-spire imperial crown & sunburst emblem
     figure = [
-      '<path d="M33 84 C34 71 41 66 50 66 C59 66 66 71 67 84 Z" fill="currentColor" fill-opacity="0.92" />',
-      '<path d="M38 84 L41 69 L50 76 L59 69 L62 84" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.7" stroke-linejoin="round" />',
-      '<circle cx="50" cy="57.8" r="6.6" fill="#efd2b5" stroke="#5a3b22" stroke-width="0.9" />',
-      '<circle cx="47.8" cy="56.8" r="0.8" fill="#3a2414" />',
-      '<circle cx="52.2" cy="56.8" r="0.8" fill="#3a2414" />',
-      '<path d="M44 59.8 C45 65 55 65 56 59.8 C53.5 62 46.5 62 44 59.8 Z" fill="#523722" />',
-      '<polygon points="39.5,52.2 38,42.5 44,47.5 50,39.5 56,47.5 62,42.5 60.5,52.2" fill="url(#truco-gold-foil)" stroke="#7a4c06" stroke-width="0.8" stroke-linejoin="round" />',
-      '<circle cx="50" cy="48.5" r="1.5" fill="#b01e31" />',
+      // Sunburst crown rays
+      '<g stroke="url(#truco-gold-foil)" stroke-opacity="0.6" stroke-width="0.95" stroke-linecap="round">',
+      '<line x1="50" y1="37.5" x2="50" y2="41.5" />',
+      '<line x1="40.5" y1="39.5" x2="43" y2="43.5" />',
+      '<line x1="59.5" y1="39.5" x2="57" y2="43.5" />',
+      '<line x1="33.5" y1="45" x2="36.5" y2="48" />',
+      '<line x1="66.5" y1="45" x2="63.5" y2="48" />',
+      '</g>',
+      // 5-spire Art Deco crown body
+      '<polygon points="34,66.5 32,49.5 40.5,56 45,45.5 50,53 55,45.5 59.5,56 68,49.5 66,66.5" fill="url(#truco-gold-foil)" stroke="#7a4c06" stroke-width="0.75" stroke-linejoin="round" />',
+      // Central sovereign spire accent in suit color
+      '<polygon points="50,41 53.2,48.5 50,53.5 46.8,48.5" fill="currentColor" stroke="#fff7d6" stroke-opacity="0.55" stroke-width="0.55" />',
+      // Crown jewel band in suit color with 3 gold lozenges
+      '<rect x="33.5" y="66.5" width="33" height="5.2" rx="1.2" fill="currentColor" fill-opacity="0.94" />',
+      '<polygon points="50,67.4 52.4,69.1 50,70.8 47.6,69.1" fill="url(#truco-gold-foil)" />',
+      '<polygon points="40,67.7 41.8,69.1 40,70.5 38.2,69.1" fill="url(#truco-gold-foil)" />',
+      '<polygon points="60,67.7 61.8,69.1 60,70.5 58.2,69.1" fill="url(#truco-gold-foil)" />',
+      // Royal geometric chevron base
+      '<path d="M36.5 74.5 L50 78.2 L63.5 74.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />',
     ].join('');
   }
 
   return [
-    '<rect x="25" y="31" width="50" height="88" rx="7" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.38" stroke-width="1.2" />',
-    '<rect x="27.5" y="33.5" width="45" height="83" rx="5.5" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.45" stroke-width="0.8" />',
+    // Chamfered Art Deco court cartouche
+    '<path d="M29.5 31 H70.5 L75 35.5 V114.5 L70.5 119 H29.5 L25 114.5 V35.5 Z" fill="currentColor" fill-opacity="0.055" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.2" />',
+    '<path d="M31.5 33.5 H68.5 L72.5 37.5 V112.5 L68.5 116.5 H31.5 L27.5 112.5 V37.5 Z" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.58" stroke-width="0.85" />',
+    // Geometric horizon bar separating heraldic emblem from suit glyph
+    '<line x1="32" y1="81.5" x2="45" y2="81.5" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="0.9" />',
+    '<polygon points="50,79.5 52.2,81.5 50,83.5 47.8,81.5" fill="url(#truco-gold-foil)" />',
+    '<line x1="55" y1="81.5" x2="68" y2="81.5" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="0.9" />',
     figure,
-    renderPip(suit, 50, 102, 0.78, false),
+    renderPip(suit, 50, 100, 0.8, false),
   ].join('');
 }
 
@@ -399,37 +431,69 @@ export function renderCardSvg(card: Card): string {
 }
 
 /**
- * Renders the crafted geometric Criollo tapestry SVG card back.
+ * Renders the geometric Art Deco Criollo SVG card back in ebony (#18110d) & antique bronze (#c8a45d).
  */
 export function renderCardBackSvg(): string {
   if (cardBackCache) {
     return cardBackCache;
   }
 
-  const lattice: string[] = [];
-  for (let row = 0; row < 5; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
-      const cx = 24 + col * 26;
-      const cy = 27 + row * 24;
-      lattice.push(
-        `<polygon points="${cx},${cy - 8.5} ${cx + 8.5},${cy} ${cx},${cy + 8.5} ${cx - 8.5},${cy}" fill="none" stroke="var(--card-back-pattern, #d9b55c)" stroke-opacity="0.48" stroke-width="1.2" />`,
-      );
-      lattice.push(
-        `<circle cx="${cx}" cy="${cy}" r="1.4" fill="var(--card-back-pattern, #d9b55c)" fill-opacity="0.55" />`,
-      );
-    }
-  }
+  const bronze = 'var(--antique-brass, #c8a45d)';
+  const ebony = 'var(--surface-ebony, #18110d)';
+
+  // Symmetrical Art Deco sunburst rays & geometric chevron ribs
+  const decoRays = [
+    '<g stroke="' + bronze + '" stroke-opacity="0.28" stroke-width="0.9" stroke-linecap="round">',
+    // Vertical & horizontal axial spine
+    '<line x1="50" y1="14" x2="50" y2="136" />',
+    '<line x1="14" y1="75" x2="86" y2="75" />',
+    // Diagonal Deco fan rays radiating from center
+    '<line x1="50" y1="75" x2="15" y2="23" />',
+    '<line x1="50" y1="75" x2="85" y2="23" />',
+    '<line x1="50" y1="75" x2="15" y2="127" />',
+    '<line x1="50" y1="75" x2="85" y2="127" />',
+    '<line x1="50" y1="75" x2="29" y2="14" />',
+    '<line x1="50" y1="75" x2="71" y2="14" />',
+    '<line x1="50" y1="75" x2="29" y2="136" />',
+    '<line x1="50" y1="75" x2="71" y2="136" />',
+    '<line x1="50" y1="75" x2="14" y2="49" />',
+    '<line x1="50" y1="75" x2="86" y2="49" />',
+    '<line x1="50" y1="75" x2="14" y2="101" />',
+    '<line x1="50" y1="75" x2="86" y2="101" />',
+    '</g>',
+  ].join('');
+
+  // Stepped Art Deco corner brackets + upper/lower architectural chevrons
+  const cornerBrackets = [
+    '<g fill="none" stroke="' + bronze + '" stroke-opacity="0.72" stroke-width="1.15" stroke-linejoin="miter">',
+    '<path d="M12 24 V12 H24 M15.5 24 V15.5 H24" />',
+    '<path d="M88 24 V12 H76 M84.5 24 V15.5 H76" />',
+    '<path d="M12 126 V138 H24 M15.5 126 V134.5 H24" />',
+    '<path d="M88 126 V138 H76 M84.5 126 V134.5 H76" />',
+    // Top & bottom Deco stepped gables
+    '<path d="M32 23 L50 13.5 L68 23 M37 27 L50 19.5 L63 27" stroke-opacity="0.6" />',
+    '<path d="M32 127 L50 136.5 L68 127 M37 123 L50 130.5 L63 123" stroke-opacity="0.6" />',
+    '</g>',
+  ].join('');
 
   cardBackCache = [
     '<svg viewBox="0 0 100 150" class="card-back-svg" aria-hidden="true">',
-    '<rect x="1.5" y="1.5" width="97" height="147" rx="9.5" fill="var(--card-back-rim, #efe6d0)" stroke="var(--card-border, #bfa982)" stroke-width="2.2" />',
-    '<rect x="6.5" y="6.5" width="87" height="137" rx="6.5" fill="url(#truco-back-felt)" stroke="var(--card-back-pattern, #d9b55c)" stroke-opacity="0.82" stroke-width="1.5" />',
-    '<rect x="10.5" y="10.5" width="79" height="129" rx="4.5" fill="none" stroke="var(--card-back-pattern, #d9b55c)" stroke-opacity="0.45" stroke-width="0.9" stroke-dasharray="4 2" />',
-    ...lattice,
-    // Central Criollo rosette medallion
-    '<polygon points="50,53 67,75 50,97 33,75" fill="var(--card-back-bg, #103a2c)" stroke="var(--card-back-pattern, #d9b55c)" stroke-width="2" />',
-    '<polygon points="50,60 61,75 50,90 39,75" fill="none" stroke="var(--card-back-pattern, #d9b55c)" stroke-opacity="0.7" stroke-width="1" />',
-    '<circle cx="50" cy="75" r="5.5" fill="url(#truco-gold-foil)" />',
+    // Outer ebony card body with crisp antique-bronze trim
+    `<rect x="1.5" y="1.5" width="97" height="147" rx="9.5" fill="${ebony}" stroke="${bronze}" stroke-opacity="0.86" stroke-width="2" />`,
+    // Recessed ebony gradient field framed by double Art Deco bronze hairline
+    `<rect x="6" y="6" width="88" height="138" rx="6.5" fill="url(#truco-back-felt)" stroke="${bronze}" stroke-opacity="0.78" stroke-width="1.35" />`,
+    `<rect x="9.5" y="9.5" width="81" height="131" rx="4" fill="none" stroke="${bronze}" stroke-opacity="0.34" stroke-width="0.85" />`,
+    decoRays,
+    // Stepped outer octagonal Art Deco ring
+    `<polygon points="50,33 76,56 76,94 50,117 24,94 24,56" fill="none" stroke="${bronze}" stroke-opacity="0.52" stroke-width="1.1" />`,
+    cornerBrackets,
+    // Central Art Deco diamond medallion on solid ebony
+    `<polygon points="50,48 69,75 50,102 31,75" fill="${ebony}" stroke="${bronze}" stroke-width="1.9" />`,
+    `<polygon points="50,54.5 64,75 50,95.5 36,75" fill="none" stroke="${bronze}" stroke-opacity="0.72" stroke-width="1" />`,
+    // 8-point Criollo Art Deco compass star at center
+    '<polygon points="50,63 52.8,71.8 61.5,75 52.8,78.2 50,87 47.2,78.2 38.5,75 47.2,71.8" fill="url(#truco-deco-bronze)" />',
+    `<polygon points="50,70.5 53.5,75 50,79.5 46.5,75" fill="${ebony}" stroke="${bronze}" stroke-width="0.8" />`,
+    '<circle cx="50" cy="75" r="1.8" fill="url(#truco-deco-bronze)" />',
     '</svg>',
   ].join('');
 
