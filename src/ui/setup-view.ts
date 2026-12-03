@@ -53,6 +53,8 @@ export interface RankedViewCallbacks {
   readonly onOpenPlayerProfile: (playerId: string) => void;
 }
 
+export type TournamentConfirmState = 'none' | 'discard' | 'overwrite';
+
 export interface TournamentsViewCallbacks {
   readonly onBack: () => void;
   readonly onOpenSettings: () => void;
@@ -60,6 +62,7 @@ export interface TournamentsViewCallbacks {
   readonly onStartTournament: () => void;
   readonly onContinueTournament: () => void;
   readonly onDiscardTournament: () => void;
+  readonly onCancelConfirm?: () => void;
 }
 
 export interface SettingsScreenCallbacks {
@@ -273,24 +276,27 @@ export function renderMainMenuView(
     </main>
   `;
 
+  const menuScreen = container.querySelector<HTMLElement>('[data-testid="setup-screen"]');
   let pointerPending = false;
-  container.addEventListener('pointerdown', (e) => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target &&
-      target.closest('button, select, summary') &&
-      !target.closest('[data-testid="edit-player-name-btn"]')
-    ) {
-      pointerPending = true;
-    }
-  });
-  const clearPointerPending = (): void => {
-    window.setTimeout(() => {
-      pointerPending = false;
-    }, 60);
-  };
-  container.addEventListener('pointerup', clearPointerPending);
-  container.addEventListener('pointercancel', clearPointerPending);
+  if (menuScreen) {
+    menuScreen.addEventListener('pointerdown', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        target.closest('button, select, summary') &&
+        !target.closest('[data-testid="edit-player-name-btn"]')
+      ) {
+        pointerPending = true;
+      }
+    });
+    const clearPointerPending = (): void => {
+      window.setTimeout(() => {
+        pointerPending = false;
+      }, 60);
+    };
+    menuScreen.addEventListener('pointerup', clearPointerPending);
+    menuScreen.addEventListener('pointercancel', clearPointerPending);
+  }
 
   const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
   if (nameInput) {
@@ -583,8 +589,37 @@ export function renderTournamentsView(
   activeTournament: TournamentState | null,
   draftSize: TournamentSize,
   callbacks: TournamentsViewCallbacks,
+  pendingConfirm: TournamentConfirmState = 'none',
 ): void {
   const rewards = getTournamentRewardPreview(draftSize);
+
+  const activeActionsHtml =
+    activeTournament && pendingConfirm === 'discard'
+      ? `
+        <div class="tourn-inline-confirm" data-testid="tournament-discard-confirm" role="alert">
+          <span class="tourn-confirm-text">¿Descartar este torneo y su progreso?</span>
+          <div class="tourn-confirm-btns">
+            <button type="button" class="btn btn-secondary" data-testid="cancel-tournament-confirm-btn">
+              Cancelar
+            </button>
+            <button type="button" class="btn btn-danger" data-testid="confirm-discard-tournament-btn">
+              Sí, descartar
+            </button>
+          </div>
+        </div>
+      `
+      : activeTournament
+        ? `
+          <div class="active-tourn-actions">
+            <button type="button" class="btn btn-cta" data-testid="continue-tournament-btn">
+              ${activeTournament.status === 'completed' ? 'Ver cuadro final' : 'Continuar torneo'}
+            </button>
+            <button type="button" class="btn btn-secondary" data-testid="discard-tournament-btn">
+              Descartar torneo
+            </button>
+          </div>
+        `
+        : '';
 
   const activeCard = activeTournament
     ? `
@@ -609,14 +644,7 @@ export function renderTournamentsView(
               : ` · ${activeTournament.rounds[activeTournament.currentRoundIndex]?.label ?? 'Llave'}`
           }
         </div>
-        <div class="active-tourn-actions">
-          <button type="button" class="btn btn-cta" data-testid="continue-tournament-btn">
-            ${activeTournament.status === 'completed' ? 'Ver cuadro final' : 'Continuar torneo'}
-          </button>
-          <button type="button" class="btn btn-secondary" data-testid="discard-tournament-btn">
-            Descartar torneo
-          </button>
-        </div>
+        ${activeActionsHtml}
       </div>
     `
     : '';
@@ -650,6 +678,27 @@ export function renderTournamentsView(
     )
     .join('');
 
+  const startSectionHtml =
+    activeTournament && activeTournament.status !== 'completed' && pendingConfirm === 'overwrite'
+      ? `
+        <div class="tourn-inline-confirm" data-testid="tournament-overwrite-confirm" role="alert">
+          <span class="tourn-confirm-text">Tenés un torneo en curso. ¿Reemplazarlo por una nueva Copa ${draftSize}?</span>
+          <div class="tourn-confirm-btns">
+            <button type="button" class="btn btn-secondary" data-testid="cancel-tournament-confirm-btn">
+              Cancelar
+            </button>
+            <button type="button" class="btn btn-danger" data-testid="confirm-overwrite-tournament-btn">
+              Sí, reemplazar
+            </button>
+          </div>
+        </div>
+      `
+      : `
+        <button type="button" class="btn btn-cta tourn-start-cta" data-testid="start-tournament-btn">
+          Jugar Copa ${draftSize}
+        </button>
+      `;
+
   container.innerHTML = `
     <main class="subscreen-page" data-testid="tournaments-screen">
       ${renderSubscreenHeader('Torneo', 'tournaments-back-btn')}
@@ -676,9 +725,7 @@ export function renderTournamentsView(
 
             ${renderReadOnlyRulesBadge(config.targetScore, config.withFlor, 'tournament-rules-badge')}
 
-            <button type="button" class="btn btn-cta tourn-start-cta" data-testid="start-tournament-btn">
-              Jugar Copa ${draftSize}
-            </button>
+            ${startSectionHtml}
           </div>
         </section>
       </div>
@@ -697,6 +744,9 @@ export function renderTournamentsView(
   container.querySelector('[data-testid="discard-tournament-btn"]')?.addEventListener('click', () => {
     callbacks.onDiscardTournament();
   });
+  container.querySelector('[data-testid="confirm-discard-tournament-btn"]')?.addEventListener('click', () => {
+    callbacks.onDiscardTournament();
+  });
   container.querySelector('[data-testid="tournament-size-8"]')?.addEventListener('click', () => {
     callbacks.onSelectSize(8);
   });
@@ -708,6 +758,14 @@ export function renderTournamentsView(
   });
   container.querySelector('[data-testid="start-tournament-btn"]')?.addEventListener('click', () => {
     callbacks.onStartTournament();
+  });
+  container.querySelector('[data-testid="confirm-overwrite-tournament-btn"]')?.addEventListener('click', () => {
+    callbacks.onStartTournament();
+  });
+  container.querySelectorAll('[data-testid="cancel-tournament-confirm-btn"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      callbacks.onCancelConfirm?.();
+    });
   });
 }
 

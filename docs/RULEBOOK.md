@@ -40,7 +40,7 @@ Documento de referencia exacta del motor determinista en `src/engine/`.
 | `faltaEnvidoMode` | `'estandar_malas_partido' \| 'siempre_al_puntero' \| 'dos_faltas_litoral'` | `'estandar_malas_partido'` |
 | `mazoPrimeraValeDos` | `boolean` | `true` |
 | `florScoringMode` | `'standard_ar_1v1' \| 'acumulativa_casi'` | `'standard_ar_1v1'` |
-| `allowTrucoOnFourInThird` | `boolean` | `true` |
+| `allowTrucoOnFourInThird` | `boolean` | `false` |
 | `playerCount` | `2 \| 4 \| 6` | `2` |
 
 - **Equipos y asientos:** `teams: [TeamState, TeamState]` (`teamId: 0 | 1`). Los asientos `seats[]` se disponen en sentido antihorario (`0..playerCount-1`) con equipos alternados (`seatId % 2`).
@@ -122,7 +122,7 @@ Documento de referencia exacta del motor determinista en `src/engine/`.
 
 - **Escalera estricta:** `0 (1 pt) -> Truco (2 / no quiero 1) -> Retruco (3 / no quiero 2) -> Vale Cuatro (4 / no quiero 3)`.
 - **Propiedad del Quiero (`quieroOwner`):** solo el equipo que aceptó el canto vigente puede subir al siguiente escalón durante el juego libre. El respondedor de un canto pendiente puede aceptar, rechazar o subir directamente al escalón inmediato.
-- **`allowTrucoOnFourInThird`:** si es `false`, en `trickIndex === 2` un jugador cuya última carta es un `4` no puede cantar ni subir el Truco.
+- **`allowTrucoOnFourInThird`:** por defecto `false`. En `trickIndex === 2` bloquea cantar o subir el Truco tanto si la última carta en mano del jugador es un `4` como si ya hay un `4` propio o rival expuesto sobre la mesa en 3.ª baza.
 - **`GO_TO_MAZO`:**
   - Con Truco pendiente (`AWAITING_TRUCO_RESPONSE`): equivale a `REJECT_TRUCO`.
   - En juego libre (`PLAYING`): otorga al rival `Math.max(1, acceptedTrucoValue) + extra`, donde `extra = 1` si `mazoPrimeraValeDos && trickIndex === 0 && envido.status === 'OPEN' && flor.status !== 'RESOLVED'`.

@@ -148,14 +148,14 @@ export function computePartnerInitialSignals(
   return out;
 }
 
-function getPartnerSignalBonus(signals: readonly TeamSignalId[]): {
+export function getPartnerSignalBonus(signals: readonly TeamSignalId[]): {
   readonly trucoBonus: number;
-  readonly envidoBonus: number;
+  readonly partnerEnvidoEstimate: number;
   readonly partnerHasTopBravo: boolean;
   readonly partnerIsBlind: boolean;
 } {
   let trucoBonus = 0;
-  let envidoBonus = 0;
+  let buenEnvidoSignals = 0;
   let partnerHasTopBravo = false;
   let strongCardSignals = 0;
   let ciegoCount = 0;
@@ -193,7 +193,7 @@ function getPartnerSignalBonus(signals: readonly TeamSignalId[]): {
         ciegoCount += 1;
         break;
       case 'buen_envido':
-        envidoBonus = Math.min(6, envidoBonus + (envidoBonus > 0 ? 2 : 4));
+        buenEnvidoSignals += 1;
         break;
     }
   }
@@ -206,7 +206,10 @@ function getPartnerSignalBonus(signals: readonly TeamSignalId[]): {
     trucoBonus = -0.1;
   }
 
-  return { trucoBonus, envidoBonus, partnerHasTopBravo, partnerIsBlind };
+  const partnerEnvidoEstimate =
+    buenEnvidoSignals >= 2 ? 29.5 : buenEnvidoSignals === 1 ? 28.5 : 0;
+
+  return { trucoBonus, partnerEnvidoEstimate, partnerHasTopBravo, partnerIsBlind };
 }
 
 function getOwnInitialCards(obs: PlayerObservation): readonly Card[] {
@@ -262,7 +265,7 @@ function decideTeamFlor(
   return achico ?? quiero ?? legal[0] ?? null;
 }
 
-function decideTeamEnvido(
+export function decideTeamEnvido(
   obs: PlayerObservation,
   legal: readonly Action[],
   spec: DifficultySpec,
@@ -275,11 +278,15 @@ function decideTeamEnvido(
     return null;
   }
   const myEnvido = calculateEnvidoPoints([cards[0]!, cards[1]!, cards[2]!]);
-  const signalAdj =
-    spec.level >= 2 ? signalInfo.envidoBonus * (spec.level >= 4 ? 1 : 0.65) : 0;
-  const blindPenalty = spec.level >= 3 && signalInfo.partnerIsBlind ? 1.5 : 0;
+  const partnerEst =
+    spec.level >= 2 && signalInfo.partnerEnvidoEstimate > 0
+      ? signalInfo.partnerEnvidoEstimate - (spec.level >= 4 ? 0 : 1)
+      : 0;
+  const teamBestEnvido = Math.max(myEnvido, partnerEst);
+  const blindPenalty =
+    spec.level >= 3 && signalInfo.partnerIsBlind && myEnvido < 26 ? 1.0 : 0;
   const noise = (rng() - 0.5) * spec.temperature * 14;
-  const effectiveEnvido = myEnvido + signalAdj - blindPenalty + profile.callThresholdShift + noise;
+  const effectiveEnvido = teamBestEnvido - blindPenalty + profile.callThresholdShift + noise;
 
   const scores: readonly [number, number] = [obs.teams[0].score, obs.teams[1].score];
   const myScore = obs.teams[obs.viewerTeamId].score;

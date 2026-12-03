@@ -12,6 +12,7 @@ import {
 import {
   formatCompactScoreText,
   formatUltraCompactScoreText,
+  renderMiniMatchstickIconSvg,
   renderScoreboardPanel,
 } from './matchsticks-svg.js';
 import { renderOfflineBadge } from './pwa-ui.js';
@@ -45,6 +46,8 @@ export interface TableCallbacks {
   readonly onAction: (action: Action) => void;
   readonly onPlayCardDrag?: (action: Action) => void;
   readonly onOpenMazoConfirm: () => void;
+  readonly onRequestMazo?: () => void;
+  readonly onAdvanceHandFromFelt?: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenHelp: () => void;
   readonly onOpenSettings: () => void;
@@ -82,16 +85,28 @@ function renderSpeakerIconSvg(soundEnabled: boolean): string {
   `;
 }
 
-function getTrucoStakeBadge(obs: PlayerObservation): string {
+export function getTrucoStakeBadge(obs: PlayerObservation): string {
+  const isTeamMode = obs.config.playerCount > 2;
+  const ownerLabel =
+    obs.truco.quieroOwner === 0
+      ? isTeamMode
+        ? 'Nos'
+        : 'Vos'
+      : obs.truco.quieroOwner === 1
+        ? isTeamMode
+          ? 'Ellos'
+          : 'IA'
+        : null;
+  const ownerSuffix = ownerLabel ? ` · Quiero: ${ownerLabel}` : '';
   switch (obs.truco.level) {
     case 0:
       return 'Truco: 1 pt';
     case 1:
-      return 'Truco · 2 pts';
+      return `Truco · 2 pts${ownerSuffix}`;
     case 2:
-      return 'Retruco · 3 pts';
+      return `Retruco · 3 pts${ownerSuffix}`;
     case 3:
-      return 'Vale 4 · 4 pts';
+      return `Vale 4 · 4 pts${ownerSuffix}`;
   }
 }
 
@@ -158,10 +173,11 @@ function renderTeamTrickSlot(
   shortTag: string,
   teamClass: 'is-team-us' | 'is-team-them',
   lastPlayedCardKey: string | null,
+  playerCount: 4 | 6 = 4,
 ): string {
   const play = trick?.plays.find((p) => p.seatId === seatId);
   const isResolved = trick?.winnerTeam !== null && trick?.winnerTeam !== undefined;
-  const seatTeam = seatId === 0 || seatId === 2 ? 0 : 1;
+  const seatTeam = seatId % 2 === 0 ? 0 : 1;
   const isWinner = trick?.winnerSeatId === seatId && trick.winnerTeam !== 'TIE';
   const isLoser = isResolved && trick?.winnerTeam !== 'TIE' && trick?.winnerTeam !== seatTeam;
   const playKey = play ? `${index}:${seatId}:${play.card.id}` : '';
@@ -183,14 +199,14 @@ function renderTeamTrickSlot(
         data-card-id="${play.card.id}"
         data-card-play-key="${playKey}"
         style="--card-tilt:${tilt}deg"
-        aria-label="${getSeatActorName(seatId, 4)} jugó ${getCardAriaLabel(play.card)}"
+        aria-label="${getSeatActorName(seatId, playerCount)} jugó ${getCardAriaLabel(play.card)}"
       >${renderCardSvg(play.card)}</div>
       <span class="trick-quad-tag">${shortTag}</span>
     </div>
   `;
 }
 
-function renderTeamTrickColumn(
+export function renderTeamTrickColumn(
   trick: TrickState | undefined,
   index: 0 | 1 | 2,
   isCurrent: boolean,
@@ -217,8 +233,8 @@ function renderTeamTrickColumn(
           ${outcomeBadge}
         </div>
         <div class="trick-quad is-pica-pair">
-          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey, 6)}
         </div>
       </div>
     `;
@@ -232,12 +248,12 @@ function renderTeamTrickColumn(
           ${outcomeBadge}
         </div>
         <div class="trick-hex">
-          ${renderTeamTrickSlot(trick, index, 2, 'C2', 'is-team-us', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 4, 'C4', 'is-team-us', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 1, 'R1', 'is-team-them', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 5, 'R5', 'is-team-them', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey)}
-          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+          ${renderTeamTrickSlot(trick, index, 2, 'C2', 'is-team-us', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 4, 'C4', 'is-team-us', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 1, 'R1', 'is-team-them', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 5, 'R5', 'is-team-them', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 3, 'R3', 'is-team-them', lastPlayedCardKey, 6)}
+          ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey, 6)}
         </div>
       </div>
     `;
@@ -250,10 +266,10 @@ function renderTeamTrickColumn(
         ${outcomeBadge}
       </div>
       <div class="trick-quad">
-        ${renderTeamTrickSlot(trick, index, 2, 'Comp', 'is-team-us', lastPlayedCardKey)}
-        ${renderTeamTrickSlot(trick, index, 1, 'Oeste', 'is-team-them', lastPlayedCardKey)}
-        ${renderTeamTrickSlot(trick, index, 3, 'Este', 'is-team-them', lastPlayedCardKey)}
-        ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey)}
+        ${renderTeamTrickSlot(trick, index, 2, 'Comp', 'is-team-us', lastPlayedCardKey, 4)}
+        ${renderTeamTrickSlot(trick, index, 1, 'Oeste', 'is-team-them', lastPlayedCardKey, 4)}
+        ${renderTeamTrickSlot(trick, index, 3, 'Este', 'is-team-them', lastPlayedCardKey, 4)}
+        ${renderTeamTrickSlot(trick, index, 0, 'Vos', 'is-team-us', lastPlayedCardKey, 4)}
       </div>
     </div>
   `;
@@ -305,11 +321,11 @@ function renderHandOverCard(
       netLabel,
     ];
     detailsHtml = `<ul class="hand-over-details pica-pica-summary" data-testid="pica-pica-summary">${picaLines
-      .map((line) => `<li>${line}</li>`)
+      .map((line) => `<li>${escapeHtml(line)}</li>`)
       .join('')}</ul>`;
   } else {
     const lines = breakdown.details.length > 0 ? breakdown.details : ['Mano finalizada.'];
-    detailsHtml = `<ul class="hand-over-details">${lines.map((line) => `<li>${line}</li>`).join('')}</ul>`;
+    detailsHtml = `<ul class="hand-over-details">${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
   }
 
   const nextLabel = tutorialCoach?.isFinalHand ? 'Finalizar tutorial' : 'Siguiente mano';
@@ -342,6 +358,7 @@ function renderActionBar(
   obs: PlayerObservation,
   tutorialCoach: TutorialCoachPrompt | null,
   showdownBanner: ShowdownBannerState | null,
+  mazoConfirmArmed = false,
 ): string {
   if (obs.phase === 'HAND_OVER' || obs.phase === 'MATCH_OVER') {
     return '';
@@ -365,7 +382,7 @@ function renderActionBar(
         : 'Turno de la IA…';
     return `
       <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Acciones disponibles">
-        <span class="waiting-turn-pill">${waitingText}</span>
+        <span class="waiting-turn-pill">${escapeHtml(waitingText)}</span>
       </div>
     `;
   }
@@ -378,15 +395,18 @@ function renderActionBar(
   const buttonsHtml = buttons
     .map((btn) => {
       const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
+      const isArmedMazo = btn.action.type === 'GO_TO_MAZO' && mazoConfirmArmed;
+      const btnLabel = isArmedMazo ? '¿Mazo?' : btn.label;
+      const btnAria = isArmedMazo ? 'Confirmar irse al Mazo (tocá otra vez)' : btn.ariaLabel;
       return `
         <button
           type="button"
-          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
+          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isArmedMazo ? 'is-armed' : ''} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
           data-action-type="${btn.action.type}"
           data-testid="action-${btn.action.type}"
-          aria-label="${btn.ariaLabel}"
+          aria-label="${btnAria}"
         >
-          <span class="action-btn-label">${btn.label}</span>
+          <span class="action-btn-label">${btnLabel}</span>
           <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
         </button>
       `;
@@ -572,6 +592,7 @@ export function renderTableView(
   tutorialCoach: TutorialCoachPrompt | null = null,
   showdownBanner: ShowdownBannerState | null = null,
   teamState?: TeamTableUiState,
+  mazoConfirmArmed = false,
 ): void {
   const isTeamMode = obs.config.playerCount > 2;
   const isTeam2v2 = obs.config.playerCount === 4;
@@ -584,6 +605,7 @@ export function renderTableView(
   ).join('');
 
   const bannerText = formatPendingBanner(obs);
+  const stakeBadgeText = getTrucoStakeBadge(obs);
   const isAuctionAwaitingPlayer =
     obs.activeSeatId === 0 &&
     (obs.phase === 'AWAITING_ENVIDO_RESPONSE' ||
@@ -630,12 +652,16 @@ export function renderTableView(
       ? handLogs
           .slice(-14)
           .reverse()
-          .map((e) => `<li class="log-item tone-${e.tone}">${e.text}</li>`)
+          .map((e) => `<li class="log-item tone-${e.tone}">${escapeHtml(e.text)}</li>`)
           .join('')
       : '<li class="log-item tone-neutral">Mano iniciada.</li>';
 
   const compactScore = formatCompactScoreText(obs.teams, obs.config.targetScore, teamNames);
-  const ultraCompactScore = formatUltraCompactScoreText(obs.teams, teamNames);
+  const ultraCompactScore = formatUltraCompactScoreText(
+    obs.teams,
+    teamNames,
+    obs.config.targetScore,
+  );
   const isOppBubbleFresh =
     oppBubble !== null && oppBubble.seq === animHints.freshOppBubbleSeq;
   const isPlayerBubbleFresh =
@@ -866,6 +892,8 @@ export function renderTableView(
       ? `<span class="sent-signal-chip" data-testid="sent-signal-chip" title="Seña enviada: ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].label)} (${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].gesture)})">${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].icon)} ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].shortCard)}</span>`
       : '';
 
+  const isHandOverFelt = obs.phase === 'HAND_OVER' && !showdownBanner;
+
   container.innerHTML = `
     <div
       class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''}"
@@ -881,14 +909,15 @@ export function renderTableView(
             type="button"
             class="score-pill-btn"
             data-testid="compact-score-btn"
-            aria-label="Abrir tanteador de fósforos. ${compactScore}"
+            aria-label="Abrir tanteador de fósforos. ${escapeHtml(compactScore)}"
           >
-            <span class="score-pill-text score-pill-full">${compactScore}</span>
-            <span class="score-pill-text score-pill-short">${ultraCompactScore}</span>
+            ${renderMiniMatchstickIconSvg()}
+            <span class="score-pill-text score-pill-full">${escapeHtml(compactScore)}</span>
+            <span class="score-pill-text score-pill-short">${escapeHtml(ultraCompactScore)}</span>
           </button>
           <div class="top-bar-meta">
             <span class="meta-chip" data-testid="hand-number-chip">Mano ${obs.handNumber}</span>
-            <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${getTrucoStakeBadge(obs)}</span>
+            <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${escapeHtml(stakeBadgeText)}</span>
           </div>
           <div class="top-bar-actions">
             ${signalsBtnHtml}
@@ -919,16 +948,19 @@ export function renderTableView(
 
         ${topZoneHtml}
 
-        <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''}" data-testid="table-felt">
+        <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''} ${isHandOverFelt ? 'is-hand-over-skippable' : ''}" data-testid="table-felt">
           ${renderOfflineBadge(isOffline)}
           ${renderPhysicalDeck()}
           <div class="kinetic-callout-layer" data-testid="kinetic-callout-layer" aria-hidden="true"></div>
+          <div class="mobile-felt-hud ${obs.truco.level > 0 ? 'is-raised' : ''}" data-testid="mobile-stake-chip">
+            Mano ${obs.handNumber} · ${escapeHtml(stakeBadgeText)}
+          </div>
           ${tutorialCoach ? renderTutorialCoachBanner(tutorialCoach) : ''}
           ${
             showdownBanner?.summaryText
               ? `<div class="showdown-summary-banner tone-${showdownBanner.tone}" data-testid="showdown-summary-banner">${escapeHtml(showdownBanner.summaryText)}</div>`
               : bannerText
-                ? `<div class="auction-banner" data-testid="auction-banner">${bannerText}</div>`
+                ? `<div class="auction-banner" data-testid="auction-banner">${escapeHtml(bannerText)}</div>`
                 : ''
           }
           ${feltStageHtml}
@@ -937,9 +969,9 @@ export function renderTableView(
 
         <section class="controls-band" aria-label="Controles de juego">
           ${
-            obs.phase === 'HAND_OVER' && !showdownBanner
+            isHandOverFelt
               ? renderHandOverCard(obs, handBreakdown, tutorialCoach)
-              : renderActionBar(obs, tutorialCoach, showdownBanner)
+              : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed)
           }
         </section>
 
@@ -975,6 +1007,16 @@ export function renderTableView(
       </aside>
     </div>
   `;
+
+  if (signalsOpen) {
+    container.querySelector('[data-testid="table-screen"]')?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.signals-control-wrap')) {
+        return;
+      }
+      callbacks.onToggleSignalsPopover?.();
+    });
+  }
 
   container.querySelector('[data-testid="compact-score-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenScoreboard();
@@ -1016,9 +1058,13 @@ export function renderTableView(
     container.querySelector('[data-testid="showdown-skip-hint"]')?.addEventListener('click', () => {
       callbacks.onSkipShowdown?.();
     });
-  } else if (signalsOpen) {
-    container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', () => {
-      callbacks.onToggleSignalsPopover?.();
+  } else if (isHandOverFelt) {
+    container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select')) {
+        return;
+      }
+      callbacks.onAdvanceHandFromFelt?.();
     });
   }
 
@@ -1027,7 +1073,11 @@ export function renderTableView(
     btn.addEventListener('click', () => {
       const actionType = btn.dataset.actionType;
       if (actionType === 'GO_TO_MAZO') {
-        callbacks.onOpenMazoConfirm();
+        if (callbacks.onRequestMazo) {
+          callbacks.onRequestMazo();
+        } else {
+          callbacks.onOpenMazoConfirm();
+        }
         return;
       }
       const match = visibleButtons.find((b) => b.action.type === actionType);

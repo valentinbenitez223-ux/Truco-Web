@@ -99,7 +99,7 @@ import { renderSharedSvgDefs } from './card-svg.js';
 import { formatDomainEvents } from './event-formatter.js';
 import { renderLearnView } from './learn-view.js';
 import { renderMatchOverView } from './match-over-view.js';
-import { renderModal } from './modals.js';
+import { isCriticalMazo, renderModal } from './modals.js';
 import { renderPwaOverlays } from './pwa-ui.js';
 import {
   readQuickPersonalityPreference,
@@ -117,6 +117,7 @@ import {
   renderRankedView,
   renderSettingsView,
   renderTournamentsView,
+  TournamentConfirmState,
 } from './setup-view.js';
 import {
   renderTableView,
@@ -243,6 +244,7 @@ export class GameController {
   private returnScreen: ScreenId = 'setup';
   private returnToQuickModal = false;
   private quickMatchTargetScore: 15 | 30;
+  private quickMatchWithFlor: boolean;
   private quickMatchPlayerCount: 2 | 4 | 6 = 2;
   private activeModal: ActiveModal = 'none';
   private profileStack: string[] = [];
@@ -257,6 +259,7 @@ export class GameController {
   private league: LeagueState;
   private activeTournament: TournamentState | null;
   private tournamentDraftSize: TournamentSize = 8;
+  private tournamentConfirmState: TournamentConfirmState = 'none';
   private selectedBracketRound = 0;
   private selectedBracketMatchId: string | null = null;
   private activeMatchContext: ActiveMatchContext = { mode: 'quick' };
@@ -283,6 +286,9 @@ export class GameController {
   private pendingBotPacing: BotPacingResult | null = null;
   private hadRecentCallOrReveal = false;
   private nextCardWasDragged = false;
+  private handOverEnteredAt = 0;
+  private mazoConfirmArmed = false;
+  private mazoArmedTimerId: number | null = null;
 
   // Showdown 3-beat readable sequence (Normal speed)
   private showdownTimerId: number | null = null;
@@ -344,6 +350,7 @@ export class GameController {
     const prefs = options.initialPreferences;
     this.config = { ...DEFAULT_RULES_CONFIG, ...prefs.rules, playerCount: 2 };
     this.quickMatchTargetScore = this.config.targetScore;
+    this.quickMatchWithFlor = this.config.withFlor;
     this.settings = {
       highContrast: prefs.highContrast,
       speed: prefs.speed,
@@ -616,7 +623,12 @@ export class GameController {
       });
       this.league = res.league;
       this.lastCompetitiveReport = res.report;
-    } else if (mode === 'tournament' && this.activeTournament) {
+    } else if (
+      mode === 'tournament' &&
+      this.activeTournament &&
+      (!this.activeMatchContext.tournamentId ||
+        this.activeTournament.tournamentId === this.activeMatchContext.tournamentId)
+    ) {
       const res = recordPlayerTournamentMatch(this.activeTournament, this.league, {
         matchId,
         playerScore,
@@ -702,6 +714,8 @@ export class GameController {
     this.seatBubbles = {};
     this.signalsPopoverOpen = false;
     this.botThinkingSeatId = null;
+    this.handOverEnteredAt =
+      snapshot.matchState.phase === 'HAND_OVER' ? performance.now() : 0;
 
     if (this.activeMatchContext.mode === 'quick') {
       this.config = { ...snapshot.matchState.config, playerCount: 2 };
@@ -712,6 +726,7 @@ export class GameController {
             ? 4
             : 2;
       this.quickMatchTargetScore = snapshot.matchState.config.targetScore;
+      this.quickMatchWithFlor = snapshot.matchState.config.withFlor;
       this.settings = {
         ...this.settings,
         difficulty: snapshot.rival.difficulty,
@@ -778,6 +793,14 @@ export class GameController {
     this.exitingPlayerBubbleSeq = null;
   }
 
+  private clearMazoArmed(): void {
+    if (this.mazoArmedTimerId !== null) {
+      window.clearTimeout(this.mazoArmedTimerId);
+      this.mazoArmedTimerId = null;
+    }
+    this.mazoConfirmArmed = false;
+  }
+
   private clearTimers(): void {
     this.aiClient.cancelPending();
     if (this.botTimerId !== null) {
@@ -789,6 +812,7 @@ export class GameController {
       this.showdownTimerId = null;
     }
     this.activeShowdown = null;
+    this.clearMazoArmed();
     this.cancelBubbleTimers();
     this.opponentThinking = { active: false, text: null };
     this.botThinkingSeatId = null;
@@ -876,6 +900,7 @@ export class GameController {
     this.screen = dest;
     if (reopenQuick) {
       this.quickMatchTargetScore = this.config.targetScore;
+      this.quickMatchWithFlor = this.config.withFlor;
       this.activeModal = 'quick_match';
     }
     this.render();
@@ -883,6 +908,7 @@ export class GameController {
 
   private openQuickMatchModal(): void {
     this.quickMatchTargetScore = this.config.targetScore;
+    this.quickMatchWithFlor = this.config.withFlor;
     this.openModal('quick_match');
   }
 
@@ -971,6 +997,9 @@ export class GameController {
         return;
       }
       this.matchState = stepRes.state;
+      if (stepRes.state.phase === 'HAND_OVER') {
+        this.handOverEnteredAt = performance.now();
+      }
       const startedShowdown = this.tryStartShowdownSequence(stepRes.events, stepRes.state, prevScores);
       this.ingestEvents(stepRes.events, prevHand, prevScores, {
         suppressScoreSound: startedShowdown,
@@ -1184,10 +1213,11 @@ export class GameController {
 
   private startQuickMatch(useQuickModalTarget = true): void {
     const targetScore = useQuickModalTarget ? this.quickMatchTargetScore : this.config.targetScore;
+    const withFlor = useQuickModalTarget ? this.quickMatchWithFlor : this.config.withFlor;
     const playerCount = useQuickModalTarget ? this.quickMatchPlayerCount : 2;
     const chosenPersonality = this.resolveQuickMatchPersonality();
     this.launchTableMatch(
-      { ...this.config, targetScore, playerCount },
+      { ...this.config, targetScore, withFlor, playerCount },
       this.settings.difficulty,
       chosenPersonality,
       { mode: 'quick' },
@@ -1231,6 +1261,11 @@ export class GameController {
   }
 
   private startNewTournament(): void {
+    if (this.pausedMatch?.matchContext?.mode === 'tournament') {
+      this.pausedMatch = null;
+      this.enqueueClearSnapshot();
+    }
+    this.tournamentConfirmState = 'none';
     const seed = this.nextMatchSeed();
     const res = createTournament(this.league, {
       size: this.tournamentDraftSize,
@@ -1254,6 +1289,7 @@ export class GameController {
     if (!this.activeTournament) {
       return;
     }
+    this.tournamentConfirmState = 'none';
     this.selectedBracketRound = Math.min(
       this.activeTournament.rounds.length - 1,
       this.activeTournament.currentRoundIndex,
@@ -1268,6 +1304,7 @@ export class GameController {
       this.pausedMatch = null;
       this.enqueueClearSnapshot();
     }
+    this.tournamentConfirmState = 'none';
     this.activeTournament = null;
     this.selectedBracketMatchId = null;
     this.enqueuePersistTournament();
@@ -1701,6 +1738,9 @@ export class GameController {
       this.finalizeMatchOver(this.matchState);
       return;
     }
+    if (this.matchState.phase === 'HAND_OVER') {
+      this.handOverEnteredAt = performance.now();
+    }
     this.scheduleBubbleAutoHide(false);
     if (this.tutorialController) {
       this.render();
@@ -1712,11 +1752,59 @@ export class GameController {
     this.scheduleBotIfNeeded();
   }
 
+  private handleRequestMazo(): void {
+    if (!this.matchState || this.matchState.phase === 'MATCH_OVER' || this.activeShowdown) {
+      return;
+    }
+    const obs = toPlayerObservation(this.matchState, 0);
+    const mazoAction = obs.legalActions.find((a) => a.type === 'GO_TO_MAZO');
+    if (!mazoAction) {
+      return;
+    }
+    if (isCriticalMazo(obs)) {
+      this.clearMazoArmed();
+      this.openModal('mazo_confirm');
+      return;
+    }
+    if (this.mazoConfirmArmed) {
+      this.clearMazoArmed();
+      this.dispatchAction(mazoAction);
+      return;
+    }
+    this.mazoConfirmArmed = true;
+    if (this.mazoArmedTimerId !== null) {
+      window.clearTimeout(this.mazoArmedTimerId);
+    }
+    this.mazoArmedTimerId = window.setTimeout(() => {
+      this.mazoArmedTimerId = null;
+      if (this.mazoConfirmArmed) {
+        this.mazoConfirmArmed = false;
+        if (this.screen === 'table') {
+          this.render();
+        }
+      }
+    }, 2600);
+    this.render();
+  }
+
+  private handleAdvanceHandFromFelt(): void {
+    if (
+      !this.matchState ||
+      this.matchState.phase !== 'HAND_OVER' ||
+      this.activeShowdown ||
+      performance.now() - this.handOverEnteredAt < 400
+    ) {
+      return;
+    }
+    this.dispatchAction({ type: 'START_NEXT_HAND' });
+  }
+
   private dispatchAction(action: Action, options?: { readonly wasDragged?: boolean }): void {
     if (!this.matchState || this.matchState.phase === 'MATCH_OVER' || this.activeShowdown) {
       return;
     }
 
+    this.clearMazoArmed();
     this.nextCardWasDragged = options?.wasDragged === true;
     this.opponentThinking = { active: false, text: null };
     this.botThinkingSeatId = null;
@@ -1750,6 +1838,9 @@ export class GameController {
       }
 
       this.matchState = this.tutorialController.getState();
+      if (this.matchState.phase === 'HAND_OVER') {
+        this.handOverEnteredAt = performance.now();
+      }
       if (action.type === 'START_NEXT_HAND') {
         this.handBreakdown = createEmptyHandBreakdown();
         this.cancelBubbleTimers();
@@ -1787,6 +1878,9 @@ export class GameController {
       (this.matchState.picaPica?.activeDuelIndex ?? 0) > 0;
     const result = applyAction(this.matchState, action);
     this.matchState = result.state;
+    if (result.state.phase === 'HAND_OVER') {
+      this.handOverEnteredAt = performance.now();
+    }
 
     if (action.type === 'START_NEXT_HAND') {
       this.handBreakdown = createEmptyHandBreakdown();
@@ -2666,6 +2760,7 @@ export class GameController {
             ) {
               this.config = { ...preferences.rules, playerCount: 2 };
               this.quickMatchTargetScore = this.config.targetScore;
+              this.quickMatchWithFlor = this.config.withFlor;
               this.settings = {
                 highContrast: preferences.highContrast,
                 speed: preferences.speed,
@@ -2715,6 +2810,7 @@ export class GameController {
   }
 
   private openModal(modal: ActiveModal): void {
+    this.clearMazoArmed();
     if (this.activeModal === 'none') {
       this.focusBeforeModal = document.activeElement as HTMLElement | null;
     }
@@ -2784,6 +2880,27 @@ export class GameController {
         this.closeModal();
       }
       return;
+    }
+
+    if (event.key === 'Escape') {
+      if (this.signalsPopoverOpen) {
+        event.preventDefault();
+        this.signalsPopoverOpen = false;
+        this.render();
+        return;
+      }
+      if (this.mazoConfirmArmed) {
+        event.preventDefault();
+        this.clearMazoArmed();
+        this.render();
+        return;
+      }
+      if (this.screen === 'tournaments' && this.tournamentConfirmState !== 'none') {
+        event.preventDefault();
+        this.tournamentConfirmState = 'none';
+        this.render();
+        return;
+      }
     }
 
     if (isInputTarget) {
@@ -2856,7 +2973,10 @@ export class GameController {
         chosen = findByTypes(['CALL_REAL_ENVIDO']);
         break;
       case 'f':
-        chosen = findByTypes(['CALL_FALTA_ENVIDO', 'CONTRAFLOR_RESTO']);
+        chosen = findByTypes(['CALL_FALTA_ENVIDO']);
+        break;
+      case 'a':
+        chosen = findByTypes(['CONTRAFLOR_RESTO']);
         break;
       case 'l':
         chosen = findByTypes(['DECLARE_FLOR']);
@@ -2878,7 +2998,7 @@ export class GameController {
         const hasMazo = legal.some((a) => a.type === 'GO_TO_MAZO');
         if (hasMazo && !hasRejectTruco) {
           event.preventDefault();
-          this.openModal('mazo_confirm');
+          this.handleRequestMazo();
         }
         return;
       }
@@ -2930,6 +3050,10 @@ export class GameController {
           this.quickMatchTargetScore = targetScore;
           this.renderModalLayer();
         },
+        onChangeQuickWithFlor: (withFlor) => {
+          this.quickMatchWithFlor = withFlor;
+          this.renderModalLayer();
+        },
         onChangeQuickPlayerCount: (playerCount) => {
           this.quickMatchPlayerCount = playerCount;
           this.renderModalLayer();
@@ -2958,6 +3082,7 @@ export class GameController {
         },
         onUpdateConfig: (patch) => {
           this.config = { ...this.config, ...patch, playerCount: 2 };
+          this.quickMatchWithFlor = this.config.withFlor;
           this.persistPreferences();
           this.render();
         },
@@ -2997,6 +3122,7 @@ export class GameController {
       this.league,
       this.profileStack,
       this.quickMatchPlayerCount,
+      this.quickMatchWithFlor,
     );
   }
 
@@ -3018,6 +3144,7 @@ export class GameController {
             this.render();
           },
           onOpenTournaments: () => {
+            this.tournamentConfirmState = 'none';
             this.screen = 'tournaments';
             this.render();
           },
@@ -3055,18 +3182,46 @@ export class GameController {
         this.tournamentDraftSize,
         {
           onBack: () => {
+            this.tournamentConfirmState = 'none';
             this.screen = 'setup';
             this.render();
           },
-          onOpenSettings: () => this.openSettingsScreen(false),
+          onOpenSettings: () => {
+            this.tournamentConfirmState = 'none';
+            this.openSettingsScreen(false);
+          },
           onSelectSize: (size) => {
+            this.tournamentConfirmState = 'none';
             this.tournamentDraftSize = size;
             this.render();
           },
-          onStartTournament: () => this.startNewTournament(),
+          onStartTournament: () => {
+            if (
+              this.activeTournament &&
+              this.activeTournament.status !== 'completed' &&
+              this.tournamentConfirmState !== 'overwrite'
+            ) {
+              this.tournamentConfirmState = 'overwrite';
+              this.render();
+              return;
+            }
+            this.startNewTournament();
+          },
           onContinueTournament: () => this.openTournamentScreen(),
-          onDiscardTournament: () => this.discardActiveTournament(),
+          onDiscardTournament: () => {
+            if (this.activeTournament && this.tournamentConfirmState !== 'discard') {
+              this.tournamentConfirmState = 'discard';
+              this.render();
+              return;
+            }
+            this.discardActiveTournament();
+          },
+          onCancelConfirm: () => {
+            this.tournamentConfirmState = 'none';
+            this.render();
+          },
         },
+        this.tournamentConfirmState,
       );
     } else if (this.screen === 'settings') {
       renderSettingsView(this.screenRoot, this.config, this.settings, pwaState, {
@@ -3074,6 +3229,7 @@ export class GameController {
         onUpdateConfig: (patch) => {
           this.config = { ...this.config, ...patch, playerCount: 2 };
           this.quickMatchTargetScore = this.config.targetScore;
+          this.quickMatchWithFlor = this.config.withFlor;
           this.persistPreferences();
           this.render();
         },
@@ -3280,6 +3436,8 @@ export class GameController {
           onAction: (action) => this.dispatchAction(action),
           onPlayCardDrag: (action) => this.dispatchAction(action, { wasDragged: true }),
           onOpenMazoConfirm: () => this.openModal('mazo_confirm'),
+          onRequestMazo: () => this.handleRequestMazo(),
+          onAdvanceHandFromFelt: () => this.handleAdvanceHandFromFelt(),
           onToggleMute: () => this.toggleSound(),
           onOpenHelp: () => this.openModal('help'),
           onOpenSettings: () => this.openModal('settings'),
@@ -3297,6 +3455,7 @@ export class GameController {
         tutorialCoach,
         showdownBanner,
         this.buildTeamTableUiState(),
+        this.mazoConfirmArmed,
       );
       runPostRenderAnimations(this.screenRoot, preRects, cue);
       this.pendingAnimHints = {

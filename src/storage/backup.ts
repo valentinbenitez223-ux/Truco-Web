@@ -3,6 +3,7 @@ import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/index.j
 import { DifficultyId } from '../ai/types.js';
 import { LeagueState, TournamentState } from '../competition/types.js';
 import {
+  hasUnsafeObjectKey,
   isValidTournamentState,
   migrateLeagueState,
 } from './competition-storage.js';
@@ -28,7 +29,14 @@ import {
 } from './types.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  return !hasUnsafeObjectKey(value as Record<string, unknown>);
 }
 
 function isNonNegSafeInt(value: unknown): value is number {

@@ -202,7 +202,7 @@ export function getVisibleActionButtons(legalActions: readonly Action[]): Action
           action,
           label: 'Al resto',
           ariaLabel: 'Cantar Contraflor al resto',
-          shortcut: 'F',
+          shortcut: 'A',
           variant: 'flor',
           order: 22,
         });

@@ -18,8 +18,30 @@ import {
 } from '../competition/index.js';
 import { TrucoStorageAdapter } from './db.js';
 
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function hasUnsafeObjectKey(record: Record<string, unknown>): boolean {
+  for (const key of Object.getOwnPropertyNames(record)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSafeKeyToken(token: string): boolean {
+  return token.length > 0 && !FORBIDDEN_OBJECT_KEYS.has(token);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  return !hasUnsafeObjectKey(value as Record<string, unknown>);
 }
 
 function isNonNegSafeInt(value: unknown): value is number {
@@ -33,6 +55,7 @@ function isValidLeagueParticipant(raw: unknown): raw is LeagueParticipant {
   if (
     typeof raw.playerId !== 'string' ||
     raw.playerId.trim().length === 0 ||
+    !isSafeKeyToken(raw.playerId.trim()) ||
     typeof raw.isHuman !== 'boolean' ||
     typeof raw.displayName !== 'string' ||
     raw.displayName.trim().length === 0
@@ -88,14 +111,18 @@ export function isValidH2HMap(raw: unknown): raw is H2HMap {
   if (!isRecord(raw)) {
     return false;
   }
-  for (const [key, val] of Object.entries(raw)) {
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (!isSafeKeyToken(key)) {
+      return false;
+    }
+    const val = raw[key];
     const sep = key.indexOf('|');
     if (sep <= 0 || sep >= key.length - 1) {
       return false;
     }
     const idA = key.slice(0, sep);
     const idB = key.slice(sep + 1);
-    if (idA >= idB) {
+    if (!isSafeKeyToken(idA) || !isSafeKeyToken(idB) || idA >= idB) {
       return false;
     }
     if (!isRecord(val) || !isNonNegSafeInt(val.a) || !isNonNegSafeInt(val.b)) {
@@ -112,8 +139,12 @@ function isValidLastOpponentMap(raw: unknown): raw is Readonly<Record<string, st
   if (!isRecord(raw)) {
     return false;
   }
-  for (const val of Object.values(raw)) {
-    if (typeof val !== 'string' || val.trim().length === 0) {
+  for (const key of Object.getOwnPropertyNames(raw)) {
+    if (!isSafeKeyToken(key)) {
+      return false;
+    }
+    const val = raw[key];
+    if (typeof val !== 'string' || val.trim().length === 0 || !isSafeKeyToken(val.trim())) {
       return false;
     }
   }
@@ -213,7 +244,7 @@ export function migrateLeagueState(
       schemaVersion: COMPETITION_SCHEMA_VERSION,
       playerId: p.playerId,
       isHuman: false,
-      displayName: seed ? seed.name : p.displayName,
+      displayName: seed ? seed.name : sanitizeDisplayName(p.displayName),
       botConfig: seed
         ? { difficulty: seed.difficulty, personality: seed.personality }
         : p.botConfig,
@@ -248,17 +279,35 @@ export function migrateLeagueState(
 
   const cleanH2h: Record<string, H2HRecord> = {};
   if (raw.h2h !== undefined) {
-    for (const [k, v] of Object.entries(raw.h2h as H2HMap)) {
-      cleanH2h[k] = { a: v.a, b: v.b };
+    const rawH2h = raw.h2h as H2HMap;
+    for (const k of Object.getOwnPropertyNames(rawH2h)) {
+      if (!isSafeKeyToken(k)) {
+        return null;
+      }
+      const v = rawH2h[k]!;
+      Object.defineProperty(cleanH2h, k, {
+        value: { a: v.a, b: v.b },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
 
   const cleanLastOpp: Record<string, string> = {};
   if (raw.lastOpponentByPlayerId !== undefined) {
-    for (const [k, v] of Object.entries(
-      raw.lastOpponentByPlayerId as Readonly<Record<string, string>>,
-    )) {
-      cleanLastOpp[k] = v;
+    const rawLastOpp = raw.lastOpponentByPlayerId as Readonly<Record<string, string>>;
+    for (const k of Object.getOwnPropertyNames(rawLastOpp)) {
+      if (!isSafeKeyToken(k)) {
+        return null;
+      }
+      const v = rawLastOpp[k]!;
+      Object.defineProperty(cleanLastOpp, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
 

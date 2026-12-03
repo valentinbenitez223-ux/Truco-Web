@@ -756,7 +756,10 @@ export function hydrateParticipantDisplayName(
 }
 
 export function sanitizeDisplayName(raw: string): string {
-  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  const collapsed = raw
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
   if (collapsed.length === 0) {
     return 'Vos';
   }

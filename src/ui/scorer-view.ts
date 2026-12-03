@@ -37,7 +37,10 @@ function escapeHtml(text: string): string {
 }
 
 export function sanitizeScorerTeamName(raw: string, fallback: string): string {
-  const clean = raw.trim().replace(/\s+/g, ' ');
+  const clean = raw
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
   return clean.length > 0 ? clean.slice(0, 16) : fallback;
 }
 

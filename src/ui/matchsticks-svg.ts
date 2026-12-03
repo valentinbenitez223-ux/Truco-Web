@@ -140,7 +140,24 @@ export function renderScoreboardPanel(
 }
 
 /**
- * Formats the compact top-bar score label (e.g. "Vos 18 · IA 14 — 3 buenas").
+ * Formats an individual team score in compact Criollo notation (`14M` for malas, `3B` for buenas).
+ */
+export function formatCriolloTeamScore(score: number, targetScore: 15 | 30): string {
+  if (targetScore === 15) {
+    return `${score}`;
+  }
+  return score < 15 ? `${score}M` : `${score - 15}B`;
+}
+
+/**
+ * Renders a compact inline phosphor-matchstick icon for the top-bar score pill button.
+ */
+export function renderMiniMatchstickIconSvg(): string {
+  return `<svg class="score-pill-match-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><line x1="3.2" y1="13.2" x2="10.2" y2="4.2" stroke="var(--matchstick-wood)" stroke-width="2" stroke-linecap="round"/><circle cx="10.9" cy="3.3" r="1.8" fill="var(--matchstick-tip)"/><line x1="6.6" y1="13.6" x2="12.8" y2="5.6" stroke="var(--matchstick-wood-dark)" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.4" cy="4.8" r="1.6" fill="var(--matchstick-tip)"/></svg>`;
+}
+
+/**
+ * Formats the compact top-bar score label (e.g. "Vos 14M · IA 3B").
  */
 export function formatCompactScoreText(
   teams: readonly [TeamState, TeamState],
@@ -149,23 +166,23 @@ export function formatCompactScoreText(
 ): string {
   const you = teams[0].score;
   const bot = teams[1].score;
-  const base = `${teamNames[0]} ${you} · ${teamNames[1]} ${bot}`;
   if (targetScore === 15) {
-    return `${base} / 15`;
+    return `${teamNames[0]} ${you} · ${teamNames[1]} ${bot} / 15`;
   }
-  const maxScore = Math.max(you, bot);
-  if (maxScore >= 15) {
-    return `${base} — ${maxScore - 15} buenas`;
-  }
-  return `${base} — malas`;
+  return `${teamNames[0]} ${formatCriolloTeamScore(you, 30)} · ${teamNames[1]} ${formatCriolloTeamScore(bot, 30)}`;
 }
 
 /**
- * Formats ultra-compact score label for narrow viewports (< 400px).
+ * Formats ultra-compact score label for narrow viewports (< 420px) without truncation at 360px.
  */
 export function formatUltraCompactScoreText(
   teams: readonly [TeamState, TeamState],
   teamNames: readonly [string, string] = ['Vos', 'IA'],
+  targetScore: 15 | 30 = 30,
 ): string {
-  return `${teamNames[0]} ${teams[0].score} · ${teamNames[1]} ${teams[1].score}`;
+  const shortA = teamNames[0] === 'Nosotros' ? 'Nos' : teamNames[0];
+  const shortB = teamNames[1] === 'Ellos' ? 'Ell' : teamNames[1];
+  const you = formatCriolloTeamScore(teams[0].score, targetScore);
+  const bot = formatCriolloTeamScore(teams[1].score, targetScore);
+  return targetScore === 15 ? `${shortA} ${you} · ${shortB} ${bot} /15` : `${shortA} ${you} · ${shortB} ${bot}`;
 }

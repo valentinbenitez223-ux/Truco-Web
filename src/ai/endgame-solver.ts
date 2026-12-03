@@ -1,5 +1,6 @@
 import {
   Action,
+  Card,
   getDeclinedTrucoPoints,
   getHandStake,
   getTrucoStrength,
@@ -24,6 +25,7 @@ export interface EndgameSolverOptions {
   readonly useBlockers?: boolean;
   readonly useEvTraps?: boolean;
   readonly useSituationalModel?: boolean;
+  readonly extraDeadCards?: readonly Card[];
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -77,7 +79,7 @@ export function solveThirdTrickExact(
 
   const useBlockers = options?.useBlockers === true;
   const useSituational = options?.useSituationalModel === true;
-  const blockerCtx = useBlockers ? computeBlockerContext(obs) : null;
+  const blockerCtx = useBlockers ? computeBlockerContext(obs, options?.extraDeadCards) : null;
   const pubEff = blockerCtx
     ? buildEffectiveStrengthLookup(blockerCtx.publicSeenLo, blockerCtx.publicSeenHi)
     : null;
@@ -322,7 +324,7 @@ export function solveSecondTrickExact(
   const useSituational = options?.useSituationalModel === true;
   const exactCap = options?.maxExactTrick2Hands ?? 180;
   const repCap = options?.representativeTrick2Hands ?? 120;
-  const blockerCtx = useBlockers ? computeBlockerContext(obs) : null;
+  const blockerCtx = useBlockers ? computeBlockerContext(obs, options?.extraDeadCards) : null;
   const pubEff = blockerCtx
     ? buildEffectiveStrengthLookup(blockerCtx.publicSeenLo, blockerCtx.publicSeenHi)
     : null;

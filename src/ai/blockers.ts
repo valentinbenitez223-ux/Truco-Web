@@ -1,4 +1,4 @@
-import { PlayerObservation } from '../engine/index.js';
+import { Card, PlayerObservation } from '../engine/index.js';
 import {
   CARD_HI_BIT,
   CARD_LO_BIT,
@@ -30,27 +30,39 @@ function clamp(v: number, min: number, max: number): number {
  * Strictly separates publicly visible table cards (`publicSeen`) from private `myHand`
  * (`mySeen`) so opponent perception modeling never leaks private cards.
  */
-export function computeBlockerContext(obs: PlayerObservation): BlockerContext {
+export function computeBlockerContext(
+  obs: PlayerObservation,
+  extraDeadCards?: readonly Card[],
+): BlockerContext {
   let publicSeenLo = 0;
   let publicSeenHi = 0;
   let deadTopBravas = 0;
   let deadThrees = 0;
 
+  const markPublicCard = (card: Card): void => {
+    const idx = cardIdToIndex(card.id);
+    const lo = CARD_LO_BIT[idx]!;
+    const hi = CARD_HI_BIT[idx]!;
+    if (((publicSeenLo & lo) >>> 0) === 0 && (publicSeenHi & hi) === 0) {
+      publicSeenLo = (publicSeenLo | lo) >>> 0;
+      publicSeenHi |= hi;
+      const str = CARD_STRENGTH[idx]!;
+      if (str >= 11) {
+        deadTopBravas += 1;
+      } else if (str === 10) {
+        deadThrees += 1;
+      }
+    }
+  };
+
   for (const seat of obs.seats) {
     for (const card of seat.cardsPlayed) {
-      const idx = cardIdToIndex(card.id);
-      const lo = CARD_LO_BIT[idx]!;
-      const hi = CARD_HI_BIT[idx]!;
-      if (((publicSeenLo & lo) >>> 0) === 0 && (publicSeenHi & hi) === 0) {
-        publicSeenLo = (publicSeenLo | lo) >>> 0;
-        publicSeenHi |= hi;
-        const str = CARD_STRENGTH[idx]!;
-        if (str >= 11) {
-          deadTopBravas += 1;
-        } else if (str === 10) {
-          deadThrees += 1;
-        }
-      }
+      markPublicCard(card);
+    }
+  }
+  if (extraDeadCards) {
+    for (const card of extraDeadCards) {
+      markPublicCard(card);
     }
   }
 

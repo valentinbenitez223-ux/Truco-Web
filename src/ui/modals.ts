@@ -1,6 +1,8 @@
 import {
   DEFAULT_RULES_CONFIG,
   FaltaEnvidoMode,
+  getDeclinedTrucoPoints,
+  getHandStake,
   PlayerObservation,
   RulesConfig,
   Suit,
@@ -59,6 +61,7 @@ export interface ModalCallbacks {
   readonly onClose: () => void;
   readonly onChangeDifficulty?: (difficulty: DifficultyId) => void;
   readonly onChangeQuickTarget?: (targetScore: 15 | 30) => void;
+  readonly onChangeQuickWithFlor?: (withFlor: boolean) => void;
   readonly onChangeQuickPlayerCount?: (playerCount: 2 | 4 | 6) => void;
   readonly onStartQuickMatch?: () => void;
   readonly onOpenSettingsFromQuick?: () => void;
@@ -137,7 +140,7 @@ function renderHelpBody(): string {
           <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Jugar carta</div>
           <div><kbd>E</kbd> Envido</div>
           <div><kbd>R</kbd> Real Envido</div>
-          <div><kbd>F</kbd> Falta / Al resto</div>
+          <div><kbd>F</kbd> Falta Envido · <kbd>A</kbd> Al resto</div>
           <div><kbd>L</kbd> Flor</div>
           <div><kbd>C</kbd> Contraflor</div>
           <div><kbd>T</kbd> Truco / Retruco / Vale 4</div>
@@ -422,7 +425,7 @@ function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEnt
       ? handLogs
           .slice(-10)
           .reverse()
-          .map((e) => `<li class="log-item tone-${e.tone}">${e.text}</li>`)
+          .map((e) => `<li class="log-item tone-${e.tone}">${escapeHtml(e.text)}</li>`)
           .join('')
       : '<li class="log-item tone-neutral">Sin eventos todavía en esta mano.</li>';
 
@@ -437,11 +440,77 @@ function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEnt
   `;
 }
 
+function hasUndeclaredOwnFlor(obs: PlayerObservation): boolean {
+  if (!obs.config.withFlor || obs.trickIndex !== 0) {
+    return false;
+  }
+  const mySeat = obs.seats[0];
+  if (!mySeat || mySeat.hasDeclaredFlor) {
+    return false;
+  }
+  const allCards = [...obs.myHand, ...mySeat.cardsPlayed];
+  return (
+    allCards.length === 3 &&
+    allCards[0]!.suit === allCards[1]!.suit &&
+    allCards[1]!.suit === allCards[2]!.suit
+  );
+}
+
+export function getMazoAwardPoints(obs: PlayerObservation): number {
+  if (obs.phase === 'AWAITING_TRUCO_RESPONSE') {
+    return getDeclinedTrucoPoints(obs.truco.pendingLevel ?? 1);
+  }
+  const extraFirstTrick =
+    obs.trickIndex === 0 &&
+    obs.config.mazoPrimeraValeDos &&
+    obs.envido.status === 'OPEN' &&
+    obs.flor.status !== 'RESOLVED'
+      ? 1
+      : 0;
+  return getHandStake(obs.truco.level) + extraFirstTrick;
+}
+
+/**
+ * Returns true iff folding to Mazo requires an explicit confirmation modal:
+ * 1) 1st trick worth 2 pts (Envido still open),
+ * 2) player holds own undeclared Flor in trick 0, or
+ * 3) folding awards enough points for the rival to reach targetScore and win the match.
+ */
+export function isCriticalMazo(obs: PlayerObservation): boolean {
+  const twoPtsFirstTrick =
+    obs.phase === 'PLAYING' &&
+    obs.trickIndex === 0 &&
+    obs.config.mazoPrimeraValeDos &&
+    obs.envido.status === 'OPEN' &&
+    obs.flor.status !== 'RESOLVED';
+  if (twoPtsFirstTrick) {
+    return true;
+  }
+  if (hasUndeclaredOwnFlor(obs)) {
+    return true;
+  }
+  const mazoPts = getMazoAwardPoints(obs);
+  const priorPicaTeam1 =
+    obs.handMode === 'PICA_PICA' && obs.picaPica
+      ? obs.picaPica.summaries.reduce((acc, s) => acc + (s.completed ? s.pointsTeam1 : 0), 0)
+      : 0;
+  return obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
+}
+
 function renderMazoConfirmBody(obs: PlayerObservation): string {
-  const info =
-    obs.trickIndex === 0 && obs.config.mazoPrimeraValeDos && obs.envido.status === 'OPEN'
-      ? 'En 1.ª baza sin Envido cerrado el mazo entrega 2 puntos.'
-      : 'Entregás la mano actual al rival.';
+  const mazoPts = getMazoAwardPoints(obs);
+  const priorPicaTeam1 =
+    obs.handMode === 'PICA_PICA' && obs.picaPica
+      ? obs.picaPica.summaries.reduce((acc, s) => acc + (s.completed ? s.pointsTeam1 : 0), 0)
+      : 0;
+  const definesMatch = obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
+  const info = definesMatch
+    ? `Si te vas al mazo ahora (+${mazoPts} pt${mazoPts === 1 ? '' : 's'}), el rival alcanza ${obs.config.targetScore} puntos y gana el partido.`
+    : hasUndeclaredOwnFlor(obs)
+      ? 'Tenés Flor propia sin declarar en esta mano. Si te vas al mazo perderás esos puntos.'
+      : obs.trickIndex === 0 && obs.config.mazoPrimeraValeDos && obs.envido.status === 'OPEN'
+        ? 'En 1.ª baza sin Envido cerrado el mazo entrega 2 puntos.'
+        : 'Entregás la mano actual al rival.';
 
   return `
     <div class="mazo-confirm-body">
@@ -459,6 +528,7 @@ function renderQuickMatchModalBody(
   config: RulesConfig,
   quickTargetScore: 15 | 30,
   quickPlayerCount: 2 | 4 | 6 = 2,
+  quickWithFlor: boolean = config.withFlor,
 ): string {
   const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
     const spec = DIFFICULTY_SPECS[id];
@@ -508,29 +578,49 @@ function renderQuickMatchModalBody(
         <p class="quick-modal-diff-desc" data-testid="difficulty-desc">${activeDiffSpec.description}</p>
       </div>
 
-      <fieldset class="setup-field">
-        <legend>Puntaje</legend>
-        <div class="segmented" role="group" aria-label="Puntaje de Partida Rápida">
-          <button
-            type="button"
-            class="seg-btn ${quickTargetScore === 15 ? 'is-selected' : ''}"
-            data-testid="target-15"
-            aria-label="15 puntos"
-            aria-pressed="${quickTargetScore === 15 ? 'true' : 'false'}"
-          >15</button>
-          <button
-            type="button"
-            class="seg-btn ${quickTargetScore === 30 ? 'is-selected' : ''}"
-            data-testid="target-30"
-            aria-label="30 puntos"
-            aria-pressed="${quickTargetScore === 30 ? 'true' : 'false'}"
-          >30</button>
-        </div>
-      </fieldset>
+      <div class="quick-dual-fields">
+        <fieldset class="setup-field">
+          <legend>Puntaje</legend>
+          <div class="segmented" role="group" aria-label="Puntaje de Partida Rápida">
+            <button
+              type="button"
+              class="seg-btn ${quickTargetScore === 15 ? 'is-selected' : ''}"
+              data-testid="target-15"
+              aria-label="15 puntos"
+              aria-pressed="${quickTargetScore === 15 ? 'true' : 'false'}"
+            >15</button>
+            <button
+              type="button"
+              class="seg-btn ${quickTargetScore === 30 ? 'is-selected' : ''}"
+              data-testid="target-30"
+              aria-label="30 puntos"
+              aria-pressed="${quickTargetScore === 30 ? 'true' : 'false'}"
+            >30</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="setup-field">
+          <legend>Flor</legend>
+          <div class="segmented" role="group" aria-label="Modo de Flor en Partida Rápida">
+            <button
+              type="button"
+              class="seg-btn ${!quickWithFlor ? 'is-selected' : ''}"
+              data-testid="quick-flor-off"
+              aria-pressed="${!quickWithFlor ? 'true' : 'false'}"
+            >Sin Flor</button>
+            <button
+              type="button"
+              class="seg-btn ${quickWithFlor ? 'is-selected' : ''}"
+              data-testid="quick-flor-on"
+              aria-pressed="${quickWithFlor ? 'true' : 'false'}"
+            >Con Flor</button>
+          </div>
+        </fieldset>
+      </div>
 
       <div class="quick-modal-inherited">
         <span class="quick-inherited-text" data-testid="quick-inherited-rules">
-          ${config.withFlor ? 'Con Flor' : 'Sin Flor'} · Personalidad: ${persLabel}
+          ${quickWithFlor ? 'Con Flor' : 'Sin Flor'} · Personalidad: ${persLabel}
         </span>
         <button
           type="button"
@@ -820,6 +910,7 @@ export function renderModal(
   league?: LeagueState,
   profileStack: readonly string[] = [],
   quickPlayerCount: 2 | 4 | 6 = 2,
+  quickWithFlor: boolean = config.withFlor,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -834,7 +925,13 @@ export function renderModal(
   switch (modal) {
     case 'quick_match':
       title = 'Partida Rápida';
-      body = renderQuickMatchModalBody(settings, config, quickTargetScore, quickPlayerCount);
+      body = renderQuickMatchModalBody(
+        settings,
+        config,
+        quickTargetScore,
+        quickPlayerCount,
+        quickWithFlor,
+      );
       sizeClass = 'modal-sm';
       break;
     case 'player_profile': {
@@ -941,6 +1038,12 @@ export function renderModal(
     });
     container.querySelector('[data-testid="target-30"]')?.addEventListener('click', () => {
       callbacks.onChangeQuickTarget?.(30);
+    });
+    container.querySelector('[data-testid="quick-flor-off"]')?.addEventListener('click', () => {
+      callbacks.onChangeQuickWithFlor?.(false);
+    });
+    container.querySelector('[data-testid="quick-flor-on"]')?.addEventListener('click', () => {
+      callbacks.onChangeQuickWithFlor?.(true);
     });
     container.querySelector('[data-testid="quick-open-settings-btn"]')?.addEventListener('click', () => {
       callbacks.onOpenSettingsFromQuick?.();

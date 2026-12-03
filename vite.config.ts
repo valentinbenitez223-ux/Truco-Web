@@ -24,8 +24,8 @@ export default defineConfig({
         lang: 'es-AR',
         display: 'standalone',
         orientation: 'any',
-        theme_color: '#0c171a',
-        background_color: '#081012',
+        theme_color: '#130e0c',
+        background_color: '#0c0705',
         icons: [
           {
             src: '/icons/icon-192.png',

@@ -294,11 +294,10 @@ function runKineticCallout(
     return;
   }
 
-  layer.innerHTML = `<div class="kinetic-callout tone-${callout.tone} ${callout.heavy ? 'is-heavy' : ''}">${callout.text}</div>`;
-  const pill = layer.firstElementChild as HTMLElement | null;
-  if (!pill) {
-    return;
-  }
+  const pill = document.createElement('div');
+  pill.className = `kinetic-callout tone-${callout.tone}${callout.heavy ? ' is-heavy' : ''}`;
+  pill.textContent = callout.text;
+  layer.replaceChildren(pill);
 
   if (reduced) {
     animateElement(

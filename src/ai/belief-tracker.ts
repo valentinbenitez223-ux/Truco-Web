@@ -1,4 +1,4 @@
-import { PlayerObservation, SeatId } from '../engine/index.js';
+import { Card, PlayerObservation, SeatId } from '../engine/index.js';
 import {
   CARD_HI_BIT,
   CARD_LO_BIT,
@@ -22,6 +22,7 @@ export interface BeliefBuildOptions {
   readonly estimatedOppLateTrucoBluffRate?: number;
   readonly applySoftConstraints: boolean;
   readonly deepInference?: boolean;
+  readonly extraDeadCards?: readonly Card[];
 }
 
 export interface RepresentativeHandSlice {
@@ -400,6 +401,13 @@ export function buildBeliefDistribution(
       continue;
     }
     for (const card of seat.cardsPlayed) {
+      const idx = cardIdToIndex(card.id);
+      exclLo = (exclLo | CARD_LO_BIT[idx]!) >>> 0;
+      exclHi = exclHi | CARD_HI_BIT[idx]!;
+    }
+  }
+  if (options.extraDeadCards) {
+    for (const card of options.extraDeadCards) {
       const idx = cardIdToIndex(card.id);
       exclLo = (exclLo | CARD_LO_BIT[idx]!) >>> 0;
       exclHi = exclHi | CARD_HI_BIT[idx]!;
