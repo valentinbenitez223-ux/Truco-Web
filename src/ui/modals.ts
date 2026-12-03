@@ -12,6 +12,7 @@ import {
   DIFFICULTY_SPECS,
   getDifficultySpec,
   getPersonalitySpec,
+  PERSONALITY_ORDER,
   PERSONALITY_SPECS,
 } from '../ai/index.js';
 import { BotSpeed, DifficultyId } from '../ai/types.js';
@@ -32,7 +33,13 @@ import { renderSuitIconSvg } from './card-svg.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { renderIosInstallGuideBody } from './pwa-ui.js';
 import { renderStatsBody } from './stats-modal.js';
-import { ActiveModal, BackupFeedback, EventLogEntry, UiSettings } from './types.js';
+import {
+  ActiveModal,
+  BackupFeedback,
+  EventLogEntry,
+  QuickPersonalityMode,
+  UiSettings,
+} from './types.js';
 
 interface HierarchyRow {
   readonly tier: number;
@@ -63,6 +70,7 @@ export interface ModalCallbacks {
   readonly onChangeQuickTarget?: (targetScore: 15 | 30) => void;
   readonly onChangeQuickWithFlor?: (withFlor: boolean) => void;
   readonly onChangeQuickPlayerCount?: (playerCount: 2 | 4 | 6) => void;
+  readonly onChangeQuickPersonality?: (mode: QuickPersonalityMode) => void;
   readonly onStartQuickMatch?: () => void;
   readonly onOpenSettingsFromQuick?: () => void;
   readonly onToggleHighContrast: () => void;
@@ -416,25 +424,68 @@ export function renderSettingsBody(
   `;
 }
 
+function extractScoreBadge(text: string): { label: string; teamClass: 'is-us' | 'is-them' } | null {
+  const paraMatch = text.match(/\+(\d+)\s+para\s+(Vos|IA|Nosotros|Ellos)/i);
+  if (paraMatch) {
+    const pts = paraMatch[1]!;
+    const rawActor = paraMatch[2]!;
+    const isUs = /^vos|nosotros$/i.test(rawActor);
+    const shortActor = /^nosotros$/i.test(rawActor)
+      ? 'Nos'
+      : /^ellos$/i.test(rawActor)
+        ? 'Ellos'
+        : /^ia$/i.test(rawActor)
+          ? 'IA'
+          : 'Vos';
+    return { label: `+${pts} ${shortActor}`, teamClass: isUs ? 'is-us' : 'is-them' };
+  }
+
+  const ganoMatch = text.match(/gan[óo]\s+(Vos|IA|Nosotros|Ellos)\s*\(\+(\d+)\)/i);
+  if (ganoMatch) {
+    const rawActor = ganoMatch[1]!;
+    const pts = ganoMatch[2]!;
+    const isUs = /^vos|nosotros$/i.test(rawActor);
+    const shortActor = /^nosotros$/i.test(rawActor)
+      ? 'Nos'
+      : /^ellos$/i.test(rawActor)
+        ? 'Ellos'
+        : /^ia$/i.test(rawActor)
+          ? 'IA'
+          : 'Vos';
+    return { label: `+${pts} ${shortActor}`, teamClass: isUs ? 'is-us' : 'is-them' };
+  }
+
+  return null;
+}
+
 function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEntry[]): string {
-  const handLogs = logs.filter((entry) => entry.handNumber === obs.handNumber);
+  const recentLogs = logs.length > 0 ? logs.slice(-16).reverse() : [];
   const teamNames: readonly [string, string] =
     obs.config.playerCount > 2 ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
   const logHtml =
-    handLogs.length > 0
-      ? handLogs
-          .slice(-10)
-          .reverse()
-          .map((e) => `<li class="log-item tone-${e.tone}">${escapeHtml(e.text)}</li>`)
+    recentLogs.length > 0
+      ? recentLogs
+          .map((e) => {
+            const badge = extractScoreBadge(e.text);
+            const badgeHtml = badge
+              ? `<span class="log-pts-badge ${badge.teamClass}">${escapeHtml(badge.label)}</span>`
+              : '';
+            return `<li class="log-item scoreboard-log-item tone-${e.tone}"><span class="log-item-text">${escapeHtml(e.text)}</span>${badgeHtml}</li>`;
+          })
           .join('')
       : '<li class="log-item tone-neutral">Sin eventos todavía en esta mano.</li>';
 
   return `
     <div class="scoreboard-modal-body">
-      ${renderScoreboardPanel(obs.teams, obs.config.targetScore, undefined, teamNames)}
-      <div class="hand-log-block">
-        <h3>Mano ${obs.handNumber}</h3>
-        <ul class="hand-log-list">${logHtml}</ul>
+      <div class="scoreboard-wells-wrap">
+        ${renderScoreboardPanel(obs.teams, obs.config.targetScore, undefined, teamNames)}
+      </div>
+      <div class="hand-log-block scoreboard-history-block">
+        <div class="scoreboard-history-head">
+          <h3>Historial reciente</h3>
+          <span class="scoreboard-hand-chip">Mano ${obs.handNumber}</span>
+        </div>
+        <ul class="hand-log-list scoreboard-log-list">${logHtml}</ul>
       </div>
     </div>
   `;
@@ -530,21 +581,56 @@ function renderQuickMatchModalBody(
   quickPlayerCount: 2 | 4 | 6 = 2,
   quickWithFlor: boolean = config.withFlor,
 ): string {
-  const difficultyOptions = DIFFICULTY_ORDER.map((id) => {
-    const spec = DIFFICULTY_SPECS[id];
-    return `<option value="${id}" ${settings.difficulty === id ? 'selected' : ''}>${spec.name}</option>`;
-  }).join('');
   const activeDiffSpec = DIFFICULTY_SPECS[settings.difficulty];
   const persLabel =
     settings.quickPersonality === 'aleatoria'
       ? 'Aleatoria'
       : getPersonalitySpec(settings.quickPersonality).name;
+  const modeLabel =
+    quickPlayerCount === 6 ? '3 vs 3' : quickPlayerCount === 4 ? '2 vs 2' : '1 vs 1';
+
+  const difficultyButtonsHtml = DIFFICULTY_ORDER.map((id) => {
+    const spec = DIFFICULTY_SPECS[id];
+    const selected = settings.difficulty === id;
+    return `
+      <button
+        type="button"
+        class="quick-touch-chip quick-diff-btn ${selected ? 'is-selected' : ''}"
+        data-testid="difficulty-${id}"
+        data-difficulty-id="${id}"
+        aria-pressed="${selected ? 'true' : 'false'}"
+      >${escapeHtml(spec.name)}</button>
+    `;
+  }).join('');
+
+  const personalityModes: readonly { readonly id: QuickPersonalityMode; readonly label: string }[] = [
+    { id: 'aleatoria', label: 'Aleatoria' },
+    ...PERSONALITY_ORDER.map((id) => ({
+      id,
+      label: PERSONALITY_SPECS[id].name,
+    })),
+  ];
+
+  const personalityChipsHtml = personalityModes
+    .map((item) => {
+      const selected = settings.quickPersonality === item.id;
+      return `
+        <button
+          type="button"
+          class="quick-touch-chip quick-pers-chip ${selected ? 'is-selected' : ''}"
+          data-testid="quick-personality-${item.id}"
+          data-quick-personality="${item.id}"
+          aria-pressed="${selected ? 'true' : 'false'}"
+        >${escapeHtml(item.label)}</button>
+      `;
+    })
+    .join('');
 
   return `
     <div class="quick-modal-body" data-testid="quick-match-modal-body">
-      <fieldset class="setup-field">
-        <legend>Modalidad</legend>
-        <div class="segmented" role="group" aria-label="Modalidad de Partida Rápida">
+      <fieldset class="setup-field quick-section">
+        <legend>Modo de juego</legend>
+        <div class="segmented quick-mode-row" role="group" aria-label="Modo de juego de Partida Rápida">
           <button
             type="button"
             class="seg-btn ${quickPlayerCount === 2 ? 'is-selected' : ''}"
@@ -566,20 +652,8 @@ function renderQuickMatchModalBody(
         </div>
       </fieldset>
 
-      <div class="setup-field">
-        <label for="quick-difficulty-select">Dificultad</label>
-        <select
-          id="quick-difficulty-select"
-          class="setup-select"
-          data-testid="difficulty-select"
-        >
-          ${difficultyOptions}
-        </select>
-        <p class="quick-modal-diff-desc" data-testid="difficulty-desc">${activeDiffSpec.description}</p>
-      </div>
-
       <div class="quick-dual-fields">
-        <fieldset class="setup-field">
+        <fieldset class="setup-field quick-section">
           <legend>Puntaje</legend>
           <div class="segmented" role="group" aria-label="Puntaje de Partida Rápida">
             <button
@@ -599,28 +673,55 @@ function renderQuickMatchModalBody(
           </div>
         </fieldset>
 
-        <fieldset class="setup-field">
+        <fieldset class="setup-field quick-section">
           <legend>Flor</legend>
           <div class="segmented" role="group" aria-label="Modo de Flor en Partida Rápida">
             <button
               type="button"
               class="seg-btn ${!quickWithFlor ? 'is-selected' : ''}"
               data-testid="quick-flor-off"
+              aria-label="Sin Flor"
               aria-pressed="${!quickWithFlor ? 'true' : 'false'}"
-            >Sin Flor</button>
+            >Sin</button>
             <button
               type="button"
               class="seg-btn ${quickWithFlor ? 'is-selected' : ''}"
               data-testid="quick-flor-on"
+              aria-label="Con Flor"
               aria-pressed="${quickWithFlor ? 'true' : 'false'}"
-            >Con Flor</button>
+            >Con</button>
           </div>
         </fieldset>
       </div>
 
+      <fieldset class="setup-field quick-section">
+        <legend>Nivel de la IA</legend>
+        <div
+          class="quick-diff-grid"
+          role="group"
+          aria-label="Nivel de la IA"
+          data-testid="difficulty-grid"
+        >
+          ${difficultyButtonsHtml}
+        </div>
+        <p class="quick-modal-diff-desc" data-testid="difficulty-desc">${escapeHtml(activeDiffSpec.description)}</p>
+      </fieldset>
+
+      <fieldset class="setup-field quick-section">
+        <legend>Estilo del rival</legend>
+        <div
+          class="quick-personality-chips"
+          role="group"
+          aria-label="Estilo del rival"
+          data-testid="quick-personality-grid"
+        >
+          ${personalityChipsHtml}
+        </div>
+      </fieldset>
+
       <div class="quick-modal-inherited">
         <span class="quick-inherited-text" data-testid="quick-inherited-rules">
-          ${quickWithFlor ? 'Con Flor' : 'Sin Flor'} · Personalidad: ${persLabel}
+          ${modeLabel} · ${quickTargetScore} pts · ${quickWithFlor ? 'Con Flor' : 'Sin Flor'} · ${escapeHtml(activeDiffSpec.name)} · Personalidad: ${escapeHtml(persLabel)}
         </span>
         <button
           type="button"
@@ -921,6 +1022,7 @@ export function renderModal(
   let body = '';
   let sizeClass = 'modal-md';
   let extraDialogClass = '';
+  let extraBackdropClass = '';
 
   switch (modal) {
     case 'quick_match':
@@ -932,7 +1034,8 @@ export function renderModal(
         quickPlayerCount,
         quickWithFlor,
       );
-      sizeClass = 'modal-sm';
+      sizeClass = 'modal-md';
+      extraDialogClass = 'is-quick-match-modal is-deco-modal art-deco-double';
       break;
     case 'player_profile': {
       title = 'Perfil de jugador';
@@ -962,6 +1065,8 @@ export function renderModal(
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
       body = obs ? renderScoreboardBody(obs, logs) : '';
+      extraBackdropClass = 'is-sheet-backdrop';
+      extraDialogClass = 'is-scoreboard-sheet is-deco-modal art-deco-double';
       break;
     case 'mazo_confirm':
       title = '¿Irte al mazo?';
@@ -984,9 +1089,13 @@ export function renderModal(
     modal === 'player_profile' && profileStack.length > 1
       ? '<button type="button" class="btn btn-secondary modal-back-btn" data-testid="profile-back-btn">← Anterior</button>'
       : '';
+  const sheetHandleHtml =
+    modal === 'scoreboard'
+      ? '<div class="sheet-handle-bar" aria-hidden="true"><span class="sheet-handle"></span></div>'
+      : '';
 
   container.innerHTML = `
-    <div class="modal-backdrop" data-testid="modal-backdrop">
+    <div class="modal-backdrop ${extraBackdropClass}" data-testid="modal-backdrop">
       <div
         class="modal-dialog ${sizeClass} ${extraDialogClass}"
         role="dialog"
@@ -994,6 +1103,7 @@ export function renderModal(
         aria-labelledby="modal-title"
         data-testid="modal-${modal}"
       >
+        ${sheetHandleHtml}
         <div class="modal-header ${backHeaderBtn ? 'has-back-btn' : ''}">
           ${backHeaderBtn}
           <h2 id="modal-title">${title}</h2>
@@ -1027,12 +1137,22 @@ export function renderModal(
     container.querySelector('[data-testid="mode-3v3"]')?.addEventListener('click', () => {
       callbacks.onChangeQuickPlayerCount?.(6);
     });
-    container
-      .querySelector<HTMLSelectElement>('[data-testid="difficulty-select"]')
-      ?.addEventListener('change', (e) => {
-        const val = (e.currentTarget as HTMLSelectElement).value as DifficultyId;
-        callbacks.onChangeDifficulty?.(val);
+    container.querySelectorAll<HTMLButtonElement>('[data-difficulty-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.difficultyId as DifficultyId | undefined;
+        if (val) {
+          callbacks.onChangeDifficulty?.(val);
+        }
       });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-quick-personality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.quickPersonality as QuickPersonalityMode | undefined;
+        if (val) {
+          callbacks.onChangeQuickPersonality?.(val);
+        }
+      });
+    });
     container.querySelector('[data-testid="target-15"]')?.addEventListener('click', () => {
       callbacks.onChangeQuickTarget?.(15);
     });

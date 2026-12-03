@@ -87,7 +87,7 @@ test.describe('E2E-04 & TC-21: PWA Offline-First y Actualización Segura (vite p
     // Start a 30-point match against Difícil (Baqueano, Bayesian + ISMCTS in Web Worker) while completely offline
     await page.getByTestId('menu-quick-btn').click();
     await page.getByTestId('target-30').click();
-    await page.getByTestId('difficulty-select').selectOption('dificil');
+    await page.getByTestId('difficulty-dificil').click();
     await page.getByTestId('quick-open-settings-btn').click();
     await page.getByTestId('speed-fast').click();
     await page.getByTestId('settings-back-btn').click();

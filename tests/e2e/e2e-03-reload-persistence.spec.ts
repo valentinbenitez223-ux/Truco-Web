@@ -280,12 +280,12 @@ test.describe('E2E-03: Estadísticas, Respaldo JSON y Preferencias persistidas',
     await page.getByTestId('settings-back-btn').click();
 
     await page.getByTestId('menu-quick-btn').click();
-    await page.getByTestId('difficulty-select').selectOption('dificil');
+    await page.getByTestId('difficulty-dificil').click();
     await page.getByTestId('modal-close-btn').click();
 
     await page.goto('/');
     await page.getByTestId('menu-quick-btn').click();
-    await expect(page.getByTestId('difficulty-select')).toHaveValue('dificil');
+    await expect(page.getByTestId('difficulty-dificil')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('modal-close-btn').click();
     await page.getByTestId('setup-settings-btn').click();
     await expect(page.getByTestId('toggle-high-contrast')).toHaveAttribute('aria-checked', 'true');

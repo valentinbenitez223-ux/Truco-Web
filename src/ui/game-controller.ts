@@ -3058,6 +3058,16 @@ export class GameController {
           this.quickMatchPlayerCount = playerCount;
           this.renderModalLayer();
         },
+        onChangeQuickPersonality: (mode) => {
+          writeQuickPersonalityPreference(mode);
+          this.settings = {
+            ...this.settings,
+            quickPersonality: mode,
+            personality: mode === 'aleatoria' ? this.settings.personality : mode,
+          };
+          this.persistPreferences();
+          this.renderModalLayer();
+        },
         onStartQuickMatch: () => this.startQuickMatch(true),
         onOpenSettingsFromQuick: () => this.openSettingsScreen(true),
         onToggleHighContrast: () => {

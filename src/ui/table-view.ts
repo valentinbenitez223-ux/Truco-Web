@@ -66,10 +66,12 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const signalsMediaCleanup = new WeakMap<HTMLElement, () => void>();
+
 function renderSpeakerIconSvg(soundEnabled: boolean): string {
   if (soundEnabled) {
     return `
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
         <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
         <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
@@ -77,10 +79,46 @@ function renderSpeakerIconSvg(soundEnabled: boolean): string {
     `;
   }
   return `
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
       <line x1="23" y1="9" x2="17" y2="15"></line>
       <line x1="17" y1="9" x2="23" y2="15"></line>
+    </svg>
+  `;
+}
+
+function renderScoreChevronSvg(): string {
+  return `
+    <svg class="score-pill-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9"></polyline>
+    </svg>
+  `;
+}
+
+function renderHelpIconSvg(): string {
+  return `
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9.2"></circle>
+      <path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"></path>
+      <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"></circle>
+    </svg>
+  `;
+}
+
+function renderSettingsIconSvg(): string {
+  return `
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3.2"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  `;
+}
+
+function renderSignalsChipIconSvg(): string {
+  return `
+    <svg class="signals-trigger-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"></path>
+      <circle cx="12" cy="12" r="2.5"></circle>
     </svg>
   `;
 }
@@ -332,7 +370,7 @@ function renderHandOverCard(
   const highlightClass = tutorialCoach?.isHandOverStep ? 'is-tutorial-highlight' : '';
 
   return `
-    <section class="hand-over-card" data-testid="hand-over-card" aria-label="Resumen de la mano">
+    <section class="hand-over-card art-deco-double" data-testid="hand-over-card" aria-label="Resumen de la mano">
       <div class="hand-over-info">
         <div class="hand-over-title">${winnerLabel}</div>
         ${detailsHtml}
@@ -345,6 +383,9 @@ function renderHandOverCard(
 }
 
 function getActionToneClass(actionType: Action['type'], variant: string): string {
+  if (actionType === 'CALL_REAL_ENVIDO' || actionType === 'CALL_FALTA_ENVIDO') {
+    return 'variant-envido-high';
+  }
   if (actionType === 'CALL_RETRUCO') {
     return 'variant-retruco';
   }
@@ -352,6 +393,17 @@ function getActionToneClass(actionType: Action['type'], variant: string): string
     return 'variant-vale4';
   }
   return `variant-${variant}`;
+}
+
+function isMandatoryResponseAction(actionType: Action['type']): boolean {
+  return (
+    actionType === 'ACCEPT_ENVIDO' ||
+    actionType === 'REJECT_ENVIDO' ||
+    actionType === 'ACCEPT_TRUCO' ||
+    actionType === 'REJECT_TRUCO' ||
+    actionType === 'CON_FLOR_QUIERO' ||
+    actionType === 'CON_FLOR_ME_ACHICO'
+  );
 }
 
 function renderActionBar(
@@ -392,30 +444,64 @@ function renderActionBar(
     return `<div class="action-bar" data-testid="action-bar"></div>`;
   }
 
-  const buttonsHtml = buttons
-    .map((btn) => {
-      const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
-      const isArmedMazo = btn.action.type === 'GO_TO_MAZO' && mazoConfirmArmed;
-      const btnLabel = isArmedMazo ? '¿Mazo?' : btn.label;
-      const btnAria = isArmedMazo ? 'Confirmar irse al Mazo (tocá otra vez)' : btn.ariaLabel;
-      return `
-        <button
-          type="button"
-          class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isArmedMazo ? 'is-armed' : ''} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
-          data-action-type="${btn.action.type}"
-          data-testid="action-${btn.action.type}"
-          aria-label="${btnAria}"
-        >
-          <span class="action-btn-label">${btnLabel}</span>
-          <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
-        </button>
-      `;
-    })
-    .join('');
+  const renderBtn = (btn: (typeof buttons)[number]): string => {
+    const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
+    const isArmedMazo = btn.action.type === 'GO_TO_MAZO' && mazoConfirmArmed;
+    const btnLabel = isArmedMazo ? '¿Mazo?' : btn.label;
+    const btnAria = isArmedMazo ? 'Confirmar irse al Mazo (tocá otra vez)' : btn.ariaLabel;
+    return `
+      <button
+        type="button"
+        class="action-btn ${getActionToneClass(btn.action.type, btn.variant)} ${isArmedMazo ? 'is-armed' : ''} ${isHighlighted ? 'is-tutorial-highlight' : ''}"
+        data-action-type="${btn.action.type}"
+        data-testid="action-${btn.action.type}"
+        aria-label="${btnAria}"
+      >
+        <span class="action-btn-label">${btnLabel}</span>
+        <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
+      </button>
+    `;
+  };
+
+  const mandatoryButtons = buttons.filter((btn) => isMandatoryResponseAction(btn.action.type));
+  const mazoButton = buttons.find((btn) => btn.action.type === 'GO_TO_MAZO') ?? null;
+  const optionalButtons = buttons.filter(
+    (btn) => !isMandatoryResponseAction(btn.action.type) && btn.action.type !== 'GO_TO_MAZO',
+  );
+
+  const responseTierHtml =
+    mandatoryButtons.length > 0
+      ? `
+      <div class="action-tier-response" data-testid="action-tier-response">
+        ${mandatoryButtons.map(renderBtn).join('')}
+      </div>
+    `
+      : '';
+
+  const optionalTierHtml =
+    optionalButtons.length > 0 || mazoButton
+      ? `
+      <div class="action-tier-optional ${mazoButton ? 'has-mazo' : ''}" data-testid="action-tier-optional">
+        ${
+          optionalButtons.length > 0
+            ? `<div class="action-optional-scroll" data-testid="action-optional-scroll">${optionalButtons.map(renderBtn).join('')}</div>`
+            : ''
+        }
+        ${optionalButtons.length > 0 && mazoButton ? '<span class="action-mazo-divider" aria-hidden="true"></span>' : ''}
+        ${mazoButton ? renderBtn(mazoButton) : ''}
+      </div>
+    `
+      : '';
 
   return `
-    <div class="action-bar" data-testid="action-bar" role="group" aria-label="Cantos y acciones">
-      ${buttonsHtml}
+    <div
+      class="action-bar ${mandatoryButtons.length > 0 ? 'has-response-tier' : ''}"
+      data-testid="action-bar"
+      role="group"
+      aria-label="Cantos y acciones"
+    >
+      ${responseTierHtml}
+      ${optionalTierHtml}
     </div>
   `;
 }
@@ -498,14 +584,14 @@ function renderSignalsPopover(sentSignal: TeamSignalId | null): string {
         role="menuitem"
         title="${escapeHtml(spec.label)} — ${escapeHtml(spec.gesture)}"
       >
-        <span class="signal-opt-short">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>
+        <span class="signal-opt-short">${spec.icon}<span>${escapeHtml(spec.shortCard)}</span></span>
         <span class="signal-opt-desc">${escapeHtml(spec.label)} · ${escapeHtml(spec.gesture)}</span>
       </button>
     `;
   }).join('');
 
   return `
-    <div class="signals-popover" data-testid="signals-popover" role="menu" aria-label="Señas al compañero">
+    <div class="signals-popover art-deco-double" data-testid="signals-popover" role="menu" aria-label="Señas al compañero">
       <div class="signals-popover-title">Seña a Compañero</div>
       <div class="signals-popover-grid">${buttons}</div>
     </div>
@@ -540,7 +626,7 @@ function renderSideSeatZone(
   const signalChipsHtml = signals
     .map((sigId) => {
       const spec = TEAM_SIGNAL_SPECS[sigId];
-      return `<span class="partner-signal-chip side-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>`;
+      return `<span class="partner-signal-chip side-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${spec.icon}<span>${escapeHtml(spec.shortCard)}</span></span>`;
     })
     .join('');
 
@@ -675,11 +761,16 @@ export function renderTableView(
   const sentSignal = !isPicaPica ? (teamState?.sentSignal ?? null) : null;
   const partnerSignals = teamState?.partnerSignals ?? [];
   const signalsOpen = Boolean(isTeamMode && !isPicaPica && teamState?.signalsPopoverOpen);
+  const canUseSignals = isTeamMode && !isPicaPica;
+  const signalsMediaQuery =
+    canUseSignals && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 539px)')
+      : null;
+  const isMobileSignals = Boolean(signalsMediaQuery?.matches);
 
-  const signalsBtnHtml =
-    isTeamMode && !isPicaPica
-      ? `
-      <div class="signals-control-wrap">
+  const signalsBtnHtml = canUseSignals
+    ? `
+      <div class="signals-control-wrap ${isMobileSignals ? 'is-hand-signals-wrap' : ''}">
         <button
           type="button"
           class="signals-trigger-btn ${sentSignal ? 'has-sent-signal' : ''} ${signalsOpen ? 'is-open' : ''}"
@@ -687,11 +778,17 @@ export function renderTableView(
           aria-label="Enviar seña al compañero"
           aria-expanded="${signalsOpen ? 'true' : 'false'}"
           aria-haspopup="true"
-        >Señas</button>
+        >${renderSignalsChipIconSvg()}<span>Señas</span></button>
         ${signalsOpen ? renderSignalsPopover(sentSignal) : ''}
       </div>
     `
-      : '';
+    : '';
+
+  const prevSignalsCleanup = signalsMediaCleanup.get(container);
+  if (prevSignalsCleanup) {
+    prevSignalsCleanup();
+    signalsMediaCleanup.delete(container);
+  }
 
   let topZoneHtml: string;
   let feltStageHtml: string;
@@ -797,7 +894,7 @@ export function renderTableView(
     const partnerChipsHtml = partnerSignals
       .map((sigId) => {
         const spec = TEAM_SIGNAL_SPECS[sigId];
-        return `<span class="partner-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${escapeHtml(spec.icon)} ${escapeHtml(spec.shortCard)}</span>`;
+        return `<span class="partner-signal-chip" data-testid="partner-signal-chip" data-signal-id="${sigId}" title="${escapeHtml(spec.partnerPhrase)}">${spec.icon}<span>${escapeHtml(spec.shortCard)}</span></span>`;
       })
       .join('');
 
@@ -888,8 +985,8 @@ export function renderTableView(
   }
 
   const sentSignalChipHtml =
-    isTeamMode && !isPicaPica && sentSignal
-      ? `<span class="sent-signal-chip" data-testid="sent-signal-chip" title="Seña enviada: ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].label)} (${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].gesture)})">${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].icon)} ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].shortCard)}</span>`
+    canUseSignals && sentSignal
+      ? `<span class="sent-signal-chip" data-testid="sent-signal-chip" title="Seña enviada: ${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].label)} (${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].gesture)})">${TEAM_SIGNAL_SPECS[sentSignal].icon}<span>${escapeHtml(TEAM_SIGNAL_SPECS[sentSignal].shortCard)}</span></span>`
       : '';
 
   const isHandOverFelt = obs.phase === 'HAND_OVER' && !showdownBanner;
@@ -907,20 +1004,21 @@ export function renderTableView(
         <header class="top-bar" data-testid="top-bar">
           <button
             type="button"
-            class="score-pill-btn"
+            class="score-pill-btn art-deco-double"
             data-testid="compact-score-btn"
             aria-label="Abrir tanteador de fósforos. ${escapeHtml(compactScore)}"
           >
             ${renderMiniMatchstickIconSvg()}
             <span class="score-pill-text score-pill-full">${escapeHtml(compactScore)}</span>
             <span class="score-pill-text score-pill-short">${escapeHtml(ultraCompactScore)}</span>
+            ${renderScoreChevronSvg()}
           </button>
           <div class="top-bar-meta">
             <span class="meta-chip" data-testid="hand-number-chip">Mano ${obs.handNumber}</span>
             <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${escapeHtml(stakeBadgeText)}</span>
           </div>
           <div class="top-bar-actions">
-            ${signalsBtnHtml}
+            ${!isMobileSignals ? signalsBtnHtml : ''}
             <button
               type="button"
               class="icon-btn ${soundEnabled ? '' : 'is-muted'}"
@@ -935,20 +1033,21 @@ export function renderTableView(
               data-testid="help-btn"
               aria-label="Ayuda y reglamento"
               title="Ayuda (H)"
-            >?</button>
+            >${renderHelpIconSvg()}</button>
             <button
               type="button"
               class="icon-btn"
               data-testid="settings-btn"
               aria-label="Ajustes y menú"
               title="Ajustes"
-            >⚙</button>
+            >${renderSettingsIconSvg()}</button>
           </div>
         </header>
 
         ${topZoneHtml}
 
         <main class="table-felt ${showdownBanner ? 'is-showdown-skippable' : ''} ${isHandOverFelt ? 'is-hand-over-skippable' : ''}" data-testid="table-felt">
+          <div class="felt-deco-corners" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
           ${renderOfflineBadge(isOffline)}
           ${renderPhysicalDeck()}
           <div class="kinetic-callout-layer" data-testid="kinetic-callout-layer" aria-hidden="true"></div>
@@ -980,11 +1079,18 @@ export function renderTableView(
           data-testid="player-hand-zone"
           aria-label="Tu mano"
         >
-          <div class="player-tag self-tag">
-            ${isTeamMode ? '<span class="team-dot is-us" aria-hidden="true"></span>' : ''}
-            <span class="seat-name">${selfLabel}</span>
-            ${obs.manoSeatId === 0 ? '<span class="mano-badge" data-testid="mano-badge-you">MANO</span>' : ''}
-            ${sentSignalChipHtml}
+          <div class="self-tag-row ${canUseSignals ? 'has-signals-slot' : ''}">
+            <div class="player-tag self-tag">
+              ${isTeamMode ? '<span class="team-dot is-us" aria-hidden="true"></span>' : ''}
+              <span class="seat-name">${selfLabel}</span>
+              ${obs.manoSeatId === 0 ? '<span class="mano-badge" data-testid="mano-badge-you">MANO</span>' : ''}
+              ${sentSignalChipHtml}
+            </div>
+            ${
+              canUseSignals
+                ? `<div class="self-tag-signals-slot" data-signals-slot="hand">${isMobileSignals ? signalsBtnHtml : ''}</div>`
+                : ''
+            }
           </div>
           <div
             class="player-hand ${isAuctionAwaitingPlayer ? 'is-cards-dimmed' : ''}"
@@ -1007,6 +1113,42 @@ export function renderTableView(
       </aside>
     </div>
   `;
+
+  if (signalsMediaQuery) {
+    const syncSignalsPlacement = (matchesMobile: boolean): void => {
+      const wrap = container.querySelector<HTMLElement>('.signals-control-wrap');
+      const handSlot = container.querySelector<HTMLElement>('[data-signals-slot="hand"]');
+      const topActions = container.querySelector<HTMLElement>('.top-bar-actions');
+      if (!wrap || !handSlot || !topActions) {
+        return;
+      }
+      if (matchesMobile) {
+        wrap.classList.add('is-hand-signals-wrap');
+        if (wrap.parentElement !== handSlot) {
+          handSlot.appendChild(wrap);
+        }
+      } else {
+        wrap.classList.remove('is-hand-signals-wrap');
+        if (wrap.parentElement !== topActions) {
+          topActions.insertBefore(wrap, topActions.firstChild);
+        }
+      }
+    };
+    const onMediaChange = (event: MediaQueryListEvent): void => {
+      syncSignalsPlacement(event.matches);
+    };
+    if (typeof signalsMediaQuery.addEventListener === 'function') {
+      signalsMediaQuery.addEventListener('change', onMediaChange);
+      signalsMediaCleanup.set(container, () => {
+        signalsMediaQuery.removeEventListener('change', onMediaChange);
+      });
+    } else if (typeof signalsMediaQuery.addListener === 'function') {
+      signalsMediaQuery.addListener(onMediaChange);
+      signalsMediaCleanup.set(container, () => {
+        signalsMediaQuery.removeListener(onMediaChange);
+      });
+    }
+  }
 
   if (signalsOpen) {
     container.querySelector('[data-testid="table-screen"]')?.addEventListener('click', (e) => {

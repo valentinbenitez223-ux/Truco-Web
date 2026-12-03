@@ -7,32 +7,45 @@
   --font-display: 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', serif;
   --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 
-  --bg-outer: #0c0705;
-  --wood-dark: #180d08;
-  --wood-mid: #2f1a10;
-  --wood-highlight: #4b2b1a;
-  --brass-trim: rgba(242, 201, 92, 0.44);
-  --brass-soft: rgba(242, 201, 92, 0.18);
+  --ebony-ground: #100906;
+  --surface-ebony: #18110d;
+  --outline-deco: #4d4639;
+  --antique-brass: #c8a45d;
+  --antique-brass-soft: rgba(200, 164, 93, 0.22);
+  --antique-brass-border: rgba(200, 164, 93, 0.42);
+  --quiero-emerald: #185a3f;
+  --no-quiero-crimson: #7a1c1c;
+  --call-accent-envido: #466556;
+  --call-accent-envido-high: #5e7e6e;
+  --call-accent-truco: #c8a45d;
+  --call-accent-flor: #8b6da8;
 
-  --chrome-bg: #130e0c;
-  --chrome-elevated: #1e1613;
-  --chrome-border: rgba(242, 201, 92, 0.2);
+  --bg-outer: #100906;
+  --wood-dark: #18110d;
+  --wood-mid: #2f1a10;
+  --wood-highlight: #4d4639;
+  --brass-trim: rgba(200, 164, 93, 0.44);
+  --brass-soft: rgba(200, 164, 93, 0.22);
+
+  --chrome-bg: #18110d;
+  --chrome-elevated: #221a16;
+  --chrome-border: rgba(200, 164, 93, 0.24);
 
   /* 3-level hierarchy surfaces and borders */
-  --surface-panel: #15100d;
-  --surface-elevated: #1f1713;
-  --border-subtle: rgba(240, 195, 81, 0.16);
-  --border-gold-muted: rgba(240, 195, 81, 0.36);
+  --surface-panel: #18110d;
+  --surface-elevated: #221a16;
+  --border-subtle: rgba(200, 164, 93, 0.2);
+  --border-gold-muted: rgba(200, 164, 93, 0.4);
   --radius-card: 16px;
   --quick-ctl-h: clamp(44px, 6.2dvh, 54px);
   --quick-gap: clamp(8px, 1.75dvh, 18px);
 
-  --felt-center: #16593f;
-  --felt-mid: #0d3a28;
-  --felt-edge: #051911;
-  --felt-bg: #0f422e;
-  --felt-bg-edge: #061c14;
-  --felt-border: rgba(242, 201, 92, 0.34);
+  --felt-center: #0f2e22;
+  --felt-mid: #08261a;
+  --felt-edge: #012115;
+  --felt-bg: #0f2e22;
+  --felt-bg-edge: #012115;
+  --felt-border: rgba(200, 164, 93, 0.34);
 
   --text-primary: #f7f4ec;
   --text-muted: #d2c8b4;
@@ -40,13 +53,13 @@
 
   --accent-gold: #f0c351;
   --accent-gold-strong: #ffdc73;
-  --accent-accept: #187549;
-  --accent-decline: #9e2332;
-  --accent-envido: #166a73;
-  --accent-flor: #633c94;
-  --accent-truco: #9b5510;
-  --accent-retruco: #b94414;
-  --accent-vale4: #a81c2b;
+  --accent-accept: #185a3f;
+  --accent-decline: #7a1c1c;
+  --accent-envido: #466556;
+  --accent-flor: #8b6da8;
+  --accent-truco: #c8a45d;
+  --accent-retruco: #c8a45d;
+  --accent-vale4: #c8a45d;
   --accent-mazo: #2d3b43;
 
   --focus-ring: #ffdc73;
@@ -75,7 +88,7 @@
   --matchstick-wood: #ebd094;
   --matchstick-wood-dark: #bd9550;
   --matchstick-tip: #d63038;
-  --matchstick-guide: rgba(242, 201, 92, 0.22);
+  --matchstick-guide: rgba(200, 164, 93, 0.22);
 
   --bubble-bg: #fdf8ec;
   --bubble-text: #1a120b;
@@ -86,19 +99,32 @@
   --deco-gold-light: #f6dc8d;
   --deco-gold-mid: #d6a43e;
   --deco-gold-deep: #9c6c18;
-  --deco-bronze: #b8904a;
-  --deco-bronze-border: rgba(196, 154, 78, 0.38);
-  --deco-bronze-soft: rgba(196, 154, 78, 0.18);
-  --deco-ebony-top: #211914;
-  --deco-ebony-mid: #16100c;
-  --deco-ebony-bottom: #0f0a07;
+  --deco-bronze: #c8a45d;
+  --deco-bronze-border: rgba(200, 164, 93, 0.38);
+  --deco-bronze-soft: rgba(200, 164, 93, 0.2);
+  --deco-ebony-top: #221a16;
+  --deco-ebony-mid: #18110d;
+  --deco-ebony-bottom: #100906;
   --deco-emerald-top: #1d6b4c;
-  --deco-emerald-mid: #104530;
+  --deco-emerald-mid: #185a3f;
   --deco-emerald-deep: #09291c;
-  --deco-panel-bg: rgba(13, 9, 7, 0.84);
+  --deco-panel-bg: rgba(16, 9, 6, 0.86);
 }
 
 :root[data-contrast='high'] {
+  --ebony-ground: #000000;
+  --surface-ebony: #080a0c;
+  --outline-deco: #ffe14d;
+  --antique-brass: #ffe14d;
+  --antique-brass-soft: rgba(255, 225, 77, 0.42);
+  --antique-brass-border: #ffe14d;
+  --quiero-emerald: #0f683f;
+  --no-quiero-crimson: #ad1426;
+  --call-accent-envido: #4fd4b5;
+  --call-accent-envido-high: #7ef2d4;
+  --call-accent-truco: #ffe14d;
+  --call-accent-flor: #cfa8ff;
+
   --bg-outer: #000000;
   --wood-dark: #000000;
   --wood-mid: #080a0c;
@@ -129,11 +155,11 @@
   --accent-gold-strong: #ffe14d;
   --accent-accept: #0f683f;
   --accent-decline: #ad1426;
-  --accent-envido: #0e5866;
-  --accent-flor: #4d2e85;
-  --accent-truco: #874704;
-  --accent-retruco: #a63408;
-  --accent-vale4: #9c1120;
+  --accent-envido: #4fd4b5;
+  --accent-flor: #cfa8ff;
+  --accent-truco: #ffe14d;
+  --accent-retruco: #ffe14d;
+  --accent-vale4: #ffe14d;
   --accent-mazo: #243138;
 
   --focus-ring: #ffe14d;
