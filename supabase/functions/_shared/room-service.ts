@@ -7,7 +7,7 @@
  * `auth.getUser()`) and the untrusted JSON body, and either returns a typed
  * response or throws `RoomServiceError`.
  */
-import type { SeatId, TeamId } from './engine/index.ts';
+import type { MatchState, SeatId, TeamId } from './engine/index.ts';
 import {
   isTeamId,
   isUuid,
@@ -20,6 +20,7 @@ import {
   RoomJoinResponse,
   RoomLeaveResponse,
   RoomSignalResponse,
+  RoomStatus,
 } from './engine/protocol.ts';
 import {
   applyRoomAction,
@@ -42,6 +43,16 @@ import {
 } from './room-logic.ts';
 import type { RoomRow, RoomSeatRow, RoomStore } from './room-store.ts';
 
+export interface RoomCompetitionSettlement {
+  readonly competitionId: string;
+  readonly matchId: string;
+  readonly roomId: string;
+  readonly seats: readonly RoomSeatRow[];
+  readonly state: MatchState;
+  readonly status: Extract<RoomStatus, 'FINISHED' | 'ABANDONED'>;
+  readonly abandonedBySeatId?: SeatId;
+}
+
 export interface RoomServiceDeps {
   readonly store: RoomStore;
   /** Cryptographically secure bytes in production (`crypto.getRandomValues`). */
@@ -50,6 +61,8 @@ export interface RoomServiceDeps {
   readonly generateId: () => string;
   /** ISO-8601 timestamp. */
   readonly now: () => string;
+  /** Optional hook triggered when a competition-linked room ends or is abandoned. */
+  readonly onRoomSettled?: (settlement: RoomCompetitionSettlement) => Promise<void>;
 }
 
 export type RoomHandler<R> = (deps: RoomServiceDeps, userId: string, body: unknown) => Promise<R>;
@@ -229,6 +242,18 @@ export const joinRoom: RoomHandler<RoomJoinResponse> = async (deps, userId, body
       return buildJoinResponse(deps.store, room.id, mine.seat_id, true);
     }
 
+    if (
+      room.allowed_user_ids &&
+      room.allowed_user_ids.length > 0 &&
+      !room.allowed_user_ids.some((id) => id.toLowerCase() === userId.toLowerCase())
+    ) {
+      throw new RoomServiceError(
+        'UNAUTHORIZED',
+        'Esta mesa es privada para los jugadores asignados al cruce',
+        { httpStatus: 403 },
+      );
+    }
+
     if (room.status === 'PLAYING') {
       throw new RoomServiceError('ROOM_FULL', 'La partida ya empezó');
     }
@@ -316,6 +341,25 @@ export const submitAction: RoomHandler<RoomActionResponse> = async (deps, userId
     });
 
     if (commit.ok) {
+      if (
+        status === 'FINISHED' &&
+        room.competition_id &&
+        room.competition_match_id &&
+        deps.onRoomSettled
+      ) {
+        try {
+          await deps.onRoomSettled({
+            competitionId: room.competition_id,
+            matchId: room.competition_match_id,
+            roomId,
+            seats,
+            state: result.state,
+            status: 'FINISHED',
+          });
+        } catch {
+          // Self-healing `get` reconciles if inline settlement fails
+        }
+      }
       const own = views.find((v) => v.seat_id === seat.seat_id);
       if (!own) {
         throw new RoomServiceError('INTERNAL_ERROR', 'Vista propia inexistente');
@@ -400,6 +444,21 @@ export const leaveRoom: RoomHandler<RoomLeaveResponse> = async (deps, userId, bo
         actor: { userId, connected: false },
       });
       if (commit.ok) {
+        if (room.competition_id && room.competition_match_id && deps.onRoomSettled) {
+          try {
+            await deps.onRoomSettled({
+              competitionId: room.competition_id,
+              matchId: room.competition_match_id,
+              roomId,
+              seats,
+              state,
+              status: 'ABANDONED',
+              abandonedBySeatId: seat.seat_id,
+            });
+          } catch {
+            // Self-healing `get` reconciles if inline settlement fails
+          }
+        }
         return { roomId, status: 'ABANDONED', outcome: 'MATCH_ABANDONED' };
       }
       continue;

@@ -12,6 +12,7 @@ import type {
   AppendTeamSignalInput,
   CommitRoomInput,
   CommitRoomOutcome,
+  CreateCompetitionRoomInput,
   CreateRoomInput,
   CreateRoomOutcome,
   JoinSeatInput,
@@ -39,6 +40,23 @@ export function createSupabaseRoomStore(client: SupabaseClient): RoomStore {
       });
       if (error || (data !== 'ok' && data !== 'code_taken')) {
         failStore('truco_create_room');
+      }
+      return data;
+    },
+
+    async createCompetitionRoom(input: CreateCompetitionRoomInput): Promise<CreateRoomOutcome> {
+      const { data, error } = await client.rpc('truco_create_competition_room', {
+        p_room_id: input.roomId,
+        p_code: input.code,
+        p_config: input.config,
+        p_host_user_id: input.hostUserId,
+        p_display_name: input.hostDisplayName,
+        p_competition_id: input.competitionId,
+        p_competition_match_id: input.competitionMatchId,
+        p_allowed_user_ids: input.allowedUserIds,
+      });
+      if (error || (data !== 'ok' && data !== 'code_taken')) {
+        failStore('truco_create_competition_room');
       }
       return data;
     },

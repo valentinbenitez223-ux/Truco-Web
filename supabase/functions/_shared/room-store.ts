@@ -22,6 +22,9 @@ export interface RoomRow {
   readonly full_state: MatchState | null;
   readonly version: number;
   readonly host_user_id: string;
+  readonly competition_id?: string | null;
+  readonly competition_match_id?: string | null;
+  readonly allowed_user_ids?: readonly string[] | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -62,6 +65,12 @@ export interface CreateRoomInput {
   readonly config: RoomConfig;
   readonly hostUserId: string;
   readonly hostDisplayName: string;
+}
+
+export interface CreateCompetitionRoomInput extends CreateRoomInput {
+  readonly competitionId: string;
+  readonly competitionMatchId: string;
+  readonly allowedUserIds: readonly string[];
 }
 
 export type CreateRoomOutcome = 'ok' | 'code_taken';
@@ -115,6 +124,7 @@ export interface AppendTeamSignalInput {
 
 export interface RoomStore {
   createRoomWithHost(input: CreateRoomInput): Promise<CreateRoomOutcome>;
+  createCompetitionRoom?(input: CreateCompetitionRoomInput): Promise<CreateRoomOutcome>;
   findRoomByCode(code: string): Promise<RoomRow | null>;
   findRoomById(roomId: string): Promise<RoomRow | null>;
   listSeats(roomId: string): Promise<readonly RoomSeatRow[]>;

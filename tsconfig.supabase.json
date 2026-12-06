@@ -8,6 +8,9 @@
     "supabase/functions/_shared/engine/**/*.ts",
     "supabase/functions/_shared/room-store.ts",
     "supabase/functions/_shared/room-logic.ts",
-    "supabase/functions/_shared/room-service.ts"
+    "supabase/functions/_shared/room-service.ts",
+    "supabase/functions/_shared/competition-store.ts",
+    "supabase/functions/_shared/competition-logic.ts",
+    "supabase/functions/_shared/competition-service.ts"
   ]
 }

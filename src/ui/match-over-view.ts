@@ -13,6 +13,11 @@ export interface OnlineMatchOverInfo {
   readonly roomCode: string | null;
   readonly rivalLabel: string | null;
   readonly onBackToOnlineLobby: () => void;
+  readonly competitionKind?: 'tournament' | 'league' | null;
+  readonly competitionName?: string | null;
+  readonly syncStatus?: 'saving' | 'saved' | 'error' | null;
+  readonly syncErrorMessage?: string | null;
+  readonly onRetrySync?: () => void;
 }
 
 export interface MatchOverCallbacks {
@@ -123,9 +128,11 @@ function renderContextPill(
           : 'Partida rápida';
   const florTag = obs.config.withFlor ? 'Con Flor' : 'Sin Flor';
   const roomPrefix = onlineMatchInfo
-    ? onlineMatchInfo.roomCode
-      ? `Sala ${escapeHtml(onlineMatchInfo.roomCode)} · `
-      : 'Online · '
+    ? onlineMatchInfo.competitionName
+      ? `${escapeHtml(onlineMatchInfo.competitionName)} · `
+      : onlineMatchInfo.roomCode
+        ? `Sala ${escapeHtml(onlineMatchInfo.roomCode)} · `
+        : 'Online · '
     : '';
 
   return `
@@ -181,10 +188,18 @@ export function renderMatchOverView(
   const isTournament = competitionReport?.mode === 'tournament';
   const isRanked = competitionReport?.mode === 'ranked';
 
+  const onlineCtaLabel =
+    onlineMatchInfo?.competitionKind === 'tournament'
+      ? 'Volver al torneo'
+      : onlineMatchInfo?.competitionKind === 'league'
+        ? 'Volver a la liga'
+        : 'Volver al lobby online';
+  const onlineCtaDisabled = onlineMatchInfo?.syncStatus === 'saving';
+
   const primaryCtaHtml = isOnline
     ? `
-      <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="back-to-online-lobby-btn">
-        Volver al lobby online
+      <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="back-to-online-lobby-btn" ${onlineCtaDisabled ? 'disabled' : ''}>
+        ${onlineCtaLabel}
       </button>
     `
     : isTournament
@@ -316,6 +331,14 @@ export function renderMatchOverView(
 
         ${statsSummaryHtml}
 
+        ${
+          onlineMatchInfo?.syncStatus === 'error'
+            ? `<div class="online-error-banner match-over-sync-error" data-testid="comp-sync-error" role="alert">${escapeHtml(onlineMatchInfo.syncErrorMessage ?? 'No se pudo guardar el resultado.')} <button type="button" class="btn btn-secondary comp-retry-sync-btn" data-testid="retry-comp-sync-btn">Reintentar</button></div>`
+            : onlineMatchInfo?.syncStatus === 'saving'
+              ? '<p class="online-rules-note match-over-sync-saving" data-testid="comp-sync-saving" role="status">Guardando resultado en el servidor…</p>'
+              : ''
+        }
+
         <footer class="match-over-dock">
           ${primaryCtaHtml}
           ${secondaryDockHtml}
@@ -324,6 +347,9 @@ export function renderMatchOverView(
     </main>
   `;
 
+  container.querySelector('[data-testid="retry-comp-sync-btn"]')?.addEventListener('click', () => {
+    onlineMatchInfo?.onRetrySync?.();
+  });
   container.querySelector('[data-testid="back-to-online-lobby-btn"]')?.addEventListener('click', () => {
     onlineMatchInfo?.onBackToOnlineLobby();
   });

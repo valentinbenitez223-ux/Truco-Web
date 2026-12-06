@@ -103,10 +103,12 @@ import {
   getSeatActorName,
   resolveRivalDisplayName,
 } from './event-formatter.js';
+import type { OnlineBotMatchLaunchInfo } from '../transport/competition-protocol.js';
 import { OnlineMatchOverInfo, renderMatchOverView } from './match-over-view.js';
 import { isCriticalMazo, renderModal } from './modals.js';
 import {
   hasSupabaseEnvConfigured,
+  readSavedOnlineCompetition,
   readSavedOnlineRoomSession,
 } from './online-url.js';
 import {
@@ -172,6 +174,8 @@ export interface UrlSetupOverrides {
   readonly initialDifficulty: DifficultyId | null;
   readonly initialPersonality: PersonalityId | null;
   readonly initialSalaCode?: string | null;
+  readonly initialTorneoCode?: string | null;
+  readonly initialLigaCode?: string | null;
 }
 
 export interface ControllerOptions {
@@ -351,8 +355,16 @@ export class GameController {
   private onlineSession: OnlineSessionControllerInstance | null = null;
   private onlineSessionPromise: Promise<OnlineSessionControllerInstance> | null = null;
   private onlineLoadError: string | null = null;
+  private activeOnlineBotMatch: OnlineBotMatchLaunchInfo | null = null;
   private pendingOnlineEntry:
-    | { readonly kind: 'lobby'; readonly tab: 'create' | 'join'; readonly code?: string }
+    | {
+        readonly kind: 'lobby';
+        readonly tab: 'create' | 'join';
+        readonly code?: string;
+        readonly section?: 'room' | 'tournament' | 'league';
+        readonly competitionCode?: string;
+        readonly restoreCompetitionId?: string;
+      }
     | { readonly kind: 'reconnect'; readonly code: string }
     | null = null;
   private disposed = false;
@@ -534,12 +546,23 @@ export class GameController {
 
     const activeSnapshot = options.initialActiveMatch;
     const initialSala = options.urlOverrides.initialSalaCode ?? null;
-    const savedOnline =
-      initialSala === null &&
+    const initialTorneo = options.urlOverrides.initialTorneoCode ?? null;
+    const initialLiga = options.urlOverrides.initialLigaCode ?? null;
+    const onlineAvailable =
       this.transport.kind === 'local' &&
       hasSupabaseEnvConfigured() &&
-      !this.pwa.getState().isOffline
+      !this.pwa.getState().isOffline;
+    const savedOnline =
+      initialSala === null && initialTorneo === null && initialLiga === null && onlineAvailable
         ? readSavedOnlineRoomSession()
+        : null;
+    const savedCompetition =
+      initialSala === null &&
+      initialTorneo === null &&
+      initialLiga === null &&
+      savedOnline === null &&
+      onlineAvailable
+        ? readSavedOnlineCompetition()
         : null;
 
     if (
@@ -547,7 +570,10 @@ export class GameController {
       activeSnapshot.wasInTable &&
       this.localTransport &&
       initialSala === null &&
-      !savedOnline
+      initialTorneo === null &&
+      initialLiga === null &&
+      !savedOnline &&
+      !savedCompetition
     ) {
       // Snapshot takes precedence over query params on reload
       this.restoreFromSnapshot(activeSnapshot, true);
@@ -585,11 +611,44 @@ export class GameController {
       return;
     }
 
+    if (initialTorneo !== null && this.transport.kind === 'local') {
+      if (activeSnapshot && this.localTransport) {
+        this.pausedMatch = activeSnapshot;
+      }
+      this.openOnlineScreen('join', undefined, {
+        section: 'tournament',
+        competitionCode: initialTorneo,
+      });
+      return;
+    }
+
+    if (initialLiga !== null && this.transport.kind === 'local') {
+      if (activeSnapshot && this.localTransport) {
+        this.pausedMatch = activeSnapshot;
+      }
+      this.openOnlineScreen('join', undefined, {
+        section: 'league',
+        competitionCode: initialLiga,
+      });
+      return;
+    }
+
     if (savedOnline !== null) {
       if (activeSnapshot && this.localTransport) {
         this.pausedMatch = activeSnapshot;
       }
       this.startAutoReconnectSavedOnlineRoom(savedOnline.roomCode);
+      return;
+    }
+
+    if (savedCompetition !== null) {
+      if (activeSnapshot && this.localTransport) {
+        this.pausedMatch = activeSnapshot;
+      }
+      this.openOnlineScreen('create', undefined, {
+        section: savedCompetition.kind,
+        restoreCompetitionId: savedCompetition.id,
+      });
       return;
     }
 
@@ -697,7 +756,7 @@ export class GameController {
   }
 
   private flushPendingPersistSnapshot(): void {
-    if (!this.pendingDebouncedPersist) {
+    if (!this.pendingDebouncedPersist || this.activeOnlineBotMatch !== null) {
       return;
     }
     this.cancelPendingDebouncedPersist();
@@ -737,6 +796,9 @@ export class GameController {
     wasInTable: boolean,
     explicitSnapshot?: ActiveMatchSnapshot | null,
   ): void {
+    if (this.activeOnlineBotMatch !== null) {
+      return;
+    }
     if (explicitSnapshot !== undefined || !wasInTable) {
       this.cancelPendingDebouncedPersist();
       const snapshot =
@@ -1179,6 +1241,7 @@ export class GameController {
                 );
               }
             },
+            onStartCompetitionBotMatch: (launch) => this.startOnlineCompetitionBotMatch(launch),
           });
         }
         this.onlineLoadError = null;
@@ -1188,7 +1251,15 @@ export class GameController {
           if (pending.kind === 'reconnect') {
             this.onlineSession.startAutoReconnect(pending.code);
           } else {
-            this.onlineSession.openLobby(pending.tab, pending.code);
+            this.onlineSession.openLobby(pending.tab, pending.code, {
+              ...(pending.section !== undefined ? { section: pending.section } : {}),
+              ...(pending.competitionCode !== undefined
+                ? { competitionCode: pending.competitionCode }
+                : {}),
+              ...(pending.restoreCompetitionId !== undefined
+                ? { restoreCompetitionId: pending.restoreCompetitionId }
+                : {}),
+            });
           }
         }
         if (!this.disposed && this.screen === 'online') {
@@ -1233,18 +1304,31 @@ export class GameController {
     return { enabled: true };
   }
 
-  private openOnlineScreen(initialTab: 'create' | 'join' = 'create', prefillCode?: string): void {
+  private openOnlineScreen(
+    initialTab: 'create' | 'join' = 'create',
+    prefillCode?: string,
+    opts?: {
+      readonly section?: 'room' | 'tournament' | 'league';
+      readonly competitionCode?: string;
+      readonly restoreCompetitionId?: string;
+    },
+  ): void {
     this.clearTimers();
     void this.releaseScorerWakeLock();
     this.activeModal = 'none';
     this.onlineLoadError = null;
     if (this.onlineSession) {
-      this.onlineSession.openLobby(initialTab, prefillCode);
+      this.onlineSession.openLobby(initialTab, prefillCode, opts);
     } else if (this.pendingOnlineEntry?.kind !== 'reconnect') {
       this.pendingOnlineEntry = {
         kind: 'lobby',
         tab: initialTab,
         ...(prefillCode !== undefined ? { code: prefillCode } : {}),
+        ...(opts?.section !== undefined ? { section: opts.section } : {}),
+        ...(opts?.competitionCode !== undefined ? { competitionCode: opts.competitionCode } : {}),
+        ...(opts?.restoreCompetitionId !== undefined
+          ? { restoreCompetitionId: opts.restoreCompetitionId }
+          : {}),
       };
     }
     this.screen = 'online';
@@ -1276,15 +1360,30 @@ export class GameController {
   private returnFromMatchToOnlineLobby(): void {
     this.clearTimers();
     this.turnGeneration += 1;
-    const shouldLeave =
-      this.lastObservedState !== null &&
-      this.lastObservedState.phase !== 'MATCH_OVER' &&
-      !this.onlineSession?.isAbandoned();
-    this.switchToLocalTransport(shouldLeave);
+    const hasLinkedComp =
+      this.activeOnlineBotMatch !== null ||
+      Boolean(this.onlineSession?.getActiveRoomCompetition());
+    if (this.activeOnlineBotMatch !== null) {
+      this.activeOnlineBotMatch = null;
+      this.localTransport?.loadState(null, { silent: true });
+    } else {
+      const shouldLeave =
+        this.lastObservedState !== null &&
+        this.lastObservedState.phase !== 'MATCH_OVER' &&
+        !this.onlineSession?.isAbandoned();
+      this.switchToLocalTransport(shouldLeave);
+    }
     this.lastObservedState = null;
     this.currentMatchId = null;
     this.publicMatchEvents = [];
     this.activeModal = 'none';
+    if (hasLinkedComp && this.onlineSession) {
+      void this.releaseScorerWakeLock();
+      this.screen = 'online';
+      this.onlineSession.returnToCompetitionFromMatch();
+      this.render();
+      return;
+    }
     this.openOnlineScreen('create');
   }
 
@@ -1765,6 +1864,7 @@ export class GameController {
     aiDifficulty: DifficultyId,
     aiPersonality: PersonalityId,
     context: ActiveMatchContext,
+    onlineBotMatch: OnlineBotMatchLaunchInfo | null = null,
   ): void {
     if (this.onlineSession !== null) {
       this.switchToLocalTransport(false);
@@ -1786,7 +1886,10 @@ export class GameController {
     this.lastObservedState = this.transport.getObservation();
     this.currentMatchId = generateMatchId(seed);
     this.matchStartedAt = Date.now();
-    this.pausedMatch = null;
+    this.activeOnlineBotMatch = onlineBotMatch;
+    if (!onlineBotMatch) {
+      this.pausedMatch = null;
+    }
     this.activeMatchContext = context;
     this.matchAiConfig = { difficulty: aiDifficulty, personality: aiPersonality };
     this.lastCompetitiveReport = null;
@@ -1821,8 +1924,30 @@ export class GameController {
     this.ingestEvents(events, state.handNumber);
     this.prepareOpponentTurnThinking();
     this.render();
-    this.enqueuePersistSnapshot(true);
+    if (!onlineBotMatch) {
+      this.enqueuePersistSnapshot(true);
+    }
     this.scheduleBotIfNeeded();
+  }
+
+  private startOnlineCompetitionBotMatch(launch: OnlineBotMatchLaunchInfo): void {
+    this.launchTableMatch(
+      {
+        ...this.config,
+        targetScore: launch.targetScore,
+        withFlor: launch.withFlor,
+        playerCount: 2,
+      },
+      launch.bot.difficulty,
+      launch.bot.personality,
+      {
+        mode: 'quick',
+        opponentId: launch.bot.botId,
+        opponentName: launch.bot.displayName,
+        opponentEloAtStart: launch.bot.elo,
+      },
+      launch,
+    );
   }
 
   private resolveQuickMatchPersonality(): PersonalityId {
@@ -2056,12 +2181,46 @@ export class GameController {
     this.turnGeneration += 1;
 
     if (this.transport.kind === 'remote') {
+      const hasLinkedComp = Boolean(this.onlineSession?.getActiveRoomCompetition());
       this.switchToLocalTransport(true);
       this.lastObservedState = null;
       this.currentMatchId = null;
       this.publicMatchEvents = [];
       this.activeModal = 'none';
+      if (hasLinkedComp && this.onlineSession) {
+        void this.releaseScorerWakeLock();
+        this.screen = 'online';
+        this.onlineSession.returnToCompetitionFromMatch();
+        this.render();
+        return;
+      }
       this.screen = 'setup';
+      this.render();
+      return;
+    }
+
+    if (this.activeOnlineBotMatch !== null) {
+      const botLaunch = this.activeOnlineBotMatch;
+      const abandonedState = this.matchState;
+      const target = botLaunch.targetScore;
+      const myScore = abandonedState ? Math.min(abandonedState.teams[0].score, target - 1) : 0;
+      const handsPlayed = Math.max(1, this.matchBreakdown.handsPlayed);
+      this.activeOnlineBotMatch = null;
+      this.localTransport?.loadState(null, { silent: true });
+      this.lastObservedState = null;
+      this.currentMatchId = null;
+      this.publicMatchEvents = [];
+      this.activeModal = 'none';
+      void this.releaseScorerWakeLock();
+      this.screen = 'online';
+      void this.onlineSession
+        ?.reportBotMatchResult(botLaunch, myScore, target, handsPlayed)
+        .finally(() => {
+          if (!this.disposed && this.screen === 'online') {
+            this.onlineSession?.returnToCompetitionFromMatch();
+            this.render();
+          }
+        });
       this.render();
       return;
     }
@@ -2111,6 +2270,8 @@ export class GameController {
     this.clearTimers();
     this.turnGeneration += 1;
     const wasRemote = this.transport.kind === 'remote';
+    const wasOnlineBot = this.activeOnlineBotMatch !== null;
+    this.activeOnlineBotMatch = null;
     if (wasRemote) {
       const shouldLeave =
         this.lastObservedState !== null &&
@@ -2126,9 +2287,9 @@ export class GameController {
     this.activeModal = 'none';
     if (targetScreen) {
       this.screen = targetScreen;
-    } else if (!wasRemote && this.activeMatchContext.mode === 'ranked') {
+    } else if (!wasRemote && !wasOnlineBot && this.activeMatchContext.mode === 'ranked') {
       this.screen = 'ranked';
-    } else if (!wasRemote && this.activeMatchContext.mode === 'tournament') {
+    } else if (!wasRemote && !wasOnlineBot && this.activeMatchContext.mode === 'tournament') {
       this.screen = 'tournaments';
     } else {
       this.screen = 'setup';
@@ -2217,14 +2378,30 @@ export class GameController {
   private finalizeMatchOver(finalObs: PlayerObservation): void {
     this.clearTimers();
     this.turnGeneration += 1;
-    if (this.localTransport !== null) {
-      this.pausedMatch = null;
-    }
     this.activeModal = 'none';
     this.competitionSaved = false;
 
     const myTeam = this.viewerTeamId;
     const oppTeam = getOpposingViewerTeamId(this.viewerSeatId);
+    if (this.activeOnlineBotMatch !== null) {
+      this.lastCompetitiveReport = null;
+      if (finalObs.matchWinner !== null) {
+        void this.onlineSession?.reportBotMatchResult(
+          this.activeOnlineBotMatch,
+          finalObs.teams[myTeam].score,
+          finalObs.teams[oppTeam].score,
+          Math.max(1, this.matchBreakdown.handsPlayed),
+        );
+      }
+      this.screen = 'match_over';
+      this.render();
+      return;
+    }
+
+    if (this.localTransport !== null) {
+      this.pausedMatch = null;
+    }
+
     if (
       this.localTransport !== null &&
       this.currentMatchId &&
@@ -3815,6 +3992,9 @@ export class GameController {
     if (this.transport.kind === 'remote') {
       return resolveRivalDisplayName(this.viewerSeatId, this.seatNamesMap, 'Rival');
     }
+    if (this.activeOnlineBotMatch) {
+      return `${this.activeOnlineBotMatch.bot.displayName} · ${this.activeOnlineBotMatch.bot.elo} Elo`;
+    }
     if (
       (this.activeMatchContext.mode === 'ranked' || this.activeMatchContext.mode === 'tournament') &&
       this.activeMatchContext.opponentName
@@ -3832,6 +4012,15 @@ export class GameController {
   private getCompetitiveTableInfo(): TableCompetitiveInfo | null {
     if (this.transport.kind === 'remote') {
       return null;
+    }
+    if (this.activeOnlineBotMatch) {
+      return {
+        modeBadge:
+          this.activeOnlineBotMatch.competitionKind === 'tournament'
+            ? 'Torneo online'
+            : 'Liga online',
+        playerLabel: this.league.humanDisplayName,
+      };
     }
     if (this.activeMatchContext.mode === 'ranked') {
       const myElo =
@@ -4387,9 +4576,11 @@ export class GameController {
         ? roomCode
           ? `Sala ${roomCode}`
           : 'Mesa online'
-        : obs && this.activeMatchContext.mode !== 'quick'
+        : obs && this.activeOnlineBotMatch
           ? this.getRivalLabel()
-          : undefined;
+          : obs && this.activeMatchContext.mode !== 'quick'
+            ? this.getRivalLabel()
+            : undefined;
     let statsBodyHtml: string | undefined;
     if (this.activeModal === 'stats') {
       if (this.statsModalMod) {
@@ -4509,7 +4700,7 @@ export class GameController {
       this.quickMatchWithFlor,
       statsBodyHtml,
       this.viewerSeatId,
-      this.transport.kind === 'remote',
+      this.transport.kind === 'remote' || this.activeOnlineBotMatch !== null,
       this.seatNamesMap,
     );
   }
@@ -4950,6 +5141,7 @@ export class GameController {
       const isRemote = this.transport.kind === 'remote';
       const closingQuote =
         !isRemote &&
+        !this.activeOnlineBotMatch &&
         this.settings.rivalBanterEnabled &&
         this.activeMatchContext.mode !== 'quick' &&
         this.activeMatchContext.opponentId
@@ -4959,13 +5151,20 @@ export class GameController {
               obs.matchWinner === getOpposingViewerTeamId(this.viewerSeatId),
             )
           : null;
-      const onlineMatchInfo: OnlineMatchOverInfo | null = isRemote
-        ? {
-            roomCode: this.onlineSession?.getRoomCode() ?? null,
-            rivalLabel: obs.config.playerCount === 2 ? this.getRivalLabel() : null,
-            onBackToOnlineLobby: () => this.returnFromMatchToOnlineLobby(),
-          }
-        : null;
+      const onlineMatchInfo: OnlineMatchOverInfo | null =
+        isRemote || this.activeOnlineBotMatch !== null
+          ? this.onlineSession
+            ? this.onlineSession.buildMatchOverInfo(
+                obs.config.playerCount === 2 ? this.getRivalLabel() : null,
+                () => this.returnFromMatchToOnlineLobby(),
+                this.activeOnlineBotMatch,
+              )
+            : {
+                roomCode: null,
+                rivalLabel: obs.config.playerCount === 2 ? this.getRivalLabel() : null,
+                onBackToOnlineLobby: () => this.returnFromMatchToOnlineLobby(),
+              }
+          : null;
       renderMatchOverView(
         this.screenRoot,
         obs,

@@ -20,11 +20,13 @@ export interface AuthenticatedUser {
 
 export type AuthVerifier = (jwt: string) => Promise<AuthenticatedUser | null>;
 
-export interface EdgeHttpDeps {
+export interface AuthenticatedHttpDeps<D> {
   readonly verifyJwt: AuthVerifier;
-  readonly createServiceDeps: () => RoomServiceDeps;
+  readonly createServiceDeps: () => D;
   readonly cors?: CorsConfig;
 }
+
+export type EdgeHttpDeps = AuthenticatedHttpDeps<RoomServiceDeps>;
 
 const BEARER_REGEX = /^[Bb]earer\s+(\S+)$/;
 const TEXT_ENCODER = new TextEncoder();
@@ -66,9 +68,9 @@ export function extractBearerToken(req: Request): string | null {
   return match?.[1] ?? null;
 }
 
-export function createRoomHttpHandler<R>(
-  handler: RoomHandler<R>,
-  edgeDeps: EdgeHttpDeps,
+export function createAuthenticatedHttpHandler<R, D>(
+  handler: (deps: D, userId: string, body: unknown) => Promise<R>,
+  edgeDeps: AuthenticatedHttpDeps<D>,
 ): (req: Request) => Promise<Response> {
   return async (req: Request): Promise<Response> => {
     const cors = resolveCorsHeaders(req, edgeDeps.cors);
@@ -134,4 +136,11 @@ export function createRoomHttpHandler<R>(
       return errorResponse(500, 'INTERNAL_ERROR', 'Error interno del servidor', cors.headers);
     }
   };
+}
+
+export function createRoomHttpHandler<R>(
+  handler: RoomHandler<R>,
+  edgeDeps: EdgeHttpDeps,
+): (req: Request) => Promise<Response> {
+  return createAuthenticatedHttpHandler(handler, edgeDeps);
 }

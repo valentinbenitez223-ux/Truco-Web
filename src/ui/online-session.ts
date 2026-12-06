@@ -1,5 +1,15 @@
 import type { SeatId, TeamId } from '../engine/index.js';
+import {
+  type CompetitionKind,
+  type OnlineBotMatchLaunchInfo,
+  type OnlineCompetitionSnapshot,
+  type OnlineCompetitionSummary,
+  type OnlineLeagueBotSelection,
+  pickAdditionalBotsForDifficulty,
+  pickDefaultLeaguePresetBots,
+} from '../transport/competition-protocol.js';
 import type { RoomConfig, RoomLobbySnapshot } from '../transport/protocol.js';
+import { SupabaseCompetitionClient } from '../transport/supabase-competition-client.js';
 import {
   type RoomAbandonedInfo,
   SupabaseMatchTransport,
@@ -7,14 +17,26 @@ import {
 import type { TransportUpdate } from '../transport/types.js';
 import { escapeHtml } from './html-escape.js';
 import {
+  type OnlineCompetitionUiState,
+  type OnlineLeagueDraft,
+  type OnlineLeagueViewTab,
+  type OnlineScreenSection,
+  type OnlineTournamentDraft,
+} from './online-competition-view.js';
+import {
+  copyTextWithFallback,
   type OnlineLobbyTab,
   type OnlineLobbyUiState,
   renderOnlineLobbyView,
 } from './online-lobby-view.js';
+import type { OnlineMatchOverInfo } from './match-over-view.js';
 import {
+  buildCompetitionShareUrl,
+  clearSavedOnlineCompetition,
   hasSupabaseEnvConfigured,
   sanitizeRoomCodeDraft,
-  stripSalaQueryParamFromUrl,
+  stripOnlineQueryParamsFromUrl,
+  writeSavedOnlineCompetition,
 } from './online-url.js';
 import type { OnlineTableUiState } from './table-view.js';
 
@@ -32,6 +54,14 @@ export interface OnlineSessionHost {
   onBackToMenu(): void;
   onAttachTransport(transport: SupabaseMatchTransport): void;
   onDetachTransport(): void;
+  onStartCompetitionBotMatch?(launch: OnlineBotMatchLaunchInfo): void;
+}
+
+interface PendingBotMatchReport {
+  readonly launch: OnlineBotMatchLaunchInfo;
+  readonly playerScore: number;
+  readonly botScore: number;
+  readonly handsPlayed: number;
 }
 
 /**
@@ -120,7 +150,9 @@ export class OnlineSessionController {
   private readonly host: OnlineSessionHost;
   private transport: SupabaseMatchTransport | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
+  private competitionClient: SupabaseCompetitionClient | null = null;
 
+  private section: OnlineScreenSection = 'room';
   private tab: OnlineLobbyTab = 'create';
   private createConfig: RoomConfig = {
     playerCount: 2,
@@ -142,6 +174,45 @@ export class OnlineSessionController {
   private submittingAction = false;
   private actionError: string | null = null;
   private actionErrorTimerId: number | null = null;
+
+  // Online Tournaments & Leagues state
+  private compSubTab: 'create' | 'join' = 'create';
+  private compJoinCode = '';
+  private myCompetitions: readonly OnlineCompetitionSummary[] = [];
+  private activeCompetition: OnlineCompetitionSnapshot | null = null;
+  private tournamentDraft: OnlineTournamentDraft = {
+    name: '',
+    size: 8,
+    targetScore: 30,
+    withFlor: false,
+  };
+  private leagueDraft: OnlineLeagueDraft = {
+    name: '',
+    format: 'elo',
+    targetScore: 30,
+    withFlor: false,
+    botsMode: 'none',
+    selectedBots: [],
+    quickDifficulty: 'leyenda',
+    searchQuery: '',
+    filterDifficulty: 'all',
+  };
+  private editingLeagueBots = false;
+  private editBotsSelection: OnlineLeagueBotSelection[] = [];
+  private selectedTournamentRound = 0;
+  private selectedLeagueTab: OnlineLeagueViewTab = 'standings';
+  private selectedLeagueRound = 0;
+  private leagueMyMatchesOnly = false;
+  private activeRoomCompetition: {
+    readonly kind: CompetitionKind;
+    readonly id: string;
+    readonly name: string;
+    readonly matchId: string;
+  } | null = null;
+  private activeBotLaunch: OnlineBotMatchLaunchInfo | null = null;
+  private pendingBotReport: PendingBotMatchReport | null = null;
+  private botSyncStatus: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
+  private botSyncError: string | null = null;
 
   public constructor(host: OnlineSessionHost) {
     this.host = host;
@@ -171,10 +242,52 @@ export class OnlineSessionController {
     return this.transport?.getAbandonedInfo() ?? null;
   }
 
-  public openLobby(initialTab: OnlineLobbyTab = 'create', prefillCode?: string): void {
+  public getActiveRoomCompetition(): {
+    readonly kind: CompetitionKind;
+    readonly id: string;
+    readonly name: string;
+    readonly matchId: string;
+  } | null {
+    return this.activeRoomCompetition;
+  }
+
+  public openLobby(
+    initialTab: OnlineLobbyTab = 'create',
+    prefillCode?: string,
+    opts?: {
+      readonly section?: OnlineScreenSection;
+      readonly competitionCode?: string;
+      readonly restoreCompetitionId?: string;
+    },
+  ): void {
     this.errorMessage = null;
     this.copyFeedback = null;
     this.abandoned = null;
+    if (opts?.section) {
+      this.section = opts.section;
+    } else if (!this.lobbySnapshot && !this.autoJoinPendingCode && !this.activeCompetition) {
+      this.section = 'room';
+    }
+
+    if (opts?.competitionCode && opts.section && opts.section !== 'room') {
+      const cleaned = sanitizeRoomCodeDraft(opts.competitionCode);
+      this.compSubTab = 'join';
+      this.compJoinCode = cleaned;
+      this.activeCompetition = null;
+      void this.handleJoinCompetition(cleaned);
+      return;
+    }
+
+    if (opts?.restoreCompetitionId && opts.section && opts.section !== 'room') {
+      void this.openCompetitionById(opts.restoreCompetitionId);
+      return;
+    }
+
+    if (this.section !== 'room') {
+      void this.refreshMyCompetitionsAndWatch();
+      return;
+    }
+
     if (!this.lobbySnapshot && !this.autoJoinPendingCode) {
       this.tab = initialTab;
       if (prefillCode !== undefined) {
@@ -185,6 +298,7 @@ export class OnlineSessionController {
 
   public startAutoReconnect(roomCode: string): void {
     const cleaned = sanitizeRoomCodeDraft(roomCode);
+    this.section = 'room';
     this.tab = 'join';
     this.joinCode = cleaned;
     this.autoJoinPendingCode = cleaned;
@@ -195,8 +309,154 @@ export class OnlineSessionController {
     void this.handleJoinRoom(cleaned, true);
   }
 
+  public returnToCompetitionFromMatch(): void {
+    const targetComp = this.activeRoomCompetition ?? (this.activeBotLaunch
+      ? {
+          kind: this.activeBotLaunch.competitionKind,
+          id: this.activeBotLaunch.competitionId,
+          name: this.activeBotLaunch.competitionName,
+          matchId: this.activeBotLaunch.matchId,
+        }
+      : null);
+
+    this.activeRoomCompetition = null;
+    this.activeBotLaunch = null;
+    this.pendingBotReport = null;
+    this.botSyncStatus = 'idle';
+    this.botSyncError = null;
+    this.abandoned = null;
+    this.busy = false;
+    this.busyLabel = null;
+    this.errorMessage = null;
+
+    if (targetComp) {
+      this.section = targetComp.kind;
+      void this.openCompetitionById(targetComp.id);
+      return;
+    }
+    this.section = 'room';
+  }
+
+  public buildMatchOverInfo(
+    rivalLabel: string | null,
+    onBackToOnlineLobby: () => void,
+    botLaunch: OnlineBotMatchLaunchInfo | null = null,
+  ): OnlineMatchOverInfo {
+    const linked = this.activeRoomCompetition;
+    if (botLaunch) {
+      return {
+        roomCode: null,
+        rivalLabel,
+        onBackToOnlineLobby,
+        competitionKind: botLaunch.competitionKind,
+        competitionName: botLaunch.competitionName,
+        syncStatus: this.botSyncStatus === 'idle' ? null : this.botSyncStatus,
+        syncErrorMessage: this.botSyncError,
+        onRetrySync: () => {
+          void this.retryPendingBotReport();
+        },
+      };
+    }
+    return {
+      roomCode: this.getRoomCode(),
+      rivalLabel,
+      onBackToOnlineLobby,
+      competitionKind: linked?.kind ?? null,
+      competitionName: linked?.name ?? null,
+    };
+  }
+
+  public async reportBotMatchResult(
+    launch: OnlineBotMatchLaunchInfo,
+    playerScore: number,
+    botScore: number,
+    handsPlayed: number,
+  ): Promise<void> {
+    this.activeBotLaunch = launch;
+    this.pendingBotReport = { launch, playerScore, botScore, handsPlayed };
+    this.botSyncStatus = 'saving';
+    this.botSyncError = null;
+    if (this.host.getScreen() === 'match_over') {
+      this.host.onRender();
+    }
+    await this.executePendingBotReport();
+  }
+
+  public async retryPendingBotReport(): Promise<void> {
+    if (!this.pendingBotReport || this.botSyncStatus === 'saving') {
+      return;
+    }
+    this.botSyncStatus = 'saving';
+    this.botSyncError = null;
+    this.host.onRender();
+    await this.executePendingBotReport();
+  }
+
+  private async executePendingBotReport(): Promise<void> {
+    const pending = this.pendingBotReport;
+    if (!pending || this.host.isDisposed()) {
+      return;
+    }
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.reportBotMatch(
+        pending.launch.competitionId,
+        pending.launch.matchId,
+        pending.playerScore,
+        pending.botScore,
+        Math.max(1, pending.handsPlayed),
+      );
+      if (this.host.isDisposed()) {
+        return;
+      }
+      if (!res.ok) {
+        this.botSyncStatus = 'error';
+        this.botSyncError = res.error.message;
+      } else {
+        this.applyCompetitionSnapshot(res.data.competition);
+        this.pendingBotReport = null;
+        this.botSyncStatus = 'saved';
+        this.botSyncError = null;
+      }
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.botSyncStatus = 'error';
+        this.botSyncError = 'Error de red al guardar el resultado.';
+      }
+    }
+    if (!this.host.isDisposed() && this.host.getScreen() === 'match_over') {
+      this.host.onRender();
+    }
+  }
+
   public renderLobby(container: HTMLElement): void {
+    const competitionState: OnlineCompetitionUiState | undefined =
+      this.section === 'tournament' || this.section === 'league'
+        ? {
+            section: this.section,
+            subTab: this.compSubTab,
+            playerName: this.host.getPlayerName(),
+            userId: this.competitionClient?.getUserId() ?? null,
+            myCompetitions: this.myCompetitions,
+            activeSnapshot: this.activeCompetition,
+            tournamentDraft: this.tournamentDraft,
+            leagueDraft: this.leagueDraft,
+            editingLeagueBots: this.editingLeagueBots,
+            editBotsSelection: this.editBotsSelection,
+            joinCode: this.compJoinCode,
+            selectedTournamentRound: this.selectedTournamentRound,
+            selectedLeagueTab: this.selectedLeagueTab,
+            selectedLeagueRound: this.selectedLeagueRound,
+            leagueMyMatchesOnly: this.leagueMyMatchesOnly,
+            isBusy: this.busy,
+            busyLabel: this.busyLabel,
+            errorMessage: this.errorMessage,
+            copyFeedback: this.copyFeedback,
+          }
+        : undefined;
+
     const state: OnlineLobbyUiState = {
+      section: this.section,
       tab: this.tab,
       playerName: this.host.getPlayerName(),
       createConfig: this.createConfig,
@@ -211,6 +471,10 @@ export class OnlineSessionController {
       isOffline: this.host.isOffline(),
       isConfigured: hasSupabaseEnvConfigured(),
       connectionStatus: this.connectionStatus,
+      competitionState,
+      roomCompetitionContext: this.activeRoomCompetition
+        ? { kind: this.activeRoomCompetition.kind, name: this.activeRoomCompetition.name }
+        : null,
     };
 
     renderOnlineLobbyView(container, state, {
@@ -219,8 +483,27 @@ export class OnlineSessionController {
           this.handleLeaveLobby();
           return;
         }
+        if (this.section !== 'room' && this.activeCompetition) {
+          this.closeActiveCompetition();
+          return;
+        }
         this.leaveAndDetach(false);
         this.host.onCloseToMenu();
+      },
+      onSelectSection: (section) => {
+        if (this.busy || this.section === section) {
+          return;
+        }
+        this.section = section;
+        this.errorMessage = null;
+        this.copyFeedback = null;
+        if (section === 'tournament' || section === 'league') {
+          if (this.activeCompetition && this.activeCompetition.kind !== section) {
+            this.closeActiveCompetition(false);
+          }
+          void this.refreshMyCompetitionsAndWatch();
+        }
+        this.host.onRender();
       },
       onSelectTab: (tab) => {
         if (this.tab === tab && this.errorMessage === null) {
@@ -262,12 +545,140 @@ export class OnlineSessionController {
       onCopyFeedback: (message) => {
         this.setCopyFeedback(message);
       },
+      competitionCallbacks: {
+        onSelectSubTab: (tab) => {
+          this.compSubTab = tab;
+          this.errorMessage = null;
+          this.host.onRender();
+        },
+        onChangePlayerName: (rawName) => {
+          this.host.onUpdatePlayerName(rawName);
+        },
+        onChangeJoinCode: (code) => {
+          this.compJoinCode = sanitizeRoomCodeDraft(code);
+          if (this.errorMessage !== null) {
+            this.errorMessage = null;
+            this.host.getScreenRoot().querySelector('[data-testid="online-error-banner"]')?.remove();
+          }
+        },
+        onChangeTournamentDraft: (patch) => {
+          const onlyName = Object.keys(patch).length === 1 && 'name' in patch;
+          this.tournamentDraft = { ...this.tournamentDraft, ...patch };
+          this.errorMessage = null;
+          if (!onlyName) {
+            this.host.onRender();
+          }
+        },
+        onChangeLeagueDraft: (patch) => {
+          const keys = Object.keys(patch);
+          const inlineOnly =
+            keys.length === 1 && (keys[0] === 'name' || keys[0] === 'searchQuery');
+          this.leagueDraft = { ...this.leagueDraft, ...patch };
+          this.errorMessage = null;
+          if (!inlineOnly) {
+            this.host.onRender();
+          }
+        },
+        onQuickAddBots: (count, forEdit) => {
+          this.handleQuickAddBots(count, forEdit);
+        },
+        onToggleBotSelection: (botId, forEdit) => {
+          this.handleToggleBotSelection(botId, forEdit);
+        },
+        onClearBotsSelection: (forEdit) => {
+          this.handleClearBotsSelection(forEdit);
+        },
+        onCreateTournament: () => {
+          void this.handleCreateTournament();
+        },
+        onCreateLeague: () => {
+          void this.handleCreateLeague();
+        },
+        onJoinCompetition: (override) => {
+          void this.handleJoinCompetition(override);
+        },
+        onOpenCompetitionSummary: (summary) => {
+          void this.openCompetitionById(summary.id);
+        },
+        onCloseActiveCompetition: () => {
+          this.closeActiveCompetition();
+        },
+        onCopyShareLink: (snap) => {
+          void this.handleCopyCompetitionLink(snap);
+        },
+        onShareNative: (snap) => {
+          void this.handleShareCompetitionNative(snap);
+        },
+        onStartCompetition: (compId) => {
+          void this.handleStartCompetition(compId);
+        },
+        onLeaveCompetition: (compId) => {
+          void this.handleLeaveCompetition(compId);
+        },
+        onSelectTournamentRound: (roundIdx) => {
+          this.selectedTournamentRound = roundIdx;
+          this.host.onRender();
+        },
+        onOpenMatchRoom: (compId, matchId) => {
+          void this.handleOpenCompetitionRoom(compId, matchId);
+        },
+        onJoinExistingMatchRoom: (roomCode, snap, matchId) => {
+          this.activeRoomCompetition = {
+            kind: snap.kind,
+            id: snap.id,
+            name: snap.name,
+            matchId,
+          };
+          void this.handleJoinRoom(roomCode, false);
+        },
+        onStartBotMatch: (compId, target) => {
+          void this.handleStartCompetitionBotMatch(compId, target);
+        },
+        onSelectLeagueTab: (tab) => {
+          this.selectedLeagueTab = tab;
+          if (tab === 'bots' && this.activeCompetition) {
+            this.editBotsSelection = this.extractCurrentBotSelections(this.activeCompetition);
+          }
+          this.host.onRender();
+        },
+        onSelectLeagueRound: (roundIdx) => {
+          this.selectedLeagueRound = roundIdx;
+          this.host.onRender();
+        },
+        onToggleLeagueMyMatchesOnly: () => {
+          this.leagueMyMatchesOnly = !this.leagueMyMatchesOnly;
+          this.host.onRender();
+        },
+        onToggleEditingLeagueBots: (open) => {
+          this.editingLeagueBots = open;
+          if (open && this.activeCompetition) {
+            this.editBotsSelection = this.extractCurrentBotSelections(this.activeCompetition);
+          }
+          this.host.onRender();
+        },
+        onSaveLeagueBots: (compId) => {
+          void this.handleSaveLeagueBots(compId);
+        },
+        onCreateChallenge: (compId, oppId) => {
+          void this.handleCreateLeagueChallenge(compId, oppId);
+        },
+        onCancelChallenge: (compId, matchId) => {
+          void this.handleCancelChallenge(compId, matchId);
+        },
+        onSimulateBotRound: (compId) => {
+          void this.handleSimulateBotRound(compId);
+        },
+      },
     });
   }
 
   public handleEscapeKey(): boolean {
     if (this.busy || this.lobbySnapshot) {
       return false;
+    }
+    if (this.section !== 'room' && this.activeCompetition) {
+      this.closeActiveCompetition();
+      return true;
     }
     this.leaveAndDetach(false);
     this.host.onCloseToMenu();
@@ -311,7 +722,7 @@ export class OnlineSessionController {
     this.errorMessage = null;
     this.submittingAction = false;
     this.clearActionError();
-    stripSalaQueryParamFromUrl();
+    stripOnlineQueryParamsFromUrl();
   }
 
   public setSubmittingAction(submitting: boolean, patchDom = true): void {
@@ -379,7 +790,8 @@ export class OnlineSessionController {
     this.errorMessage = null;
     this.copyFeedback = null;
     this.detachTransportOnly(leaveRemote);
-    stripSalaQueryParamFromUrl();
+    this.competitionClient?.unwatch();
+    stripOnlineQueryParamsFromUrl();
   }
 
   public dispose(): void {
@@ -394,6 +806,8 @@ export class OnlineSessionController {
       this.transport.dispose();
       this.transport = null;
     }
+    this.competitionClient?.dispose();
+    this.competitionClient = null;
   }
 
   private ensureTransport(): SupabaseMatchTransport {
@@ -419,6 +833,13 @@ export class OnlineSessionController {
     return instance;
   }
 
+  private ensureCompetitionClient(): SupabaseCompetitionClient {
+    if (!this.competitionClient) {
+      this.competitionClient = new SupabaseCompetitionClient();
+    }
+    return this.competitionClient;
+  }
+
   private detachTransportOnly(leaveRemote: boolean): void {
     this.lobbyUnsubscribe?.();
     this.lobbyUnsubscribe = null;
@@ -441,10 +862,618 @@ export class OnlineSessionController {
     this.autoJoinPendingCode = null;
   }
 
+  // -------------------------------------------------------------------------
+  // Competition Management Methods
+  // -------------------------------------------------------------------------
+
+  private maxBotsForActiveOrDraft(): number {
+    if (this.activeCompetition) {
+      const cap = this.activeCompetition.config.leagueFormat === 'round_robin' ? 16 : 32;
+      const humans = this.activeCompetition.state.participants.filter((p) => !p.isBot).length;
+      return Math.max(0, cap - humans);
+    }
+    const cap = this.leagueDraft.format === 'round_robin' ? 16 : 32;
+    return Math.max(0, cap - 1);
+  }
+
+  private extractCurrentBotSelections(snap: OnlineCompetitionSnapshot): OnlineLeagueBotSelection[] {
+    return snap.state.participants
+      .filter((p) => p.isBot && p.botId)
+      .map((p) => ({
+        botId: p.botId!,
+        ...(p.difficulty ? { difficulty: p.difficulty } : {}),
+      }));
+  }
+
+  private lockedBotIdsInActive(): Set<string> {
+    if (!this.activeCompetition) {
+      return new Set<string>();
+    }
+    return new Set(
+      this.activeCompetition.state.participants
+        .filter((p) => p.isBot && p.matchesPlayed > 0 && p.botId)
+        .map((p) => p.botId!),
+    );
+  }
+
+  private handleQuickAddBots(count: number, forEdit: boolean): void {
+    const maxBots = this.maxBotsForActiveOrDraft();
+    const current = forEdit ? this.editBotsSelection : this.leagueDraft.selectedBots;
+    const roomLeft = Math.max(0, maxBots - current.length);
+    if (roomLeft <= 0) {
+      return;
+    }
+    const existingIds = new Set(current.map((s) => s.botId));
+    const added = pickAdditionalBotsForDifficulty(
+      this.leagueDraft.quickDifficulty,
+      Math.min(count, roomLeft),
+      existingIds,
+    );
+    if (forEdit) {
+      this.editBotsSelection = [...this.editBotsSelection, ...added];
+    } else {
+      this.leagueDraft = {
+        ...this.leagueDraft,
+        selectedBots: [...this.leagueDraft.selectedBots, ...added],
+      };
+    }
+    this.host.onRender();
+  }
+
+  private handleToggleBotSelection(botId: string, forEdit: boolean): void {
+    if (forEdit && this.lockedBotIdsInActive().has(botId)) {
+      return;
+    }
+    const current = forEdit ? this.editBotsSelection : this.leagueDraft.selectedBots;
+    const exists = current.some((s) => s.botId === botId);
+    let next: OnlineLeagueBotSelection[];
+    if (exists) {
+      next = current.filter((s) => s.botId !== botId);
+    } else {
+      if (current.length >= this.maxBotsForActiveOrDraft()) {
+        return;
+      }
+      next = [...current, { botId }];
+    }
+    if (forEdit) {
+      this.editBotsSelection = next;
+    } else {
+      this.leagueDraft = { ...this.leagueDraft, selectedBots: next };
+    }
+    this.host.onRender();
+  }
+
+  private handleClearBotsSelection(forEdit: boolean): void {
+    if (forEdit) {
+      const locked = this.lockedBotIdsInActive();
+      this.editBotsSelection = this.editBotsSelection.filter((s) => locked.has(s.botId));
+    } else {
+      this.leagueDraft = { ...this.leagueDraft, selectedBots: [] };
+    }
+    this.host.onRender();
+  }
+
+  private applyCompetitionSnapshot(snapshot: OnlineCompetitionSnapshot): void {
+    const client = this.ensureCompetitionClient();
+    client.applyIncomingSnapshot(snapshot);
+    this.activeCompetition = snapshot;
+    this.section = snapshot.kind;
+    writeSavedOnlineCompetition({
+      kind: snapshot.kind,
+      id: snapshot.id,
+      code: snapshot.code,
+    });
+    if (snapshot.kind === 'tournament' && snapshot.state.rounds.length > 0) {
+      const firstOpenRound = snapshot.state.rounds.findIndex((r) =>
+        r.matches.some((m) => m.status !== 'completed'),
+      );
+      if (firstOpenRound >= 0) {
+        this.selectedTournamentRound = firstOpenRound;
+      } else {
+        this.selectedTournamentRound = snapshot.state.rounds.length - 1;
+      }
+    }
+    client.watchCompetition(snapshot.id, snapshot.version, {
+      onUpdate: (updated) => {
+        this.applyCompetitionSnapshot(updated);
+        if (!this.host.isDisposed() && this.host.getScreen() === 'online') {
+          this.host.onRender();
+        }
+      },
+      onConnectionStatus: (conn) => {
+        this.connectionStatus = conn.reconnecting ? 'reconnecting' : conn.connected ? 'connected' : 'idle';
+        if (!this.host.isDisposed() && this.host.getScreen() === 'online') {
+          this.host.onRender();
+        }
+      },
+    });
+  }
+
+  private closeActiveCompetition(renderAfter = true): void {
+    this.competitionClient?.unwatch();
+    this.activeCompetition = null;
+    this.editingLeagueBots = false;
+    this.errorMessage = null;
+    this.connectionStatus = 'idle';
+    clearSavedOnlineCompetition();
+    if (renderAfter) {
+      void this.refreshMyCompetitionsAndWatch();
+      this.host.onRender();
+    }
+  }
+
+  private async refreshMyCompetitionsAndWatch(): Promise<void> {
+    if (!hasSupabaseEnvConfigured() || this.host.isOffline()) {
+      return;
+    }
+    const client = this.ensureCompetitionClient();
+    await client.ensureUserId();
+    const res = await client.listMyCompetitions();
+    if (this.host.isDisposed()) {
+      return;
+    }
+    if (res.ok) {
+      this.myCompetitions = res.data.competitions;
+      if (this.host.getScreen() === 'online') {
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async openCompetitionById(competitionId: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.busyLabel = 'Cargando…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      await client.ensureUserId();
+      const res = await client.getCompetition({ competitionId });
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        clearSavedOnlineCompetition();
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      stripOnlineQueryParamsFromUrl();
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo cargar la competencia.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        if (this.host.getScreen() === 'online') {
+          this.host.onRender();
+        }
+      }
+    }
+  }
+
+  private async handleCreateTournament(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Creando torneo…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      await client.ensureUserId();
+      const res = await client.createCompetition({
+        kind: 'tournament',
+        name: this.tournamentDraft.name.trim() || 'Copa de Amigos',
+        displayName: this.host.getPlayerName(),
+        config: {
+          size: this.tournamentDraft.size,
+          targetScore: this.tournamentDraft.targetScore,
+          withFlor: this.tournamentDraft.withFlor,
+        },
+      });
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      stripOnlineQueryParamsFromUrl();
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo crear el torneo.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleCreateLeague(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Creando liga…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    const bots =
+      this.leagueDraft.botsMode === 'none'
+        ? []
+        : this.leagueDraft.botsMode === 'suggested'
+          ? pickDefaultLeaguePresetBots()
+          : this.leagueDraft.selectedBots;
+
+    try {
+      const client = this.ensureCompetitionClient();
+      await client.ensureUserId();
+      const res = await client.createCompetition({
+        kind: 'league',
+        name: this.leagueDraft.name.trim() || 'Liga de Amigos',
+        displayName: this.host.getPlayerName(),
+        config: {
+          leagueFormat: this.leagueDraft.format,
+          targetScore: this.leagueDraft.targetScore,
+          withFlor: this.leagueDraft.withFlor,
+        },
+        bots,
+      });
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      stripOnlineQueryParamsFromUrl();
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo crear la liga.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleJoinCompetition(overrideCode?: string): Promise<void> {
+    const code = sanitizeRoomCodeDraft(overrideCode ?? this.compJoinCode);
+    if (code.length !== 4) {
+      this.errorMessage = 'Ingresá un código válido de 4 letras.';
+      this.host.onRender();
+      return;
+    }
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Uniéndose…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      await client.ensureUserId();
+      const res = await client.joinCompetition(code, this.host.getPlayerName());
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      stripOnlineQueryParamsFromUrl();
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo unir con ese código.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleStartCompetition(compId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Armando cruces…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.startCompetition(compId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.editingLeagueBots = false;
+      this.applyCompetitionSnapshot(res.data.competition);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo iniciar la competencia.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleSaveLeagueBots(compId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Guardando bots…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.updateLeagueBots(compId, this.editBotsSelection);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.editingLeagueBots = false;
+      this.applyCompetitionSnapshot(res.data.competition);
+      this.setCopyFeedback('Lista de bots actualizada.');
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo actualizar los bots.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleLeaveCompetition(compId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Saliendo…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.leaveCompetition(compId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.closeActiveCompetition();
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo salir de la competencia.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleOpenCompetitionRoom(compId: string, matchId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Abriendo mesa…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.openMatchRoom(compId, matchId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      this.activeRoomCompetition = {
+        kind: res.data.competition.kind,
+        id: res.data.competition.id,
+        name: res.data.competition.name,
+        matchId: res.data.match.id,
+      };
+      this.busy = false;
+      this.busyLabel = null;
+      await this.handleJoinRoom(res.data.roomCode, false);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo abrir la mesa del cruce.';
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleCreateLeagueChallenge(compId: string, opponentParticipantId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Creando desafío…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.createChallenge(compId, opponentParticipantId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      this.activeRoomCompetition = {
+        kind: res.data.competition.kind,
+        id: res.data.competition.id,
+        name: res.data.competition.name,
+        matchId: res.data.match.id,
+      };
+      this.busy = false;
+      this.busyLabel = null;
+      await this.handleJoinRoom(res.data.roomCode, false);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo crear el desafío.';
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleCancelChallenge(compId: string, matchId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Cancelando…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.cancelChallenge(compId, matchId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo cancelar el desafío.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleStartCompetitionBotMatch(
+    compId: string,
+    target: { readonly matchId?: string; readonly botParticipantId?: string },
+  ): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Preparando partida…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.startBotMatch(compId, target);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      this.activeBotLaunch = res.data.launch;
+      this.pendingBotReport = null;
+      this.botSyncStatus = 'idle';
+      this.botSyncError = null;
+      this.competitionClient?.unwatch();
+      this.host.onStartCompetitionBotMatch?.(res.data.launch);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo iniciar el duelo contra el bot.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        if (this.host.getScreen() === 'online') {
+          this.host.onRender();
+        }
+      }
+    }
+  }
+
+  private async handleSimulateBotRound(compId: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.busyLabel = 'Simulando bots…';
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const client = this.ensureCompetitionClient();
+      const res = await client.simulateBotRound(compId);
+      if (this.host.isDisposed()) return;
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.applyCompetitionSnapshot(res.data.competition);
+      this.setCopyFeedback(`Se simularon ${res.data.simulatedCount} cruces entre bots.`);
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo simular la fecha de bots.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        this.host.onRender();
+      }
+    }
+  }
+
+  private async handleCopyCompetitionLink(snapshot: OnlineCompetitionSnapshot): Promise<void> {
+    const shareUrl = buildCompetitionShareUrl(snapshot.kind, snapshot.code);
+    const ok = await copyTextWithFallback(shareUrl);
+    this.setCopyFeedback(
+      ok ? `¡Enlace copiado! (${snapshot.code})` : `Compartí este código: ${snapshot.code}`,
+    );
+  }
+
+  private async handleShareCompetitionNative(snapshot: OnlineCompetitionSnapshot): Promise<void> {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return;
+    }
+    const shareUrl = buildCompetitionShareUrl(snapshot.kind, snapshot.code);
+    try {
+      await navigator.share({
+        title: `Truco Argentino — ${snapshot.name}`,
+        text: `Sumate a "${snapshot.name}" en Truco Argentino (código ${snapshot.code})`,
+        url: shareUrl,
+      });
+      this.setCopyFeedback('¡Invitación compartida!');
+    } catch {
+      // User canceled share sheet cleanly
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Classic Room Methods (Mesa)
+  // -------------------------------------------------------------------------
+
   private async handleCreateRoom(): Promise<void> {
     if (this.busy) {
       return;
     }
+    this.activeRoomCompetition = null;
     this.busy = true;
     this.busyLabel = 'Creando sala…';
     this.errorMessage = null;
@@ -470,7 +1499,7 @@ export class OnlineSessionController {
       this.lobbySnapshot = res.data.room;
       this.roomCode = res.data.room.code;
       this.errorMessage = null;
-      stripSalaQueryParamFromUrl();
+      stripOnlineQueryParamsFromUrl();
     } catch {
       if (!this.host.isDisposed()) {
         if (!this.transport?.getRoomId()) {
@@ -505,6 +1534,9 @@ export class OnlineSessionController {
     if (this.busy && !isAutoReconnect) {
       return;
     }
+    if (!overrideCode) {
+      this.activeRoomCompetition = null;
+    }
     this.busy = true;
     this.busyLabel = isAutoReconnect ? 'Reconectando a tu mesa…' : 'Uniéndose a la mesa…';
     this.errorMessage = null;
@@ -528,11 +1560,15 @@ export class OnlineSessionController {
         this.errorMessage = isAutoReconnect
           ? 'La sala anterior ya no está activa.'
           : errMsg;
-        this.tab = 'join';
-        this.joinCode = isAutoReconnect ? '' : code;
+        if (!overrideCode) {
+          this.section = 'room';
+          this.tab = 'join';
+          this.joinCode = isAutoReconnect ? '' : code;
+        }
         return;
       }
-      stripSalaQueryParamFromUrl();
+      stripOnlineQueryParamsFromUrl();
+      this.section = 'room';
       this.lobbySnapshot = res.data.room;
       this.roomCode = res.data.room.code;
       this.errorMessage = null;
@@ -542,8 +1578,11 @@ export class OnlineSessionController {
         this.errorMessage = isAutoReconnect
           ? 'No se pudo reconectar a la mesa anterior.'
           : 'No se pudo unir a la sala. Revisá tu conexión.';
-        this.tab = 'join';
-        this.joinCode = isAutoReconnect ? '' : code;
+        if (!overrideCode) {
+          this.section = 'room';
+          this.tab = 'join';
+          this.joinCode = isAutoReconnect ? '' : code;
+        }
       }
     } finally {
       if (!this.host.isDisposed()) {
@@ -561,7 +1600,14 @@ export class OnlineSessionController {
     if (this.busy) {
       return;
     }
+    const returnComp = this.activeRoomCompetition;
+    this.activeRoomCompetition = null;
     this.leaveAndDetach(true);
+    if (returnComp) {
+      this.section = returnComp.kind;
+      void this.openCompetitionById(returnComp.id);
+      return;
+    }
     this.host.onRender();
   }
 

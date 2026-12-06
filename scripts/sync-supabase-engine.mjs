@@ -16,6 +16,7 @@ import { dirname, join, relative, sep } from 'node:path';
 const ROOT = process.cwd();
 const ENGINE_SRC = join(ROOT, 'src', 'engine');
 const PROTOCOL_SRC = join(ROOT, 'src', 'transport', 'protocol.ts');
+const COMPETITION_PROTOCOL_SRC = join(ROOT, 'src', 'transport', 'competition-protocol.ts');
 const TARGET_DIR = join(ROOT, 'supabase', 'functions', '_shared', 'engine');
 const CHECK_MODE = process.argv.includes('--check');
 
@@ -93,6 +94,22 @@ function buildExpectedOutputs() {
   );
   // protocol.ts lands inside _shared/engine/, so `../engine/x.ts` still resolves to the synced engine.
   outputs.set('protocol.ts', transform(protocolSource));
+
+  if (outputs.has('competition-protocol.ts')) {
+    problems.push(
+      'src/engine/competition-protocol.ts collides with src/transport/competition-protocol.ts in the Deno bridge',
+    );
+  }
+  const compProtocolSource = readFileSync(COMPETITION_PROTOCOL_SRC, 'utf8');
+  problems.push(
+    ...assertAllowedImports(
+      'src/transport/competition-protocol.ts',
+      compProtocolSource,
+      (s) => s === './protocol.js' || /^\.\.\/engine\/[\w.-]+\.js$/.test(s),
+      'competition-protocol.ts may only import ./protocol.js or ../engine/<module>.js',
+    ),
+  );
+  outputs.set('competition-protocol.ts', transform(compProtocolSource));
 
   return { outputs, problems };
 }

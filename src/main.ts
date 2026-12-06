@@ -20,7 +20,11 @@ import {
   requestPersistentStorage,
 } from './storage/index.js';
 import { GameController, UrlSetupOverrides } from './ui/game-controller.js';
-import { parseSalaQueryParam } from './ui/online-url.js';
+import {
+  parseLigaQueryParam,
+  parseSalaQueryParam,
+  parseTorneoQueryParam,
+} from './ui/online-url.js';
 
 function parseSeedParam(raw: string | null): number | null {
   if (!raw || !/^-?\d+$/.test(raw.trim())) {
@@ -59,6 +63,8 @@ async function bootstrap(appRoot: HTMLElement): Promise<void> {
     initialDifficulty: parseDifficultyParam(params.get('difficulty')),
     initialPersonality: parsePersonalityParam(params.get('personality')),
     initialSalaCode: parseSalaQueryParam(window.location.search),
+    initialTorneoCode: parseTorneoQueryParam(window.location.search),
+    initialLigaCode: parseLigaQueryParam(window.location.search),
   };
 
   const storage = createIndexedDbStorageAdapter();

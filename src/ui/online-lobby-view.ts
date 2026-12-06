@@ -2,6 +2,13 @@ import type { SeatId, TeamId } from '../engine/index.js';
 import type { RoomConfig, RoomLobbySnapshot, RoomPlayerCount } from '../transport/protocol.js';
 import { escapeHtml } from './html-escape.js';
 import {
+  bindOnlineCompetitionListeners,
+  type OnlineCompetitionCallbacks,
+  type OnlineCompetitionUiState,
+  type OnlineScreenSection,
+  renderOnlineCompetitionHtml,
+} from './online-competition-view.js';
+import {
   buildRoomShareUrl,
   sanitizeRoomCodeDraft,
 } from './online-url.js';
@@ -15,6 +22,7 @@ export type OnlineLobbyTab = 'create' | 'join';
 export type OnlineConnectionBadgeState = 'idle' | 'connected' | 'reconnecting';
 
 export interface OnlineLobbyUiState {
+  readonly section?: OnlineScreenSection;
   readonly tab: OnlineLobbyTab;
   readonly playerName: string;
   readonly createConfig: RoomConfig;
@@ -29,10 +37,16 @@ export interface OnlineLobbyUiState {
   readonly isOffline: boolean;
   readonly isConfigured: boolean;
   readonly connectionStatus: OnlineConnectionBadgeState;
+  readonly competitionState?: OnlineCompetitionUiState;
+  readonly roomCompetitionContext?: {
+    readonly kind: 'tournament' | 'league';
+    readonly name: string;
+  } | null;
 }
 
 export interface OnlineLobbyCallbacks {
   readonly onBack: () => void;
+  readonly onSelectSection?: (section: OnlineScreenSection) => void;
   readonly onSelectTab: (tab: OnlineLobbyTab) => void;
   readonly onChangePlayerName: (name: string) => void;
   readonly onChangeCreateConfig: (patch: Partial<RoomConfig>) => void;
@@ -42,6 +56,7 @@ export interface OnlineLobbyCallbacks {
   readonly onJoinRoom: () => void;
   readonly onLeaveRoom: () => void;
   readonly onCopyFeedback: (message: string) => void;
+  readonly competitionCallbacks?: OnlineCompetitionCallbacks;
 }
 
 function formatRoomModeLabel(playerCount: RoomPlayerCount): string {
@@ -187,8 +202,13 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
     `;
   }).join('');
 
+  const compBadgeHtml = state.roomCompetitionContext
+    ? `<div class="comp-room-context-badge" data-testid="online-room-competition-badge">${state.roomCompetitionContext.kind === 'tournament' ? 'Torneo' : 'Liga'} · ${escapeHtml(state.roomCompetitionContext.name)}</div>`
+    : '';
+
   return `
     <section class="online-panel-card online-waiting-card art-deco-double" data-testid="online-waiting-room">
+      ${compBadgeHtml}
       <div class="online-code-plaque">
         <span class="online-code-kicker">Código de sala</span>
         <strong class="online-room-code" data-testid="online-room-code">${escapeHtml(snapshot.code)}</strong>
@@ -377,22 +397,69 @@ function renderJoinTabBody(state: OnlineLobbyUiState): string {
   `;
 }
 
+function renderModeSwitcher(section: OnlineScreenSection, isBusy: boolean): string {
+  return `
+    <div class="online-tabs online-mode-switcher" role="tablist" aria-label="Tipo de partida online">
+      <button
+        type="button"
+        role="tab"
+        class="online-tab-btn ${section === 'room' ? 'is-selected' : ''}"
+        data-testid="online-section-room"
+        data-online-section="room"
+        aria-selected="${section === 'room' ? 'true' : 'false'}"
+        ${isBusy ? 'disabled' : ''}
+      >Mesa</button>
+      <button
+        type="button"
+        role="tab"
+        class="online-tab-btn ${section === 'tournament' ? 'is-selected' : ''}"
+        data-testid="online-section-tournament"
+        data-online-section="tournament"
+        aria-selected="${section === 'tournament' ? 'true' : 'false'}"
+        ${isBusy ? 'disabled' : ''}
+      >Torneo</button>
+      <button
+        type="button"
+        role="tab"
+        class="online-tab-btn ${section === 'league' ? 'is-selected' : ''}"
+        data-testid="online-section-league"
+        data-online-section="league"
+        aria-selected="${section === 'league' ? 'true' : 'false'}"
+        ${isBusy ? 'disabled' : ''}
+      >Liga</button>
+    </div>
+  `;
+}
+
 export function renderOnlineLobbyView(
   container: HTMLElement,
   state: OnlineLobbyUiState,
   callbacks: OnlineLobbyCallbacks,
 ): void {
+  const activeSection: OnlineScreenSection = state.section ?? 'room';
   const headerBadge = renderConnectionHeaderBadge(state.connectionStatus, state.isOffline);
   const waitingSnapshot =
     state.lobbySnapshot && state.lobbySnapshot.status === 'WAITING'
       ? state.lobbySnapshot
       : null;
 
+  const isUnavailable = !state.isConfigured || (state.isOffline && !waitingSnapshot);
+  const showSectionSwitcher =
+    !isUnavailable &&
+    !waitingSnapshot &&
+    !(activeSection !== 'room' && state.competitionState?.activeSnapshot);
+
+  const switcherHtml = showSectionSwitcher
+    ? renderModeSwitcher(activeSection, state.isBusy)
+    : '';
+
   let mainContentHtml: string;
-  if (!state.isConfigured || (state.isOffline && !waitingSnapshot)) {
+  if (isUnavailable) {
     mainContentHtml = renderUnavailableBody(state);
   } else if (waitingSnapshot) {
     mainContentHtml = renderWaitingRoomBody(state, waitingSnapshot);
+  } else if (activeSection !== 'room' && state.competitionState) {
+    mainContentHtml = renderOnlineCompetitionHtml(state.competitionState);
   } else {
     mainContentHtml = `
       <section class="online-panel-card art-deco-double" data-testid="online-lobby-card">
@@ -438,6 +505,7 @@ export function renderOnlineLobbyView(
     <main class="subscreen-page" data-testid="online-screen">
       ${renderSubscreenHeader('Jugar con amigos', 'online-back-btn', headerBadge)}
       <div class="subscreen-body">
+        ${switcherHtml}
         ${mainContentHtml}
       </div>
     </main>
@@ -451,6 +519,21 @@ export function renderOnlineLobbyView(
     ?.addEventListener('click', () => {
       callbacks.onBack();
     });
+
+  if (showSectionSwitcher) {
+    container.querySelectorAll<HTMLButtonElement>('[data-online-section]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.onlineSection as OnlineScreenSection | undefined;
+        if (next) {
+          callbacks.onSelectSection?.(next);
+        }
+      });
+    });
+  }
+
+  if (isUnavailable) {
+    return;
+  }
 
   if (waitingSnapshot) {
     const shareUrl = buildRoomShareUrl(waitingSnapshot.code);
@@ -488,6 +571,15 @@ export function renderOnlineLobbyView(
       ?.addEventListener('click', () => {
         callbacks.onLeaveRoom();
       });
+    return;
+  }
+
+  if (activeSection !== 'room' && state.competitionState && callbacks.competitionCallbacks) {
+    bindOnlineCompetitionListeners(
+      container,
+      state.competitionState,
+      callbacks.competitionCallbacks,
+    );
     return;
   }
 
