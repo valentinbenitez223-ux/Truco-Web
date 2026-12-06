@@ -63,6 +63,36 @@ function formatRoomModeLabel(playerCount: RoomPlayerCount): string {
   return playerCount === 6 ? '3 vs 3' : playerCount === 4 ? '2 vs 2' : '1 vs 1';
 }
 
+export function buildInviteMessage(label: string, code: string, url: string): string {
+  return `¡Sumate a ${label} de Truco Argentino!\nCódigo: ${code}\nEntrá acá: ${url}`;
+}
+
+/**
+ * Comparte la invitación (código + enlace en el mismo texto). Si el share nativo
+ * no existe o falla (no por cancelación), copia el mensaje completo al portapapeles.
+ * Devuelve el texto de feedback a mostrar ('' si el usuario canceló).
+ */
+export async function shareInviteWithFallback(
+  title: string,
+  message: string,
+  code: string,
+): Promise<string> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text: message });
+      return '¡Invitación compartida!';
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        return '';
+      }
+    }
+  }
+  const ok = await copyTextWithFallback(message);
+  return ok
+    ? '¡Invitación copiada con código y enlace! Pegala en WhatsApp o donde quieras.'
+    : `Compartí este código: ${code}`;
+}
+
 export async function copyTextWithFallback(text: string): Promise<boolean> {
   if (
     typeof navigator !== 'undefined' &&
@@ -145,8 +175,7 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
   const occupiedCount = snapshot.seats.length;
   const remaining = Math.max(0, totalSeats - occupiedCount);
   const viewerTeam = (((state.viewerSeatId % 2) + 2) % 2) as TeamId;
-  const canNativeShare =
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const canNativeShare = true;
 
   const counterText =
     remaining === 0
@@ -550,20 +579,13 @@ export function renderOnlineLobbyView(
       });
 
     container.querySelector('[data-testid="online-share-btn"]')?.addEventListener('click', () => {
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        void navigator
-          .share({
-            title: `Truco Argentino — Sala ${waitingSnapshot.code}`,
-            text: `Sumate a mi mesa de Truco Argentino (código ${waitingSnapshot.code})`,
-            url: shareUrl,
-          })
-          .then(() => {
-            callbacks.onCopyFeedback('¡Invitación compartida!');
-          })
-          .catch(() => {
-            // User canceled share sheet cleanly
-          });
-      }
+      void shareInviteWithFallback(
+        `Truco Argentino — Sala ${waitingSnapshot.code}`,
+        buildInviteMessage('mi mesa', waitingSnapshot.code, shareUrl),
+        waitingSnapshot.code,
+      ).then((msg) => {
+        if (msg) callbacks.onCopyFeedback(msg);
+      });
     });
 
     container

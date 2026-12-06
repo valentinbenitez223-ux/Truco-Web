@@ -730,7 +730,7 @@ function renderCompetitionPlaque(
   snapshot: OnlineCompetitionSnapshot,
   state: OnlineCompetitionUiState,
 ): string {
-  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const canShare = true;
   const rulesText =
     snapshot.kind === 'tournament'
       ? `Torneo ${snapshot.config.size ?? 8} jug. · ${snapshot.config.targetScore} pts · ${snapshot.config.withFlor ? 'Con Flor' : 'Sin Flor'}`

@@ -24,7 +24,9 @@ import {
   type OnlineTournamentDraft,
 } from './online-competition-view.js';
 import {
+  buildInviteMessage,
   copyTextWithFallback,
+  shareInviteWithFallback,
   type OnlineLobbyTab,
   type OnlineLobbyUiState,
   renderOnlineLobbyView,
@@ -1449,20 +1451,13 @@ export class OnlineSessionController {
   }
 
   private async handleShareCompetitionNative(snapshot: OnlineCompetitionSnapshot): Promise<void> {
-    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
-      return;
-    }
     const shareUrl = buildCompetitionShareUrl(snapshot.kind, snapshot.code);
-    try {
-      await navigator.share({
-        title: `Truco Argentino — ${snapshot.name}`,
-        text: `Sumate a "${snapshot.name}" en Truco Argentino (código ${snapshot.code})`,
-        url: shareUrl,
-      });
-      this.setCopyFeedback('¡Invitación compartida!');
-    } catch {
-      // User canceled share sheet cleanly
-    }
+    const msg = await shareInviteWithFallback(
+      `Truco Argentino — ${snapshot.name}`,
+      buildInviteMessage(`"${snapshot.name}"`, snapshot.code, shareUrl),
+      snapshot.code,
+    );
+    if (msg) this.setCopyFeedback(msg);
   }
 
   // -------------------------------------------------------------------------
