@@ -1,7 +1,5 @@
 import {
   Action,
-  applyAction,
-  createMatch,
   DEFAULT_RULES_CONFIG,
   DomainEvent,
   getTrucoStrength,
@@ -9,7 +7,6 @@ import {
   PlayerObservation,
   RulesConfig,
   SeatId,
-  toPlayerObservation,
   TrickState,
 } from '../engine/index.js';
 import {
@@ -69,6 +66,12 @@ import {
   UserPreferences,
 } from '../storage/index.js';
 import {
+  ActionDispatchResult,
+  LocalMatchTransport,
+  MatchTransport,
+  TransportUpdate,
+} from '../transport/index.js';
+import {
   TUTORIAL_RIVAL_NAME,
   TutorialController,
 } from '../tutorial/index.js';
@@ -98,6 +101,12 @@ import { renderSharedSvgDefs } from './card-svg.js';
 import { formatDomainEvents } from './event-formatter.js';
 import { renderMatchOverView } from './match-over-view.js';
 import { isCriticalMazo, renderModal } from './modals.js';
+import {
+  getOpposingViewerTeamId,
+  getSeatAtRelativeOffset,
+  getTableSeatLayout,
+  getViewerTeamId,
+} from './perspective.js';
 import { renderPwaOverlays } from './pwa-ui.js';
 import type { ScorerState } from './scorer-view.js';
 import {
@@ -156,6 +165,7 @@ export interface ControllerOptions {
   readonly storage: TrucoStorageAdapter;
   readonly sound: SoundEngine;
   readonly pwa?: PwaController;
+  readonly transport?: MatchTransport;
   readonly initialPreferences: UserPreferences;
   readonly initialStats: StatsSummary;
   readonly initialHistory: readonly MatchHistoryEntry[];
@@ -231,6 +241,13 @@ export class GameController {
   private readonly storage: TrucoStorageAdapter;
   private readonly sound: SoundEngine;
   private readonly pwa: PwaController;
+  private readonly transport: MatchTransport;
+  private readonly localTransport: LocalMatchTransport | null;
+  private transportUnsubscribe: (() => void) | null = null;
+  private actionDispatchInFlight = false;
+  private isHandlingLocalDispatch = false;
+  private lastObservedState: PlayerObservation | null = null;
+
   private pwaUnsubscribe: (() => void) | null = null;
   private offlineToastTimerId: number | null = null;
   private prevIsOffline = false;
@@ -267,7 +284,6 @@ export class GameController {
   private lastCompetitiveReport: CompetitivePostMatchReport | null = null;
   private competitionSaved = true;
 
-  private matchState: MatchState | null = null;
   private currentMatchId: string | null = null;
   private matchStartedAt = 0;
   private readonly aiClient: AiWorkerClient;
@@ -358,6 +374,22 @@ export class GameController {
   };
   private calloutSeq = 0;
 
+  private get matchState(): MatchState | null {
+    return this.localTransport?.getState() ?? null;
+  }
+
+  private get viewerSeatId(): SeatId {
+    return this.transport.getViewerSeatId();
+  }
+
+  private get viewerTeamId(): 0 | 1 {
+    return getViewerTeamId(this.viewerSeatId);
+  }
+
+  private get seatNamesMap(): Record<number, string> | undefined {
+    return this.transport.kind === 'remote' ? this.transport.getSeatNames() : undefined;
+  }
+
   public constructor(root: HTMLElement, options: ControllerOptions) {
     this.root = root;
     this.storage = options.storage;
@@ -365,6 +397,13 @@ export class GameController {
     this.pwa = options.pwa ?? createNoopPwaController();
     this.seedOverride = options.urlOverrides.initialSeed;
     this.aiClient = new AiWorkerClient();
+    this.localTransport =
+      options.transport === undefined
+        ? new LocalMatchTransport()
+        : options.transport instanceof LocalMatchTransport
+          ? options.transport
+          : null;
+    this.transport = options.transport ?? this.localTransport!;
 
     this.stats = options.initialStats ?? createEmptyStats();
     this.matchHistory = [...options.initialHistory];
@@ -429,6 +468,10 @@ export class GameController {
     window.addEventListener('keydown', this.handleKeyDown);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
+    this.transportUnsubscribe = this.transport.subscribe((update) => {
+      this.handleTransportUpdate(update);
+    });
+
     const initialPwa = this.pwa.getState();
     this.prevIsOffline = initialPwa.isOffline;
     this.prevCanPromptInstall = initialPwa.canPromptInstall;
@@ -462,7 +505,7 @@ export class GameController {
     });
 
     const activeSnapshot = options.initialActiveMatch;
-    if (activeSnapshot && activeSnapshot.wasInTable) {
+    if (activeSnapshot && activeSnapshot.wasInTable && this.localTransport) {
       // Snapshot takes precedence over query params on reload
       this.restoreFromSnapshot(activeSnapshot, true);
       this.persistedSeq = 1;
@@ -491,8 +534,14 @@ export class GameController {
       personality: this.settings.personality,
     };
 
-    if (activeSnapshot && !activeSnapshot.wasInTable) {
+    if (activeSnapshot && !activeSnapshot.wasInTable && this.localTransport) {
       this.pausedMatch = activeSnapshot;
+    } else if (this.transport.kind === 'remote') {
+      const initialRemoteObs = this.transport.getObservation();
+      if (initialRemoteObs) {
+        this.lastObservedState = initialRemoteObs;
+        this.screen = initialRemoteObs.phase === 'MATCH_OVER' ? 'match_over' : 'table';
+      }
     }
 
     this.render();
@@ -716,8 +765,8 @@ export class GameController {
     }
   }
 
-  private enqueueRecordFinishedMatch(finalState: MatchState): void {
-    if (!this.currentMatchId || finalState.matchWinner === null) {
+  private enqueueRecordFinishedMatch(finalObs: PlayerObservation): void {
+    if (!this.currentMatchId || finalObs.matchWinner === null) {
       return;
     }
     this.cancelPendingDebouncedPersist();
@@ -725,6 +774,9 @@ export class GameController {
     const mode = this.activeMatchContext.mode;
     const leagueToSave = mode === 'ranked' || mode === 'tournament' ? this.league : null;
     const tournamentToSave = mode === 'tournament' ? this.activeTournament : null;
+    const myTeam = this.viewerTeamId;
+    const oppTeam = getOpposingViewerTeamId(this.viewerSeatId);
+    const didHumanWin = finalObs.matchWinner === myTeam;
 
     const entry: MatchHistoryEntry = {
       id: this.currentMatchId,
@@ -732,10 +784,10 @@ export class GameController {
       durationMs: Math.max(0, Date.now() - this.matchStartedAt),
       difficulty: this.matchAiConfig.difficulty,
       personality: this.matchAiConfig.personality,
-      playerScore: finalState.teams[0].score,
-      aiScore: finalState.teams[1].score,
-      winner: finalState.matchWinner,
-      rules: { ...finalState.config },
+      playerScore: finalObs.teams[myTeam].score,
+      aiScore: finalObs.teams[oppTeam].score,
+      winner: didHumanWin ? 0 : 1,
+      rules: { ...finalObs.config },
       handsPlayed: this.matchBreakdown.handsPlayed,
       pointsByCategory: computePlayerPointsByCategory(this.matchBreakdown),
     };
@@ -766,7 +818,8 @@ export class GameController {
     this.clearTimers();
     this.turnGeneration += 1;
 
-    this.matchState = snapshot.matchState;
+    this.localTransport?.loadState(snapshot.matchState, { viewerSeatId: 0, silent: true });
+    this.lastObservedState = this.transport.getObservation();
     this.currentMatchId = snapshot.matchId;
     this.matchStartedAt = snapshot.startedAt;
     this.lastUsedSeed = snapshot.matchSeed;
@@ -871,6 +924,7 @@ export class GameController {
 
   private clearTimers(): void {
     this.aiClient.cancelPending();
+    this.actionDispatchInFlight = false;
     if (this.botTimerId !== null) {
       window.clearTimeout(this.botTimerId);
       this.botTimerId = null;
@@ -1075,7 +1129,8 @@ export class GameController {
     const init = tut.start();
     this.tutorialController = tut;
     this.tutorialCompleted = false;
-    this.matchState = init.state;
+    this.localTransport?.loadState(init.state, { viewerSeatId: 0, silent: true });
+    this.lastObservedState = this.transport.getObservation();
     this.activeMatchContext = { mode: 'quick' };
     this.matchAiConfig = { difficulty: 'normal', personality: 'equilibrado' };
     this.aiTurnCounter = 0;
@@ -1106,7 +1161,8 @@ export class GameController {
     this.turnGeneration += 1;
     this.tutorialController = null;
     this.tutorialCompleted = false;
-    this.matchState = null;
+    this.localTransport?.loadState(null, { silent: true });
+    this.lastObservedState = null;
     this.oppBubble = null;
     this.playerBubble = null;
     this.activeModal = 'none';
@@ -1116,13 +1172,14 @@ export class GameController {
 
   private scheduleTutorialBotIfNeeded(): void {
     const tut = this.tutorialController;
-    if (!tut || !this.matchState || this.activeShowdown) {
+    const obs = this.transport.getObservation();
+    if (!tut || !obs || this.activeShowdown) {
       return;
     }
     if (
-      this.matchState.activeSeatId !== 1 ||
-      this.matchState.phase === 'HAND_OVER' ||
-      this.matchState.phase === 'MATCH_OVER'
+      obs.activeSeatId !== 1 ||
+      obs.phase === 'HAND_OVER' ||
+      obs.phase === 'MATCH_OVER'
     ) {
       return;
     }
@@ -1138,24 +1195,29 @@ export class GameController {
 
     this.botTimerId = window.setTimeout(() => {
       this.botTimerId = null;
-      if (gen !== this.turnGeneration || this.tutorialController !== tut || !this.matchState) {
+      const curObs = this.transport.getObservation();
+      if (gen !== this.turnGeneration || this.tutorialController !== tut || !curObs) {
         return;
       }
       this.opponentThinking = { active: false, text: null };
       const prevScores: readonly [number, number] = [
-        this.matchState.teams[0].score,
-        this.matchState.teams[1].score,
+        curObs.teams[0].score,
+        curObs.teams[1].score,
       ];
-      const prevHand = this.matchState.handNumber;
+      const prevHand = curObs.handNumber;
       const stepRes = tut.stepScriptedBot();
       if (!stepRes) {
         return;
       }
-      this.matchState = stepRes.state;
+      this.localTransport?.loadState(stepRes.state, { viewerSeatId: 0, silent: true });
+      const nextObs = this.transport.getObservation();
+      this.lastObservedState = nextObs;
       if (stepRes.state.phase === 'HAND_OVER') {
         this.handOverEnteredAt = performance.now();
       }
-      const startedShowdown = this.tryStartShowdownSequence(stepRes.events, stepRes.state, prevScores);
+      const startedShowdown = nextObs
+        ? this.tryStartShowdownSequence(stepRes.events, nextObs, prevScores)
+        : false;
       this.ingestEvents(stepRes.events, prevHand, prevScores, {
         suppressScoreSound: startedShowdown,
         suppressShowdownBubbles: startedShowdown,
@@ -1187,14 +1249,24 @@ export class GameController {
   private emitInitialTeamSignalsForHand(state: MatchState): void {
     this.teamSignals = [];
     this.signalsPopoverOpen = false;
-    if (state.config.playerCount <= 2 || state.handMode === 'PICA_PICA') {
+    if (
+      !this.localTransport ||
+      state.config.playerCount <= 2 ||
+      state.handMode === 'PICA_PICA'
+    ) {
       return;
     }
     const aiSeats = state.config.playerCount === 6 ? [1, 2, 3, 4, 5] : [1, 2, 3];
     const nextSignals: SnapshotTeamSignal[] = [];
     // Strictly Zero-Cheating: each AI seat inspects ONLY its own hand to signal teammates.
     for (const emitterSeat of aiSeats) {
-      const obs = toPlayerObservation(state, emitterSeat);
+      if (emitterSeat === this.viewerSeatId) {
+        continue;
+      }
+      const obs = this.localTransport.getObservationForSeat(emitterSeat);
+      if (!obs) {
+        continue;
+      }
       const teamId = (emitterSeat % 2) as 0 | 1;
       const seed =
         ((this.lastUsedSeed ?? 1) ^ Math.imul(state.handNumber, 0x9e3779b1) ^ Math.imul(emitterSeat, 0x85ebca6b)) >>> 0;
@@ -1214,59 +1286,83 @@ export class GameController {
   }
 
   private handleHumanTeamSignal(signal: TeamSignalId): void {
+    const obs = this.transport.getObservation();
     if (
-      !this.matchState ||
-      this.matchState.phase === 'MATCH_OVER' ||
+      !obs ||
+      obs.phase === 'MATCH_OVER' ||
       this.matchOverClimaxActive ||
       this.resolvingPicaPicaParallel ||
-      this.matchState.config.playerCount <= 2 ||
-      this.matchState.handMode === 'PICA_PICA'
+      obs.config.playerCount <= 2 ||
+      obs.handMode === 'PICA_PICA'
     ) {
       return;
     }
-    const currentHand = this.matchState.handNumber;
+    void this.transport.sendTeamSignal?.(signal);
+  }
+
+  private applyIncomingTeamSignal(payload: {
+    readonly seatId: SeatId;
+    readonly teamId: 0 | 1;
+    readonly signal: TeamSignalId;
+    readonly handNumber: number;
+  }): void {
     const kept = this.teamSignals.filter(
-      (entry) => !(entry.handNumber === currentHand && entry.seatId === 0),
+      (entry) => !(entry.handNumber === payload.handNumber && entry.seatId === payload.seatId),
     );
     this.eventSeq.value += 1;
     this.teamSignals = [
       ...kept,
-      { seatId: 0, teamId: 0, signal, handNumber: currentHand, seq: this.eventSeq.value },
-    ];
-    this.signalsPopoverOpen = false;
-    this.eventSeq.value += 1;
-    const spec = TEAM_SIGNAL_SPECS[signal];
-    const targetText =
-      this.matchState.config.playerCount === 6 ? 'tus compañeros' : 'Compañero';
-    this.eventLogs = [
-      ...this.eventLogs,
       {
-        id: this.eventSeq.value,
-        handNumber: currentHand,
-        text: `Enviaste seña a ${targetText}: ${spec.label} (${spec.gesture}).`,
-        tone: 'neutral',
+        seatId: payload.seatId,
+        teamId: payload.teamId,
+        signal: payload.signal,
+        handNumber: payload.handNumber,
+        seq: this.eventSeq.value,
       },
     ];
-    this.render();
-    this.enqueuePersistSnapshot(true);
+    if (payload.seatId === this.viewerSeatId) {
+      this.signalsPopoverOpen = false;
+      this.eventSeq.value += 1;
+      const spec = TEAM_SIGNAL_SPECS[payload.signal];
+      const playerCount = this.transport.getObservation()?.config.playerCount ?? 4;
+      const targetText = playerCount === 6 ? 'tus compañeros' : 'Compañero';
+      this.eventLogs = [
+        ...this.eventLogs,
+        {
+          id: this.eventSeq.value,
+          handNumber: payload.handNumber,
+          text: `Enviaste seña a ${targetText}: ${spec.label} (${spec.gesture}).`,
+          tone: 'neutral',
+        },
+      ];
+    }
+    if (this.screen === 'table') {
+      this.render();
+    }
+    if (this.localTransport) {
+      this.enqueuePersistSnapshot(true);
+    }
   }
 
   private getCurrentHumanSentSignal(): TeamSignalId | null {
-    if (!this.matchState || this.matchState.config.playerCount <= 2 || this.matchState.handMode === 'PICA_PICA') {
+    const obs = this.transport.getObservation();
+    if (!obs || obs.config.playerCount <= 2 || obs.handMode === 'PICA_PICA') {
       return null;
     }
-    const currentHand = this.matchState.handNumber;
+    const currentHand = obs.handNumber;
+    const mySeat = this.viewerSeatId;
     const humanSignals = this.teamSignals.filter(
-      (entry) => entry.handNumber === currentHand && entry.seatId === 0,
+      (entry) => entry.handNumber === currentHand && entry.seatId === mySeat,
     );
     return humanSignals[humanSignals.length - 1]?.signal ?? null;
   }
 
   private setSignalsPopoverOpenInPlace(open: boolean): void {
+    const obs = this.transport.getObservation();
     if (
       open &&
-      (!this.matchState ||
-        this.matchState.phase === 'MATCH_OVER' ||
+      (!obs ||
+        obs.phase === 'MATCH_OVER' ||
         this.matchOverClimaxActive ||
         this.resolvingPicaPicaParallel)
     ) {
@@ -1291,16 +1387,17 @@ export class GameController {
   }
 
   private patchTableThinkingInPlace(): void {
-    if (this.screen !== 'table' || !this.matchState) {
+    const obs = this.transport.getObservation();
+    if (this.screen !== 'table' || !obs) {
       return;
     }
-    const obs = toPlayerObservation(this.matchState, 0);
     const patched = patchTableThinkingIndicator(
       this.screenRoot,
       obs,
       this.opponentThinking,
       this.oppBubble,
       this.buildTeamTableUiState(),
+      this.viewerSeatId,
     );
     if (!patched) {
       this.render();
@@ -1328,29 +1425,37 @@ export class GameController {
   }
 
   private buildTeamTableUiState(): TeamTableUiState | undefined {
-    if (!this.matchState || this.matchState.config.playerCount <= 2) {
+    const obs = this.transport.getObservation();
+    if (!obs || obs.config.playerCount <= 2) {
       return undefined;
     }
-    const currentHand = this.matchState.handNumber;
-    const seat2Signals = this.teamSignals
-      .filter((entry) => entry.handNumber === currentHand && entry.seatId === 2)
-      .map((entry) => entry.signal);
-    const seat4Signals = this.teamSignals
-      .filter((entry) => entry.handNumber === currentHand && entry.seatId === 4)
-      .map((entry) => entry.signal);
-    const partnerSignals =
-      this.matchState.config.playerCount === 6
-        ? [...seat2Signals, ...seat4Signals]
-        : seat2Signals;
+    const viewerSeat = this.viewerSeatId;
+    const layout = getTableSeatLayout(obs.config.playerCount, viewerSeat);
+    const currentHand = obs.handNumber;
+    const signalsForSeat = (seatId: SeatId): readonly TeamSignalId[] =>
+      this.teamSignals
+        .filter((entry) => entry.handNumber === currentHand && entry.seatId === seatId)
+        .map((entry) => entry.signal);
+
+    let partnerSignals: readonly TeamSignalId[] = [];
+    const partnerSignalsBySeat: Partial<Record<SeatId, readonly TeamSignalId[]>> = {};
+    if (layout.playerCount === 6) {
+      const nwSignals = signalsForSeat(layout.nw);
+      const neSignals = signalsForSeat(layout.ne);
+      partnerSignalsBySeat[layout.nw] = nwSignals;
+      partnerSignalsBySeat[layout.ne] = neSignals;
+      partnerSignals = [...nwSignals, ...neSignals];
+    } else if (layout.playerCount === 4) {
+      const northSignals = signalsForSeat(layout.north);
+      partnerSignalsBySeat[layout.north] = northSignals;
+      partnerSignals = northSignals;
+    }
     const sentSignal = this.getCurrentHumanSentSignal();
 
     return {
       seatBubbles: this.seatBubbles,
       partnerSignals,
-      partnerSignalsBySeat: {
-        2: seat2Signals,
-        4: seat4Signals,
-      },
+      partnerSignalsBySeat,
       sentSignal,
       thinkingSeatId: this.botThinkingSeatId,
       signalsPopoverOpen: this.signalsPopoverOpen,
@@ -1364,6 +1469,9 @@ export class GameController {
     aiPersonality: PersonalityId,
     context: ActiveMatchContext,
   ): void {
+    if (!this.localTransport) {
+      return;
+    }
     this.clearTimers();
     this.turnGeneration += 1;
 
@@ -1372,8 +1480,10 @@ export class GameController {
       playerCount: rules.playerCount === 6 ? 6 : rules.playerCount === 4 ? 4 : 2,
     };
     const seed = this.nextMatchSeed();
-    const { state, events } = createMatch(effectiveRules, seed);
-    this.matchState = state;
+    const { state, events } = this.localTransport.startMatch(effectiveRules, seed, {
+      silent: true,
+    });
+    this.lastObservedState = this.transport.getObservation();
     this.currentMatchId = generateMatchId(seed);
     this.matchStartedAt = Date.now();
     this.pausedMatch = null;
@@ -1622,10 +1732,11 @@ export class GameController {
     }
     this.clearTimers();
     this.turnGeneration += 1;
-    const snapshot = this.buildSnapshot(false);
+    const snapshot = this.localTransport ? this.buildSnapshot(false) : null;
     this.pausedMatch = snapshot;
     const mode = this.activeMatchContext.mode;
-    this.matchState = null;
+    this.localTransport?.loadState(null, { silent: true });
+    this.lastObservedState = null;
     this.currentMatchId = null;
     this.publicMatchEvents = [];
     this.activeModal = 'none';
@@ -1668,7 +1779,8 @@ export class GameController {
       }
     }
 
-    this.matchState = null;
+    this.localTransport?.loadState(null, { silent: true });
+    this.lastObservedState = null;
     this.currentMatchId = null;
     this.pausedMatch = null;
     this.publicMatchEvents = [];
@@ -1686,7 +1798,8 @@ export class GameController {
   private backToMenu(targetScreen?: 'setup' | 'ranked' | 'tournaments'): void {
     this.clearTimers();
     this.turnGeneration += 1;
-    this.matchState = null;
+    this.localTransport?.loadState(null, { silent: true });
+    this.lastObservedState = null;
     this.currentMatchId = null;
     this.publicMatchEvents = [];
     this.activeModal = 'none';
@@ -1702,7 +1815,7 @@ export class GameController {
     this.render();
   }
 
-  private beginMatchOverClimax(finalState: MatchState, playMatchSound = false): void {
+  private beginMatchOverClimax(finalObs: PlayerObservation, playMatchSound = false): void {
     this.aiClient.cancelPending();
     if (this.botTimerId !== null) {
       window.clearTimeout(this.botTimerId);
@@ -1732,7 +1845,7 @@ export class GameController {
     this.matchOverClimaxActive = true;
     this.matchOverEnteredAt = performance.now();
 
-    const won = finalState.matchWinner === 0;
+    const won = finalObs.matchWinner === this.viewerTeamId;
     this.calloutSeq += 1;
     this.pendingAnimationCue = {
       ...this.pendingAnimationCue,
@@ -1744,7 +1857,7 @@ export class GameController {
       },
     };
 
-    if (playMatchSound && finalState.matchWinner !== null) {
+    if (playMatchSound && finalObs.matchWinner !== null) {
       this.sound.play(won ? 'match_win' : 'match_loss');
     }
 
@@ -1753,19 +1866,21 @@ export class GameController {
 
     this.matchOverTimerId = window.setTimeout(() => {
       this.matchOverTimerId = null;
-      if (gen !== this.turnGeneration || !this.matchOverClimaxActive || !this.matchState) {
+      const curObs = this.transport.getObservation();
+      if (gen !== this.turnGeneration || !this.matchOverClimaxActive || !curObs) {
         return;
       }
       this.matchOverClimaxActive = false;
-      this.finalizeMatchOver(finalState);
+      this.finalizeMatchOver(curObs);
     }, 1100);
   }
 
   private handleSkipMatchOverClimax(): void {
+    const curObs = this.transport.getObservation();
     if (
       !this.matchOverClimaxActive ||
-      !this.matchState ||
-      this.matchState.phase !== 'MATCH_OVER' ||
+      !curObs ||
+      curObs.phase !== 'MATCH_OVER' ||
       performance.now() - this.matchOverEnteredAt < 400
     ) {
       return;
@@ -1775,27 +1890,29 @@ export class GameController {
       this.matchOverTimerId = null;
     }
     this.matchOverClimaxActive = false;
-    this.finalizeMatchOver(this.matchState);
+    this.finalizeMatchOver(curObs);
   }
 
-  private finalizeMatchOver(finalState: MatchState): void {
+  private finalizeMatchOver(finalObs: PlayerObservation): void {
     this.clearTimers();
     this.turnGeneration += 1;
     this.pausedMatch = null;
     this.activeModal = 'none';
     this.competitionSaved = false;
 
+    const myTeam = this.viewerTeamId;
+    const oppTeam = getOpposingViewerTeamId(this.viewerSeatId);
     if (
       this.currentMatchId &&
-      finalState.matchWinner !== null &&
+      finalObs.matchWinner !== null &&
       (this.activeMatchContext.mode === 'ranked' || this.activeMatchContext.mode === 'tournament')
     ) {
       this.settleCompetitiveResult(
         this.currentMatchId,
-        finalState.teams[0].score,
-        finalState.teams[1].score,
-        finalState.matchWinner === 0,
-        finalState.config.targetScore,
+        finalObs.teams[myTeam].score,
+        finalObs.teams[oppTeam].score,
+        finalObs.matchWinner === myTeam,
+        finalObs.config.targetScore,
         this.matchBreakdown.handsPlayed,
       );
     } else {
@@ -1803,13 +1920,15 @@ export class GameController {
     }
 
     this.screen = 'match_over';
-    this.enqueueRecordFinishedMatch(finalState);
+    if (this.localTransport !== null) {
+      this.enqueueRecordFinishedMatch(finalObs);
+    }
     this.render();
   }
 
   private tryStartShowdownSequence(
     events: readonly DomainEvent[],
-    nextState: MatchState,
+    nextObs: PlayerObservation,
     prevScores: readonly [number, number],
   ): boolean {
     if (this.settings.speed !== 'normal') {
@@ -1874,14 +1993,17 @@ export class GameController {
       };
     });
 
-    const isTeamMode = nextState.config.playerCount > 2;
+    const viewerSeat = this.viewerSeatId;
+    const myTeam = this.viewerTeamId;
+    const oppSeat = getSeatAtRelativeOffset(viewerSeat, 1, nextObs.config.playerCount);
+    const isTeamMode = nextObs.config.playerCount > 2;
     const rivalShort = isTeamMode
       ? 'Ellos'
       : this.tutorialController
         ? 'Don Segundo'
-        : (this.activeMatchContext.opponentName ?? 'la IA');
+        : (this.seatNamesMap?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'la IA');
     const summaryText =
-      acceptEvent.winnerTeam === 0
+      acceptEvent.winnerTeam === myTeam
         ? `${isTeamMode ? '¡Ganamos' : '¡Ganaste'} ${isFlor ? 'la Flor' : 'el Envido'} (+${acceptEvent.points})!`
         : `${isFlor ? 'Flor' : 'Envido'} para ${rivalShort} (+${acceptEvent.points})`;
 
@@ -1898,14 +2020,14 @@ export class GameController {
       const manoBubble = declBubbles[0]!;
       const pieBubble = declBubbles[1] ?? null;
 
-      const beat1Opp = manoBubble.seatId === 1 ? manoBubble : null;
-      const beat1Player = manoBubble.seatId === 0 ? manoBubble : null;
+      const beat1Opp = manoBubble.seatId === oppSeat ? manoBubble : null;
+      const beat1Player = manoBubble.seatId === viewerSeat ? manoBubble : null;
       const beat1Seats: Partial<Record<SeatId, SpeechBubble>> = { [manoBubble.seatId]: manoBubble };
 
       const beat2Opp =
-        pieBubble && pieBubble.seatId === 1 ? pieBubble : beat1Opp;
+        pieBubble && pieBubble.seatId === oppSeat ? pieBubble : beat1Opp;
       const beat2Player =
-        pieBubble && pieBubble.seatId === 0 ? pieBubble : beat1Player;
+        pieBubble && pieBubble.seatId === viewerSeat ? pieBubble : beat1Player;
       const beat2Seats: Partial<Record<SeatId, SpeechBubble>> = {};
       for (const bubble of declBubbles) {
         beat2Seats[bubble.seatId] = bubble;
@@ -1953,9 +2075,9 @@ export class GameController {
         const bubble = declBubbles[i]!;
         const ev = declEvents[i]!;
         runningSeats[bubble.seatId] = bubble;
-        if (bubble.seatId === 1) {
+        if (bubble.seatId === oppSeat) {
           runningOpp = bubble;
-        } else if (bubble.seatId === 0) {
+        } else if (bubble.seatId === viewerSeat) {
           runningPlayer = bubble;
         }
         const isSonBuenas = ev.type === 'ENVIDO_SON_BUENAS' || ev.type === 'FLOR_SON_BUENAS';
@@ -2083,18 +2205,19 @@ export class GameController {
 
   private finishShowdownSequence(): void {
     this.activeShowdown = null;
-    if (!this.matchState) {
+    const obs = this.transport.getObservation();
+    if (!obs) {
       return;
     }
-    if (this.matchState.phase === 'MATCH_OVER') {
+    if (obs.phase === 'MATCH_OVER') {
       if (this.tutorialController) {
         this.exitTutorial('learn');
         return;
       }
-      this.beginMatchOverClimax(this.matchState, true);
+      this.beginMatchOverClimax(obs, true);
       return;
     }
-    if (this.matchState.phase === 'HAND_OVER') {
+    if (obs.phase === 'HAND_OVER') {
       this.handOverEnteredAt = performance.now();
     }
     this.scheduleBubbleAutoHide(false);
@@ -2109,21 +2232,21 @@ export class GameController {
   }
 
   private handleRequestMazo(): void {
+    const obs = this.transport.getObservation();
     if (
-      !this.matchState ||
-      this.matchState.phase === 'MATCH_OVER' ||
+      !obs ||
+      obs.phase === 'MATCH_OVER' ||
       this.matchOverClimaxActive ||
       this.resolvingPicaPicaParallel ||
       this.activeShowdown
     ) {
       return;
     }
-    const obs = toPlayerObservation(this.matchState, 0);
     const mazoAction = obs.legalActions.find((a) => a.type === 'GO_TO_MAZO');
     if (!mazoAction) {
       return;
     }
-    if (isCriticalMazo(obs)) {
+    if (isCriticalMazo(obs, this.viewerSeatId)) {
       this.clearMazoArmed();
       this.openModal('mazo_confirm');
       return;
@@ -2150,9 +2273,10 @@ export class GameController {
   }
 
   private handleAdvanceHandFromFelt(): void {
+    const obs = this.transport.getObservation();
     if (
-      !this.matchState ||
-      this.matchState.phase !== 'HAND_OVER' ||
+      !obs ||
+      obs.phase !== 'HAND_OVER' ||
       this.activeShowdown ||
       this.matchOverClimaxActive ||
       this.resolvingPicaPicaParallel ||
@@ -2192,7 +2316,7 @@ export class GameController {
   private async resolvePicaPicaParallelDuels(
     scoresBeforePica: readonly [number, number],
   ): Promise<void> {
-    if (!this.matchState || this.resolvingPicaPicaParallel) {
+    if (!this.localTransport || !this.matchState || this.resolvingPicaPicaParallel) {
       return;
     }
     this.resolvingPicaPicaParallel = true;
@@ -2217,6 +2341,7 @@ export class GameController {
 
     while (
       gen === this.turnGeneration &&
+      this.localTransport &&
       this.matchState &&
       this.matchState.handMode === 'PICA_PICA' &&
       this.matchState.phase !== 'HAND_OVER' &&
@@ -2232,7 +2357,10 @@ export class GameController {
       this.aiTurnCounter += 1;
       const baseSeed = this.lastUsedSeed ?? 1;
       const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
-      const botObservation = toPlayerObservation(this.matchState, botSeat);
+      const botObservation = this.localTransport.getObservationForSeat(botSeat);
+      if (!botObservation) {
+        break;
+      }
       const historySnapshot = this.publicMatchEvents.slice();
 
       const decision = await this.aiClient.decide(
@@ -2245,20 +2373,25 @@ export class GameController {
       if (
         !decision ||
         gen !== this.turnGeneration ||
+        !this.localTransport ||
         !this.matchState ||
         this.matchState.activeSeatId !== botSeat
       ) {
         return;
       }
 
-      const step = applyAction(this.matchState, decision.action);
-      this.matchState = step.state;
+      const step = this.localTransport.applyActionInternal(decision.action, { silent: true });
+      const nextState = this.localTransport.getState();
+      if (!step.accepted || !step.observation || !nextState) {
+        break;
+      }
+      this.lastObservedState = step.observation;
       const sanitized = toPublicAiEvents(step.events);
       if (sanitized.length > 0) {
         this.publicMatchEvents.push(...sanitized);
       }
 
-      if (step.state.phase === 'HAND_OVER' || step.state.phase === 'MATCH_OVER') {
+      if (nextState.phase === 'HAND_OVER' || nextState.phase === 'MATCH_OVER') {
         for (const ev of step.events) {
           if (
             ev.type === 'POINTS_AWARDED' ||
@@ -2277,6 +2410,7 @@ export class GameController {
 
     this.resolvingPicaPicaParallel = false;
     this.cachedPicaDuel0Tricks = null;
+    this.lastObservedState = this.transport.getObservation();
 
     // Credit category-preserving Pica-Pica points and log hand summary with card/call/point audio muted
     if (finalSummaryEvents.length > 0) {
@@ -2286,8 +2420,9 @@ export class GameController {
       });
     }
 
-    if (this.matchState.phase === 'MATCH_OVER') {
-      this.beginMatchOverClimax(this.matchState, true);
+    const finalObs = this.transport.getObservation();
+    if (finalObs?.phase === 'MATCH_OVER') {
+      this.beginMatchOverClimax(finalObs, true);
       return;
     }
 
@@ -2296,13 +2431,144 @@ export class GameController {
     this.enqueuePersistSnapshot(true);
   }
 
-  private dispatchAction(action: Action, options?: { readonly wasDragged?: boolean }): void {
+  private handleTransportUpdate(update: TransportUpdate): void {
+    if (this.disposed) {
+      return;
+    }
+    if (update.type === 'TEAM_SIGNAL') {
+      this.applyIncomingTeamSignal(update.payload);
+      return;
+    }
+    if (update.type === 'CONNECTION_STATUS') {
+      return;
+    }
+    if (this.isHandlingLocalDispatch) {
+      return;
+    }
+    if (!update.observation) {
+      this.lastObservedState = null;
+      return;
+    }
+    const prevObs = this.lastObservedState;
+    this.lastObservedState = update.observation;
     if (
-      !this.matchState ||
-      this.matchState.phase === 'MATCH_OVER' ||
+      (update.source === 'remote' || update.source === 'init') &&
+      this.screen !== 'table' &&
+      this.screen !== 'match_over'
+    ) {
+      this.screen = update.observation.phase === 'MATCH_OVER' ? 'match_over' : 'table';
+    }
+    if (prevObs && update.events.length > 0) {
+      const startedNextHand = update.observation.handNumber > prevObs.handNumber;
+      this.handlePostActionTransition(
+        update.observation,
+        update.events,
+        startedNextHand,
+        [prevObs.teams[0].score, prevObs.teams[1].score],
+        prevObs.handNumber,
+        false,
+        null,
+      );
+      return;
+    }
+    if (update.events.length > 0) {
+      this.ingestEvents(update.events, update.observation.handNumber);
+    }
+    if (update.observation.phase === 'MATCH_OVER') {
+      this.beginMatchOverClimax(update.observation);
+      return;
+    }
+    this.prepareOpponentTurnThinking();
+    this.render();
+  }
+
+  private handlePostActionTransition(
+    nextObs: PlayerObservation,
+    events: readonly DomainEvent[],
+    startedNextHand: boolean,
+    prevScores: readonly [number, number],
+    prevHandNumber: number,
+    isOffscreenPicaStep: boolean,
+    prevObsForDuel0: PlayerObservation | null,
+  ): void {
+    this.lastObservedState = nextObs;
+    if (nextObs.phase === 'HAND_OVER') {
+      this.handOverEnteredAt = performance.now();
+    }
+
+    if (startedNextHand) {
+      this.handBreakdown = createEmptyHandBreakdown();
+      this.cancelBubbleTimers();
+      this.oppBubble = null;
+      this.playerBubble = null;
+      this.seatBubbles = {};
+      this.cachedPicaDuel0Tricks = null;
+      if (this.matchState) {
+        this.emitInitialTeamSignalsForHand(this.matchState);
+      }
+      this.hadRecentCallOrReveal = false;
+      this.matchBreakdown = {
+        ...this.matchBreakdown,
+        handsPlayed: this.matchBreakdown.handsPlayed + 1,
+      };
+    }
+
+    const handForEvents = startedNextHand ? nextObs.handNumber : prevHandNumber;
+    const startedShowdown = isOffscreenPicaStep
+      ? false
+      : this.tryStartShowdownSequence(events, nextObs, prevScores);
+    this.ingestEvents(events, handForEvents, prevScores, {
+      suppressScoreSound: startedShowdown,
+      suppressShowdownBubbles: startedShowdown || isOffscreenPicaStep,
+      suppressAllAudio: isOffscreenPicaStep,
+    });
+    this.nextCardWasDragged = false;
+
+    if (startedShowdown) {
+      if (this.localTransport) {
+        this.enqueuePersistSnapshot(true);
+      }
+      this.applyCurrentShowdownBeat();
+      this.scheduleNextShowdownBeat();
+      return;
+    }
+
+    if (nextObs.phase === 'MATCH_OVER') {
+      this.beginMatchOverClimax(nextObs);
+      return;
+    }
+
+    // Duel 0 (human) just ended in Pica-Pica -> resolve Duels 1 & 2 cleanly in muted batch
+    if (
+      this.localTransport &&
+      nextObs.handMode === 'PICA_PICA' &&
+      (nextObs.picaPica?.activeDuelIndex ?? 0) > 0 &&
+      nextObs.phase !== 'HAND_OVER'
+    ) {
+      if (prevObsForDuel0) {
+        this.cachedPicaDuel0Tricks = this.buildDuel0FrozenTricks(prevObsForDuel0, events);
+      }
+      void this.resolvePicaPicaParallelDuels(prevScores);
+      return;
+    }
+
+    this.prepareOpponentTurnThinking();
+    this.render();
+    if (this.localTransport) {
+      this.enqueuePersistSnapshot(true);
+      this.scheduleBotIfNeeded();
+    }
+  }
+
+  private dispatchAction(action: Action, options?: { readonly wasDragged?: boolean }): void {
+    const currentObs = this.transport.getObservation();
+    if (
+      !currentObs ||
+      currentObs.phase === 'MATCH_OVER' ||
       this.matchOverClimaxActive ||
       this.resolvingPicaPicaParallel ||
-      this.activeShowdown
+      this.activeShowdown ||
+      this.actionDispatchInFlight
     ) {
       return;
     }
@@ -2316,10 +2582,10 @@ export class GameController {
 
     if (this.tutorialController) {
       const prevScores: readonly [number, number] = [
-        this.matchState.teams[0].score,
-        this.matchState.teams[1].score,
+        currentObs.teams[0].score,
+        currentObs.teams[1].score,
       ];
-      const prevHand = this.matchState.handNumber;
+      const prevHand = currentObs.handNumber;
       const tutRes = this.tutorialController.tryHumanAction(action);
       this.nextCardWasDragged = false;
 
@@ -2332,7 +2598,8 @@ export class GameController {
         this.turnGeneration += 1;
         this.tutorialController = null;
         this.tutorialCompleted = true;
-        this.matchState = null;
+        this.localTransport?.loadState(null, { silent: true });
+        this.lastObservedState = null;
         this.oppBubble = null;
         this.playerBubble = null;
         this.screen = 'learn';
@@ -2340,8 +2607,14 @@ export class GameController {
         return;
       }
 
-      this.matchState = this.tutorialController.getState();
-      if (this.matchState.phase === 'HAND_OVER') {
+      const tutState = this.tutorialController.getState();
+      this.localTransport?.loadState(tutState, { viewerSeatId: 0, silent: true });
+      const nextObs = this.transport.getObservation();
+      if (!nextObs) {
+        return;
+      }
+      this.lastObservedState = nextObs;
+      if (nextObs.phase === 'HAND_OVER') {
         this.handOverEnteredAt = performance.now();
       }
       if (action.type === 'START_NEXT_HAND') {
@@ -2351,10 +2624,10 @@ export class GameController {
         this.playerBubble = null;
       }
       const handForEvents =
-        action.type === 'START_NEXT_HAND' ? this.matchState.handNumber : prevHand;
+        action.type === 'START_NEXT_HAND' ? nextObs.handNumber : prevHand;
       const startedShowdown = this.tryStartShowdownSequence(
         tutRes.events,
-        this.matchState,
+        nextObs,
         prevScores,
       );
       this.ingestEvents(tutRes.events, handForEvents, prevScores, {
@@ -2371,82 +2644,71 @@ export class GameController {
       return;
     }
 
-    const prevState = this.matchState;
+    const prevObs = currentObs;
     const prevScores: readonly [number, number] = [
-      prevState.teams[0].score,
-      prevState.teams[1].score,
+      prevObs.teams[0].score,
+      prevObs.teams[1].score,
     ];
-    const prevHandNumber = prevState.handNumber;
-    const prevDuelIndex = prevState.picaPica?.activeDuelIndex ?? 0;
+    const prevHandNumber = prevObs.handNumber;
+    const prevDuelIndex = prevObs.picaPica?.activeDuelIndex ?? 0;
     const isOffscreenPicaStep =
-      prevState.handMode === 'PICA_PICA' && prevDuelIndex > 0;
+      prevObs.handMode === 'PICA_PICA' && prevDuelIndex > 0;
     const prevObsForDuel0 =
-      prevState.handMode === 'PICA_PICA' && prevDuelIndex === 0
-        ? toPlayerObservation(prevState, 0)
+      prevObs.handMode === 'PICA_PICA' && prevDuelIndex === 0
+        ? prevObs
         : null;
 
-    const result = applyAction(prevState, action);
-    this.matchState = result.state;
-    if (result.state.phase === 'HAND_OVER') {
-      this.handOverEnteredAt = performance.now();
-    }
-
-    if (action.type === 'START_NEXT_HAND') {
-      this.handBreakdown = createEmptyHandBreakdown();
-      this.cancelBubbleTimers();
-      this.oppBubble = null;
-      this.playerBubble = null;
-      this.seatBubbles = {};
-      this.cachedPicaDuel0Tricks = null;
-      this.emitInitialTeamSignalsForHand(result.state);
-      this.hadRecentCallOrReveal = false;
-      this.matchBreakdown = {
-        ...this.matchBreakdown,
-        handsPlayed: this.matchBreakdown.handsPlayed + 1,
-      };
-    }
-
-    const handForEvents =
-      action.type === 'START_NEXT_HAND' ? result.state.handNumber : prevHandNumber;
-    const startedShowdown = isOffscreenPicaStep
-      ? false
-      : this.tryStartShowdownSequence(result.events, result.state, prevScores);
-    this.ingestEvents(result.events, handForEvents, prevScores, {
-      suppressScoreSound: startedShowdown,
-      suppressShowdownBubbles: startedShowdown || isOffscreenPicaStep,
-      suppressAllAudio: isOffscreenPicaStep,
-    });
-    this.nextCardWasDragged = false;
-
-    if (startedShowdown) {
-      this.enqueuePersistSnapshot(true);
-      this.applyCurrentShowdownBeat();
-      this.scheduleNextShowdownBeat();
+    const gen = this.turnGeneration;
+    this.actionDispatchInFlight = true;
+    this.isHandlingLocalDispatch = this.transport.kind === 'local';
+    let dispatchPromise: Promise<ActionDispatchResult>;
+    try {
+      dispatchPromise = this.transport.dispatchAction(action);
+    } catch {
+      this.isHandlingLocalDispatch = false;
+      this.actionDispatchInFlight = false;
+      this.nextCardWasDragged = false;
+      this.render();
       return;
+    } finally {
+      this.isHandlingLocalDispatch = false;
     }
 
-    if (result.state.phase === 'MATCH_OVER') {
-      this.beginMatchOverClimax(result.state);
-      return;
-    }
-
-    // Duel 0 (human) just ended in Pica-Pica -> resolve Duels 1 & 2 cleanly in muted batch
-    if (
-      result.state.handMode === 'PICA_PICA' &&
-      (result.state.picaPica?.activeDuelIndex ?? 0) > 0 &&
-      result.state.phase !== 'HAND_OVER'
-    ) {
-      if (prevObsForDuel0) {
-        this.cachedPicaDuel0Tricks = this.buildDuel0FrozenTricks(prevObsForDuel0, result.events);
-      }
-      void this.resolvePicaPicaParallelDuels(prevScores);
-      return;
-    }
-
-    this.prepareOpponentTurnThinking();
-    this.render();
-    this.enqueuePersistSnapshot(true);
-    this.scheduleBotIfNeeded();
+    void dispatchPromise
+      .then((result) => {
+        if (this.disposed || gen !== this.turnGeneration) {
+          this.actionDispatchInFlight = false;
+          return;
+        }
+        this.actionDispatchInFlight = false;
+        if (!result.accepted || !result.observation) {
+          this.nextCardWasDragged = false;
+          this.render();
+          return;
+        }
+        if (result.observation === this.lastObservedState) {
+          this.nextCardWasDragged = false;
+          return;
+        }
+        this.handlePostActionTransition(
+          result.observation,
+          result.events,
+          action.type === 'START_NEXT_HAND',
+          prevScores,
+          prevHandNumber,
+          isOffscreenPicaStep,
+          prevObsForDuel0,
+        );
+      })
+      .catch(() => {
+        if (this.disposed || gen !== this.turnGeneration) {
+          this.actionDispatchInFlight = false;
+          return;
+        }
+        this.actionDispatchInFlight = false;
+        this.nextCardWasDragged = false;
+        this.render();
+      });
   }
 
   private playAudioForEvents(
@@ -2498,7 +2760,7 @@ export class GameController {
     }
 
     if (matchWinner !== null && !suppressScoreSound) {
-      this.sound.play(matchWinner === 0 ? 'match_win' : 'match_loss');
+      this.sound.play(matchWinner === this.viewerTeamId ? 'match_win' : 'match_loss');
       return;
     }
     if (handStarted) {
@@ -2519,77 +2781,92 @@ export class GameController {
     }
   }
 
-  private getRivalCallFlavorCategory(events: readonly DomainEvent[]): CallFlavorCategory | null {
+  private getRivalCallFlavorCategory(
+    events: readonly DomainEvent[],
+    oppSeatId: SeatId,
+  ): CallFlavorCategory | null {
     for (const event of events) {
-      if (event.type === 'TRUCO_CALLED' && event.seatId === 1) {
+      if (event.type === 'TRUCO_CALLED' && event.seatId === oppSeatId) {
         return event.level === 1 ? 'truco' : event.level === 2 ? 'retruco' : 'vale4';
       }
-      if (event.type === 'ENVIDO_CALLED' && event.seatId === 1) {
+      if (event.type === 'ENVIDO_CALLED' && event.seatId === oppSeatId) {
         return event.call === 'ENVIDO'
           ? 'envido'
           : event.call === 'REAL_ENVIDO'
             ? 'real_envido'
             : 'falta_envido';
       }
-      if (event.type === 'FLOR_DECLARED' && event.seatId === 1) {
+      if (event.type === 'FLOR_DECLARED' && event.seatId === oppSeatId) {
         return 'flor';
       }
-      if (event.type === 'FLOR_ESCALATED' && event.seatId === 1) {
+      if (event.type === 'FLOR_ESCALATED' && event.seatId === oppSeatId) {
         return 'contraflor';
       }
-      if (event.type === 'TRUCO_ACCEPTED' && event.seatId === 1) {
+      if (event.type === 'TRUCO_ACCEPTED' && event.seatId === oppSeatId) {
         return 'accept';
       }
       if (
         (event.type === 'TRUCO_REJECTED' ||
           event.type === 'ENVIDO_REJECTED' ||
           event.type === 'FLOR_ACHICO') &&
-        event.seatId === 1
+        event.seatId === oppSeatId
       ) {
         return 'reject';
       }
-      if (event.type === 'WENT_TO_MAZO' && event.seatId === 1) {
+      if (event.type === 'WENT_TO_MAZO' && event.seatId === oppSeatId) {
         return 'mazo';
       }
     }
     return null;
   }
 
-  private detectAmbientMoment(events: readonly DomainEvent[]): {
+  private detectAmbientMoment(
+    events: readonly DomainEvent[],
+    obs: PlayerObservation | null,
+  ): {
     readonly moment: AmbientMoment;
     readonly probOverride?: number;
   } | null {
-    const state = this.matchState;
+    const viewerSeat = this.viewerSeatId;
+    const myTeam = this.viewerTeamId;
+    const oppTeam = getOpposingViewerTeamId(viewerSeat);
+    const oppSeat = obs ? getSeatAtRelativeOffset(viewerSeat, 1, obs.config.playerCount) : 1;
     for (const event of events) {
-      if (event.type === 'WENT_TO_MAZO' && event.seatId === 0) {
+      if (event.type === 'WENT_TO_MAZO' && event.seatId === viewerSeat) {
         return { moment: 'player_mazo', probOverride: 0.48 };
       }
-      if (event.type === 'ENVIDO_ACCEPTED' && state) {
-        const s0 = state.seats[0]?.declaredEnvido;
-        const s1 = state.seats[1]?.declaredEnvido;
-        if (s0 !== null && s0 !== undefined && s1 !== null && s1 !== undefined && Math.abs(s0 - s1) <= 2) {
+      if (event.type === 'ENVIDO_ACCEPTED' && obs) {
+        const sPlayer = obs.seats[viewerSeat]?.declaredEnvido;
+        const sOpp = obs.seats[oppSeat]?.declaredEnvido;
+        if (
+          sPlayer !== null &&
+          sPlayer !== undefined &&
+          sOpp !== null &&
+          sOpp !== undefined &&
+          Math.abs(sPlayer - sOpp) <= 2
+        ) {
           return {
-            moment: event.winnerTeam === 1 ? 'close_envido_won' : 'close_envido_lost',
+            moment: event.winnerTeam === oppTeam ? 'close_envido_won' : 'close_envido_lost',
             probOverride: 0.55,
           };
         }
       }
-      if (event.type === 'TRICK_RESOLVED' && event.winnerTeam !== 'TIE' && state) {
-        const trick = state.tricks[event.trickIndex];
-        const botPlay = trick?.plays.find((p) => p.seatId === 1);
-        const humanPlay = trick?.plays.find((p) => p.seatId === 0);
+      if (event.type === 'TRICK_RESOLVED' && event.winnerTeam !== 'TIE' && obs) {
+        const trick = obs.tricks[event.trickIndex];
+        const botPlay = trick?.plays.find((p) => p.seatId === oppSeat);
+        const humanPlay = trick?.plays.find((p) => p.seatId === viewerSeat);
         const botStrong = botPlay !== undefined && getTrucoStrength(botPlay.card) >= 11;
         const humanStrong = humanPlay !== undefined && getTrucoStrength(humanPlay.card) >= 11;
-        if (event.winnerTeam === 1 && (botStrong || humanStrong || event.trickIndex >= 1)) {
+        if (event.winnerTeam === oppTeam && (botStrong || humanStrong || event.trickIndex >= 1)) {
           return { moment: 'won_trick', probOverride: botStrong ? 0.45 : 0.32 };
         }
-        if (event.winnerTeam === 0 && (humanStrong || event.trickIndex >= 1)) {
+        if (event.winnerTeam === myTeam && (humanStrong || event.trickIndex >= 1)) {
           return { moment: 'lost_trick', probOverride: 0.32 };
         }
       }
-      if (event.type === 'HAND_STARTED' && state && event.handNumber > 1) {
-        const target = state.config.targetScore;
-        if (state.teams[0].score >= target - 4 || state.teams[1].score >= target - 4) {
+      if (event.type === 'HAND_STARTED' && obs && event.handNumber > 1) {
+        const target = obs.config.targetScore;
+        if (obs.teams[0].score >= target - 4 || obs.teams[1].score >= target - 4) {
           return { moment: 'decisive_hand', probOverride: 0.52 };
         }
       }
@@ -2609,10 +2886,11 @@ export class GameController {
 
     this.bubbleTimerId = window.setTimeout(() => {
       this.bubbleTimerId = null;
-      if (gen !== this.turnGeneration || !this.matchState) {
+      const obsNow = this.transport.getObservation();
+      if (gen !== this.turnGeneration || !obsNow) {
         return;
       }
-      const phase = this.matchState.phase;
+      const phase = obsNow.phase;
       if (phase !== 'PLAYING' && phase !== 'HAND_OVER') {
         return;
       }
@@ -2667,7 +2945,8 @@ export class GameController {
 
       this.bubbleExitTimerId = window.setTimeout(() => {
         this.bubbleExitTimerId = null;
-        if (gen !== this.turnGeneration || !this.matchState) {
+        const obsInner = this.transport.getObservation();
+        if (gen !== this.turnGeneration || !obsInner) {
           return;
         }
         if (
@@ -2734,16 +3013,28 @@ export class GameController {
       this.publicMatchEvents.push(...sanitized);
     }
 
-    const playerCount = this.matchState?.config.playerCount ?? 2;
+    const obs = this.transport.getObservation();
+    const playerCount = obs?.config.playerCount ?? 2;
     const isTeamMode = playerCount > 2;
-    const formatted = formatDomainEvents(events, handNumber, this.eventSeq, playerCount);
+    const viewerSeat = this.viewerSeatId;
+    const myTeam = this.viewerTeamId;
+    const oppSeat = getSeatAtRelativeOffset(viewerSeat, 1, playerCount);
+    const seatNames = this.seatNamesMap;
+    const formatted = formatDomainEvents(
+      events,
+      handNumber,
+      this.eventSeq,
+      playerCount,
+      viewerSeat,
+      seatNames,
+    );
     if (formatted.logEntries.length > 0) {
       this.eventLogs = [...this.eventLogs, ...formatted.logEntries];
     }
 
     const banterEnabled = this.settings.rivalBanterEnabled && !this.tutorialController && !isTeamMode;
     const personality = this.matchAiConfig.personality;
-    const callCategory = !isTeamMode ? this.getRivalCallFlavorCategory(events) : null;
+    const callCategory = !isTeamMode ? this.getRivalCallFlavorCategory(events, oppSeat) : null;
 
     let freshOppSeq: number | null = null;
     let freshPlayerSeq: number | null = null;
@@ -2754,7 +3045,7 @@ export class GameController {
       for (const bubble of formatted.bubbles) {
         this.seatBubbles = { ...this.seatBubbles, [bubble.seatId]: bubble };
         hasSeatBubbleUpdate = true;
-        if (bubble.seatId === 1) {
+        if (bubble.seatId === oppSeat) {
           let enrichedBubble = bubble;
           if (callCategory !== null) {
             const picked = pickCallFlavorLine(this.banterState, personality, callCategory, banterEnabled);
@@ -2766,7 +3057,7 @@ export class GameController {
           }
           this.oppBubble = enrichedBubble;
           freshOppSeq = enrichedBubble.seq;
-        } else if (bubble.seatId === 0) {
+        } else if (bubble.seatId === viewerSeat) {
           this.playerBubble = bubble;
           freshPlayerSeq = bubble.seq;
         }
@@ -2795,7 +3086,7 @@ export class GameController {
           personality,
         );
         this.oppBubble = {
-          seatId: 1,
+          seatId: oppSeat,
           text: greetingText,
           tone: 'neutral',
           seq: this.eventSeq.value,
@@ -2803,7 +3094,7 @@ export class GameController {
         freshOppSeq = this.oppBubble.seq;
         hasRichBubble = true;
       } else {
-        const ambient = this.detectAmbientMoment(events);
+        const ambient = this.detectAmbientMoment(events, obs);
         if (ambient) {
           const picked = pickAmbientBanterLine(
             this.banterState,
@@ -2816,7 +3107,7 @@ export class GameController {
           if (picked.line) {
             this.eventSeq.value += 1;
             this.oppBubble = {
-              seatId: 1,
+              seatId: oppSeat,
               text: picked.line,
               tone: 'neutral',
               seq: this.eventSeq.value,
@@ -2869,14 +3160,14 @@ export class GameController {
             key: lastPlayedCardKey,
             seatId: event.seatId,
             cardId: event.card.id,
-            wasDragged: event.seatId === 0 && this.nextCardWasDragged,
+            wasDragged: event.seatId === viewerSeat && this.nextCardWasDragged,
           };
           break;
         case 'TRICK_RESOLVED':
           resolvedTrick = {
             trickIndex: event.trickIndex,
             outcome:
-              event.winnerTeam === 'TIE' ? 'parda' : event.winnerTeam === 0 ? 'you' : 'ia',
+              event.winnerTeam === 'TIE' ? 'parda' : event.winnerTeam === myTeam ? 'you' : 'ia',
           };
           break;
         case 'ENVIDO_CALLED': {
@@ -2969,19 +3260,18 @@ export class GameController {
       ? 'Vos'
       : isTeamMode
         ? 'Nosotros'
-        : this.activeMatchContext.mode === 'quick'
-          ? 'Vos'
-          : this.league.humanDisplayName;
+        : (seatNames?.[viewerSeat] ??
+          (this.activeMatchContext.mode === 'quick' ? 'Vos' : this.league.humanDisplayName));
     const rivalShort = this.tutorialController
       ? 'Don Segundo'
       : isTeamMode
         ? 'Ellos'
-        : (this.activeMatchContext.opponentName ?? 'IA');
+        : (seatNames?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'IA');
 
     for (const event of events) {
       if (event.type === 'POINTS_AWARDED') {
         const teamIdx = event.teamId;
-        const who = teamIdx === 0 ? humanLabel : rivalShort;
+        const who = teamIdx === myTeam ? humanLabel : rivalShort;
         const reasonLabel = this.getReasonLabel(event.reason);
         this.handBreakdown.details.push(`${reasonLabel}: +${event.points} para ${who}`);
 
@@ -3100,13 +3390,14 @@ export class GameController {
   }
 
   private prepareOpponentTurnThinking(): void {
-    const activeSeat = this.matchState?.activeSeatId ?? null;
+    const obs = this.transport.getObservation();
+    const activeSeat = obs?.activeSeatId ?? null;
     if (
-      !this.matchState ||
+      !obs ||
       activeSeat === null ||
-      activeSeat === 0 ||
-      this.matchState.phase === 'HAND_OVER' ||
-      this.matchState.phase === 'MATCH_OVER'
+      activeSeat === this.viewerSeatId ||
+      obs.phase === 'HAND_OVER' ||
+      obs.phase === 'MATCH_OVER'
     ) {
       this.opponentThinking = { active: false, text: null };
       this.botThinkingSeatId = null;
@@ -3114,10 +3405,9 @@ export class GameController {
       return;
     }
 
-    const decisionKind =
-      this.matchState.phase === 'PLAYING' ? 'play_card' : 'respond_call';
+    const decisionKind = obs.phase === 'PLAYING' ? 'play_card' : 'respond_call';
     const effectivePlayerCount: 2 | 4 | 6 =
-      this.matchState.handMode === 'PICA_PICA' ? 2 : this.matchState.config.playerCount;
+      obs.handMode === 'PICA_PICA' ? 2 : obs.config.playerCount;
     const pacing = computeBotPacingDelay({
       speed: this.settings.speed,
       decisionKind,
@@ -3131,7 +3421,11 @@ export class GameController {
     this.hadRecentCallOrReveal = false;
 
     let murmurText: string | null = null;
-    if (this.settings.speed === 'normal' && this.matchState.config.playerCount === 2) {
+    if (
+      this.localTransport !== null &&
+      this.settings.speed === 'normal' &&
+      obs.config.playerCount === 2
+    ) {
       const murmur = pickThinkingMurmur(
         this.banterState,
         this.matchAiConfig.personality,
@@ -3150,6 +3444,8 @@ export class GameController {
       return;
     }
     if (
+      this.transport.kind !== 'local' ||
+      !this.localTransport ||
       !this.matchState ||
       this.activeShowdown ||
       this.matchOverClimaxActive ||
@@ -3158,7 +3454,7 @@ export class GameController {
       return;
     }
     const botSeat = this.matchState.activeSeatId;
-    if (botSeat === null || botSeat === 0) {
+    if (botSeat === null || botSeat === this.viewerSeatId) {
       return;
     }
     if (this.matchState.phase === 'HAND_OVER' || this.matchState.phase === 'MATCH_OVER') {
@@ -3191,7 +3487,10 @@ export class GameController {
     const turnSeed = (baseSeed ^ Math.imul(this.aiTurnCounter, 0x9e3779b9)) >>> 0;
     const targetDelayMs = this.pendingBotPacing?.totalDelayMs ?? 200;
     this.pendingBotPacing = null;
-    const botObservation: PlayerObservation = toPlayerObservation(this.matchState, botSeat);
+    const botObservation = this.localTransport.getObservationForSeat(botSeat);
+    if (!botObservation) {
+      return;
+    }
     const aiConfig = {
       difficulty: this.matchAiConfig.difficulty,
       personality: this.matchAiConfig.personality,
@@ -3474,7 +3773,8 @@ export class GameController {
       return;
     }
 
-    if (this.screen !== 'table' || !this.matchState) {
+    const obs = this.transport.getObservation();
+    if (this.screen !== 'table' || !obs) {
       return;
     }
 
@@ -3496,7 +3796,6 @@ export class GameController {
       return;
     }
 
-    const obs = toPlayerObservation(this.matchState, 0);
     const legal = obs.legalActions;
 
     if (obs.phase === 'HAND_OVER' && (event.key === 'Enter' || event.key === ' ')) {
@@ -3578,11 +3877,12 @@ export class GameController {
   };
 
   private renderPwaLayer(): void {
+    const obs = this.transport.getObservation();
     const isMidHand =
       this.screen === 'table' &&
-      this.matchState !== null &&
-      this.matchState.phase !== 'HAND_OVER' &&
-      this.matchState.phase !== 'MATCH_OVER';
+      obs !== null &&
+      obs.phase !== 'HAND_OVER' &&
+      obs.phase !== 'MATCH_OVER';
     renderPwaOverlays(this.pwaRoot, this.pwa.getState(), isMidHand, {
       onApplyUpdate: () => {
         void this.pwa.applyUpdate();
@@ -3593,7 +3893,7 @@ export class GameController {
   }
 
   private renderModalLayer(): void {
-    const obs = this.matchState ? toPlayerObservation(this.matchState, 0) : null;
+    const obs = this.transport.getObservation();
     const activeSettingsSummary =
       obs && this.activeMatchContext.mode !== 'quick' ? this.getRivalLabel() : undefined;
     let statsBodyHtml: string | undefined;
@@ -3690,8 +3990,8 @@ export class GameController {
         onAbandonMatch: () => this.abandonToMenu(),
         onConfirmMazo: () => {
           this.activeModal = 'none';
-          if (this.matchState) {
-            const obsNow = toPlayerObservation(this.matchState, 0);
+          const obsNow = this.transport.getObservation();
+          if (obsNow) {
             const mazoAction = obsNow.legalActions.find((a) => a.type === 'GO_TO_MAZO');
             if (mazoAction) {
               this.dispatchAction(mazoAction);
@@ -3714,6 +4014,7 @@ export class GameController {
       this.quickMatchPlayerCount,
       this.quickMatchWithFlor,
       statsBodyHtml,
+      this.viewerSeatId,
     );
   }
 
@@ -4036,10 +4337,10 @@ export class GameController {
           this.tournamentConfirmState === 'discard',
         );
       }
-    } else if (this.screen === 'table' && this.matchState) {
-      const preRects = capturePreRenderRects(this.screenRoot);
+    } else if (this.screen === 'table' && this.transport.getObservation()) {
+      const preRects = capturePreRenderRects(this.screenRoot, this.viewerSeatId);
       const cue = this.pendingAnimationCue;
-      const rawObs = toPlayerObservation(this.matchState, 0);
+      const rawObs = this.transport.getObservation()!;
       const showdownBeat = this.activeShowdown
         ? this.activeShowdown.beats[this.activeShowdown.beatIndex] ?? null
         : null;
@@ -4102,13 +4403,15 @@ export class GameController {
         showdownBanner,
         this.buildTeamTableUiState(),
         this.mazoConfirmArmed,
+        this.viewerSeatId,
+        this.seatNamesMap,
       );
-      runPostRenderAnimations(this.screenRoot, preRects, cue);
+      runPostRenderAnimations(this.screenRoot, preRects, cue, this.viewerSeatId);
       this.pendingAnimHints = {
         lastPlayedCardKey: null,
         freshOppBubbleSeq: null,
         freshPlayerBubbleSeq: null,
-        prevScores: [this.matchState.teams[0].score, this.matchState.teams[1].score],
+        prevScores: [rawObs.teams[0].score, rawObs.teams[1].score],
       };
       this.pendingAnimationCue = {
         dealTriggered: false,
@@ -4116,8 +4419,8 @@ export class GameController {
         resolvedTrick: null,
         callout: null,
       };
-    } else if (this.screen === 'match_over' && this.matchState) {
-      const obs = toPlayerObservation(this.matchState, 0);
+    } else if (this.screen === 'match_over' && this.transport.getObservation()) {
+      const obs = this.transport.getObservation()!;
       const closingQuote =
         this.settings.rivalBanterEnabled &&
         this.activeMatchContext.mode !== 'quick' &&
@@ -4125,7 +4428,7 @@ export class GameController {
           ? pickCompetitiveClosingQuote(
               this.activeMatchContext.opponentId,
               this.matchAiConfig.personality,
-              obs.matchWinner === 1,
+              obs.matchWinner === getOpposingViewerTeamId(this.viewerSeatId),
             )
           : null;
       renderMatchOverView(
@@ -4144,6 +4447,7 @@ export class GameController {
         this.lastCompetitiveReport,
         this.competitionSaved,
         closingQuote,
+        this.viewerSeatId,
       );
     }
 
@@ -4163,6 +4467,9 @@ export class GameController {
     }
     this.pwaUnsubscribe?.();
     this.pwaUnsubscribe = null;
+    this.transportUnsubscribe?.();
+    this.transportUnsubscribe = null;
+    this.transport.dispose();
     this.turnGeneration += 1;
     window.removeEventListener('keydown', this.handleKeyDown);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);

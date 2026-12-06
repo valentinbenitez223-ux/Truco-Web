@@ -1,4 +1,4 @@
-import { PlayerObservation } from '../engine/index.js';
+import { PlayerObservation, SeatId } from '../engine/index.js';
 import {
   CompetitivePostMatchReport,
   TOTAL_LEAGUE_PARTICIPANTS,
@@ -6,6 +6,7 @@ import {
 import { StatsSummary } from '../storage/index.js';
 import { formatCriolloTeamScore } from './matchsticks-svg.js';
 import { escapeHtml } from './html-escape.js';
+import { getOpposingViewerTeamId, getViewerTeamId } from './perspective.js';
 import { MatchScoreBreakdown } from './types.js';
 
 export interface MatchOverCallbacks {
@@ -131,16 +132,19 @@ export function renderMatchOverView(
   competitionReport: CompetitivePostMatchReport | null = null,
   competitionSaved = true,
   rivalClosingQuote: string | null = null,
+  viewerSeatId: SeatId = obs.viewerSeatId,
 ): void {
-  const playerWon = obs.matchWinner === 0;
+  const myTeam = getViewerTeamId(viewerSeatId);
+  const oppTeam = getOpposingViewerTeamId(viewerSeatId);
+  const playerWon = obs.matchWinner === myTeam;
   const isTeamMode = obs.config.playerCount > 2;
   const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
   const leftName = teamNames[0];
   const rightName = competitionReport ? competitionReport.opponentName : teamNames[1];
   const headline = playerWon ? '¡VICTORIA!' : 'DERROTA';
 
-  const youScore = obs.teams[0].score;
-  const botScore = obs.teams[1].score;
+  const youScore = obs.teams[myTeam].score;
+  const botScore = obs.teams[oppTeam].score;
   const targetScore = obs.config.targetScore;
 
   const leftSub =
@@ -218,23 +222,23 @@ export function renderMatchOverView(
             <tbody>
               <tr>
                 <td>Truco / Manos</td>
-                <td>${breakdown.hand[0] + breakdown.truco[0]}</td>
-                <td>${breakdown.hand[1] + breakdown.truco[1]}</td>
+                <td>${breakdown.hand[myTeam] + breakdown.truco[myTeam]}</td>
+                <td>${breakdown.hand[oppTeam] + breakdown.truco[oppTeam]}</td>
               </tr>
               <tr>
                 <td>Envido</td>
-                <td>${breakdown.envido[0]}</td>
-                <td>${breakdown.envido[1]}</td>
+                <td>${breakdown.envido[myTeam]}</td>
+                <td>${breakdown.envido[oppTeam]}</td>
               </tr>
               <tr>
                 <td>Flor</td>
-                <td>${breakdown.flor[0]}</td>
-                <td>${breakdown.flor[1]}</td>
+                <td>${breakdown.flor[myTeam]}</td>
+                <td>${breakdown.flor[oppTeam]}</td>
               </tr>
               <tr>
                 <td>Mazo rival</td>
-                <td>${breakdown.mazo[0]}</td>
-                <td>${breakdown.mazo[1]}</td>
+                <td>${breakdown.mazo[myTeam]}</td>
+                <td>${breakdown.mazo[oppTeam]}</td>
               </tr>
             </tbody>
           </table>

@@ -1,4 +1,4 @@
-import { RulesConfig, SeatId, SeatState, TeamId, TeamState } from './types.js';
+import { RulesConfig, SeatId, SeatState, TeamId, TeamState, TrucoResponderMode } from './types.js';
 
 export function isInBuenas(score: number, targetScore: 15 | 30): boolean {
   return targetScore === 30 && score >= 15;
@@ -105,14 +105,24 @@ export function getOpposingTeamPieSeat(
 
 /**
  * Resolves the Truco responder seat under ASART team rules:
- * In team modes (2v2 / 3v3), any opposing Truco/Retruco/Vale Cuatro call routes
- * to Seat 0 (the human captain of Nosotros), even if Seat 0 already folded while
- * a teammate remains active.
+ * - In `'captain_seat_0'` mode (default for local play vs bots), any rival team call
+ *   in 2v2 / 3v3 routes to Seat 0 even if folded while teammates remain active.
+ * - In `'team_pie'` mode (online multiplayer), routes to the active opposing Pie seat.
  */
-export function getTrucoResponderSeat(callerSeatId: SeatId, seats: readonly SeatState[]): SeatId {
+export function getTrucoResponderSeat(
+  callerSeatId: SeatId,
+  seats: readonly SeatState[],
+  manoSeatId: SeatId = 0,
+  mode: TrucoResponderMode = 'captain_seat_0',
+): SeatId {
   const caller = getSeatById(seats, callerSeatId);
-  if (seats.length > 2 && caller.teamId === 1) {
-    return 0;
+  if (seats.length > 2) {
+    if (mode === 'team_pie') {
+      return getOpposingTeamPieSeat(callerSeatId, manoSeatId, seats);
+    }
+    if (caller.teamId === 1) {
+      return 0;
+    }
   }
   for (let offset = 1; offset < seats.length; offset += 1) {
     const candidateId = (callerSeatId + offset) % seats.length;

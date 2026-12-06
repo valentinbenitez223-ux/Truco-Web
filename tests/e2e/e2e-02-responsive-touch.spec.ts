@@ -75,6 +75,19 @@ for (const vp of VIEWPORTS) {
       const handCards = page.getByTestId('hand-card');
       const cardCount = await handCards.count();
       expect(cardCount).toBe(3);
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const cards = Array.from(document.querySelectorAll('[data-testid="hand-card"]'));
+            return (
+              cards.length === 3 &&
+              cards.every((card) =>
+                card.getAnimations().every((a) => a.playState !== 'running'),
+              )
+            );
+          }),
+        )
+        .toBe(true);
       for (let i = 0; i < cardCount; i += 1) {
         const box = await handCards.nth(i).boundingBox();
         expect(box).not.toBeNull();

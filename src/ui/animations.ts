@@ -1,3 +1,4 @@
+import { SeatId } from '../engine/index.js';
 import { cancelActiveCardDrag } from './card-drag.js';
 import { AnimationCue, CalloutCue } from './types.js';
 
@@ -92,7 +93,10 @@ function resolveSeatOriginRect(screenRoot: HTMLElement, seatId: number): DOMRect
 /**
  * Captures pre-render bounding boxes for FLIP transitions before DOM replacement.
  */
-export function capturePreRenderRects(screenRoot: HTMLElement): PreRenderRects {
+export function capturePreRenderRects(
+  screenRoot: HTMLElement,
+  viewerSeatId: SeatId = 0,
+): PreRenderRects {
   const handCards = new Map<string, DOMRect>();
   screenRoot.querySelectorAll<HTMLElement>('[data-testid="hand-card"]').forEach((el) => {
     const id = el.dataset.cardId;
@@ -111,7 +115,10 @@ export function capturePreRenderRects(screenRoot: HTMLElement): PreRenderRects {
 
   const oppEl = screenRoot.querySelector<HTMLElement>('.opp-cards');
   const oppElRect = oppEl ? oppEl.getBoundingClientRect() : null;
-  const oppOrigin = isVisibleRect(oppElRect) ? oppElRect : seatOrigins.get(1) ?? null;
+  const oppFallbackSeat = (viewerSeatId + 1) % 2;
+  const oppOrigin = isVisibleRect(oppElRect)
+    ? oppElRect
+    : seatOrigins.get(oppFallbackSeat) ?? seatOrigins.get(1) ?? null;
 
   const deckEl = screenRoot.querySelector<HTMLElement>('[data-testid="table-deck"]');
   const deckElRect = deckEl ? deckEl.getBoundingClientRect() : null;
@@ -239,6 +246,7 @@ function runCardSlapAnimation(
   preRects: PreRenderRects,
   played: NonNullable<AnimationCue['playedCard']>,
   reduced: boolean,
+  viewerSeatId: SeatId = 0,
 ): void {
   const cardEl = screenRoot.querySelector<HTMLElement>(
     `[data-card-play-key="${played.key}"]`,
@@ -257,19 +265,19 @@ function runCardSlapAnimation(
   }
 
   const destRect = cardEl.getBoundingClientRect();
-  const originRect =
-    played.seatId === 0
-      ? preRects.handCards.get(played.cardId) ?? preRects.seatOrigins.get(0) ?? null
-      : preRects.seatOrigins.get(played.seatId) ??
-        resolveSeatOriginRect(screenRoot, played.seatId) ??
-        preRects.oppOrigin;
+  const isViewer = played.seatId === viewerSeatId;
+  const originRect = isViewer
+    ? preRects.handCards.get(played.cardId) ?? preRects.seatOrigins.get(viewerSeatId) ?? null
+    : preRects.seatOrigins.get(played.seatId) ??
+      resolveSeatOriginRect(screenRoot, played.seatId) ??
+      preRects.oppOrigin;
 
   const dx = originRect
     ? originRect.left + originRect.width / 2 - (destRect.left + destRect.width / 2)
     : 0;
   const dy = originRect
     ? originRect.top + originRect.height / 2 - (destRect.top + destRect.height / 2)
-    : played.seatId === 0
+    : isViewer
       ? 140
       : -120;
 
@@ -485,6 +493,7 @@ export function runPostRenderAnimations(
   screenRoot: HTMLElement,
   preRects: PreRenderRects,
   cue: AnimationCue,
+  viewerSeatId: SeatId = 0,
 ): void {
   const reduced = prefersReducedMotion();
 
@@ -492,7 +501,7 @@ export function runPostRenderAnimations(
     runDealAnimation(screenRoot, preRects.deckOrigin, reduced);
   }
   if (cue.playedCard) {
-    runCardSlapAnimation(screenRoot, preRects, cue.playedCard, reduced);
+    runCardSlapAnimation(screenRoot, preRects, cue.playedCard, reduced, viewerSeatId);
   }
   if (cue.resolvedTrick) {
     runTrickResolveAnimation(screenRoot, cue.resolvedTrick, reduced);

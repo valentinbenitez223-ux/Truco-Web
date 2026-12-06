@@ -5,6 +5,7 @@ import {
   TeamId,
   TrickOutcome,
   TrucoLevel,
+  TrucoResponderMode,
 } from '../engine/index.js';
 import { CARD_STRENGTH, cardIdToIndex, indexToCard } from './hand-table.js';
 
@@ -28,6 +29,7 @@ export interface FastSimState {
   readonly targetScore: 15 | 30;
   readonly mazoPrimeraValeDos: boolean;
   readonly allowTrucoOnFourInThird: boolean;
+  readonly trucoResponderMode: TrucoResponderMode;
   readonly hands: number[][];
   readonly folded: boolean[];
   readonly teamOfSeat: TeamId[];
@@ -132,6 +134,7 @@ export function createFastSimFromObservation(
     targetScore: obs.config.targetScore,
     mazoPrimeraValeDos: obs.config.mazoPrimeraValeDos,
     allowTrucoOnFourInThird: obs.config.allowTrucoOnFourInThird,
+    trucoResponderMode: obs.config.trucoResponderMode ?? 'captain_seat_0',
     hands,
     folded,
     teamOfSeat,
@@ -288,8 +291,17 @@ function completeTrickFast(sim: FastSimState): void {
 
 function getOpposingSeatFast(sim: FastSimState, seatId: number): number {
   const myTeam = sim.teamOfSeat[seatId]!;
-  if (sim.seatCount > 2 && myTeam === 1) {
-    return 0;
+  if (sim.seatCount > 2) {
+    if (sim.trucoResponderMode === 'team_pie') {
+      for (let off = sim.seatCount - 1; off >= 0; off -= 1) {
+        const cand = (sim.manoSeatId + off) % sim.seatCount;
+        if (sim.teamOfSeat[cand] !== myTeam && !sim.folded[cand]) {
+          return cand;
+        }
+      }
+    } else if (myTeam === 1) {
+      return 0;
+    }
   }
   for (let off = 1; off < sim.seatCount; off += 1) {
     const cand = (seatId + off) % sim.seatCount;

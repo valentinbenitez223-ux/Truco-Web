@@ -7,6 +7,7 @@ import {
   SeatId,
   TeamId,
 } from '../engine/index.js';
+import { getRelativeOffset, getRelativeScores, getViewerTeamId } from './perspective.js';
 import { EventLogEntry, LogTone, SpeechBubble } from './types.js';
 
 export type ActionButtonVariant = 'primary' | 'danger' | 'envido' | 'flor' | 'truco' | 'mazo';
@@ -20,12 +21,22 @@ export interface ActionButtonMeta {
   readonly order: number;
 }
 
-export function getSeatActorName(seatId: SeatId, playerCount: 2 | 4 | 6 = 2): string {
+export function getSeatActorName(
+  seatId: SeatId,
+  playerCount: 2 | 4 | 6 = 2,
+  viewerSeatId: SeatId = 0,
+  seatNames?: Readonly<Record<number, string>>,
+): string {
+  const customName = seatNames?.[seatId]?.trim();
+  if (customName && customName.length > 0) {
+    return customName;
+  }
+  const offset = getRelativeOffset(seatId, viewerSeatId, playerCount);
   if (playerCount === 2) {
-    return seatId === 0 ? 'Vos' : 'IA';
+    return offset === 0 ? 'Vos' : 'IA';
   }
   if (playerCount === 4) {
-    switch (seatId) {
+    switch (offset) {
       case 0:
         return 'Vos';
       case 1:
@@ -39,7 +50,7 @@ export function getSeatActorName(seatId: SeatId, playerCount: 2 | 4 | 6 = 2): st
     }
   }
   if (playerCount === 6) {
-    switch (seatId) {
+    switch (offset) {
       case 0:
         return 'Vos';
       case 1:
@@ -56,14 +67,19 @@ export function getSeatActorName(seatId: SeatId, playerCount: 2 | 4 | 6 = 2): st
         return `Asiento ${seatId + 1}`;
     }
   }
-  return seatId === 0 ? 'Vos' : `Asiento ${seatId + 1}`;
+  return offset === 0 ? 'Vos' : `Asiento ${seatId + 1}`;
 }
 
-export function getTeamActorName(teamId: TeamId, playerCount: 2 | 4 | 6 = 2): string {
+export function getTeamActorName(
+  teamId: TeamId,
+  playerCount: 2 | 4 | 6 = 2,
+  viewerSeatId: SeatId = 0,
+): string {
+  const myTeam = getViewerTeamId(viewerSeatId);
   if (playerCount === 2) {
-    return teamId === 0 ? 'Vos' : 'IA';
+    return teamId === myTeam ? 'Vos' : 'IA';
   }
-  return teamId === 0 ? 'Nosotros' : 'Ellos';
+  return teamId === myTeam ? 'Nosotros' : 'Ellos';
 }
 
 function formatEnvidoCallName(call: EnvidoCall): string {
@@ -286,16 +302,24 @@ export function getVisibleActionButtons(legalActions: readonly Action[]): Action
 /**
  * Formats a concise banner explaining pending responses or suspended Truco state.
  */
-export function formatPendingBanner(obs: PlayerObservation): string | null {
+export function formatPendingBanner(
+  obs: PlayerObservation,
+  viewerSeatId: SeatId = obs.viewerSeatId,
+  seatNames?: Readonly<Record<number, string>>,
+): string | null {
   const playerCount = obs.config.playerCount;
+  const activeCustom =
+    obs.activeSeatId !== null ? seatNames?.[obs.activeSeatId]?.trim() : undefined;
   const target =
-    obs.activeSeatId === 0
+    obs.activeSeatId === viewerSeatId
       ? 'Tu respuesta'
       : obs.activeSeatId === null
         ? 'Esperando…'
         : playerCount === 2
-          ? 'Responde la IA'
-          : `Responde ${getSeatActorName(obs.activeSeatId, playerCount)}`;
+          ? activeCustom && activeCustom !== 'IA'
+            ? `Responde ${activeCustom}`
+            : 'Responde la IA'
+          : `Responde ${getSeatActorName(obs.activeSeatId, playerCount, viewerSeatId, seatNames)}`;
 
   switch (obs.phase) {
     case 'AWAITING_ENVIDO_RESPONSE': {
@@ -329,6 +353,8 @@ export function formatDomainEvents(
   handNumber: number,
   nextIdRef: { value: number },
   playerCount: 2 | 4 | 6 = 2,
+  viewerSeatId: SeatId = 0,
+  seatNames?: Readonly<Record<number, string>>,
 ): FormattedDomainEvents {
   const logEntries: EventLogEntry[] = [];
   const bubbles: SpeechBubble[] = [];
@@ -361,14 +387,14 @@ export function formatDomainEvents(
   for (const event of events) {
     switch (event.type) {
       case 'HAND_STARTED': {
-        const manoName = getSeatActorName(event.manoSeatId, playerCount);
+        const manoName = getSeatActorName(event.manoSeatId, playerCount, viewerSeatId, seatNames);
         const msg = `Mano ${event.handNumber}: es mano ${manoName}.`;
         pushLog(msg, 'neutral', event.handNumber);
         liveAnnouncements.push(msg);
         break;
       }
       case 'CARD_PLAYED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         const msg = `${actor} jugó ${event.card.rank} de ${event.card.suit}.`;
         pushLog(msg, 'neutral');
         liveAnnouncements.push(msg);
@@ -379,13 +405,13 @@ export function formatDomainEvents(
         const msg =
           event.winnerTeam === 'TIE'
             ? `Baza ${num}: Parda.`
-            : `Baza ${num}: ganó ${getTeamActorName(event.winnerTeam, playerCount)}.`;
+            : `Baza ${num}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
         pushLog(msg, 'winner');
         liveAnnouncements.push(msg);
         break;
       }
       case 'ENVIDO_CALLED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         const callName = formatEnvidoCallName(event.call);
         pushBubble(event.seatId, `¡${callName}!`, 'envido');
         const msg = `${actor} cantó ${callName}.`;
@@ -394,7 +420,7 @@ export function formatDomainEvents(
         break;
       }
       case 'ENVIDO_SCORE_DECLARED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, `${event.score}`, 'envido');
         const msg = `${actor} cantó ${event.score} de Envido.`;
         pushLog(msg, 'envido');
@@ -402,7 +428,7 @@ export function formatDomainEvents(
         break;
       }
       case 'ENVIDO_SON_BUENAS': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'Son buenas', 'envido');
         const msg = `${actor}: "Son buenas".`;
         pushLog(msg, 'envido');
@@ -410,28 +436,28 @@ export function formatDomainEvents(
         break;
       }
       case 'ENVIDO_ACCEPTED': {
-        const msg = `Envido querido: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}.`;
+        const msg = `Envido querido: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
         pushLog(msg, 'score');
         liveAnnouncements.push(msg);
         break;
       }
       case 'ENVIDO_REJECTED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'No quiero', 'envido');
-        const msg = `${actor} dijo No quiero al Envido (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`;
+        const msg = `${actor} dijo No quiero al Envido (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
         pushLog(msg, 'envido');
         liveAnnouncements.push(msg);
         break;
       }
       case 'ENVIDO_CANCELLED_BY_FLOR': {
-        const actor = getSeatActorName(event.bySeatId, playerCount);
+        const actor = getSeatActorName(event.bySeatId, playerCount, viewerSeatId, seatNames);
         const msg = `Envido anulado por Flor de ${actor}.`;
         pushLog(msg, 'flor');
         liveAnnouncements.push(msg);
         break;
       }
       case 'FLOR_DECLARED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, '¡Flor!', 'flor');
         const msg = `${actor} cantó ¡Flor!`;
         pushLog(msg, 'flor');
@@ -439,7 +465,7 @@ export function formatDomainEvents(
         break;
       }
       case 'FLOR_ESCALATED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         const label = formatFlorLevelName(event.level);
         pushBubble(event.seatId, `¡${label}!`, 'flor');
         const msg = `${actor} cantó ${label}.`;
@@ -448,7 +474,7 @@ export function formatDomainEvents(
         break;
       }
       case 'FLOR_SCORE_DECLARED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, `${event.score}`, 'flor');
         const msg = `${actor} tiene ${event.score} de Flor.`;
         pushLog(msg, 'flor');
@@ -456,7 +482,7 @@ export function formatDomainEvents(
         break;
       }
       case 'FLOR_SON_BUENAS': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'Son buenas', 'flor');
         const msg = `${actor} en Flor: "Son buenas".`;
         pushLog(msg, 'flor');
@@ -464,21 +490,21 @@ export function formatDomainEvents(
         break;
       }
       case 'FLOR_ACCEPTED': {
-        const msg = `Flor querida: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}.`;
+        const msg = `Flor querida: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
         pushLog(msg, 'score');
         liveAnnouncements.push(msg);
         break;
       }
       case 'FLOR_ACHICO': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'Me achico', 'flor');
-        const msg = `${actor} se achicó (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`;
+        const msg = `${actor} se achicó (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
         pushLog(msg, 'flor');
         liveAnnouncements.push(msg);
         break;
       }
       case 'TRUCO_CALLED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         const label = formatTrucoLevelName(event.level);
         pushBubble(event.seatId, `¡${label}!`, 'truco');
         const msg = `${actor} cantó ${label}.`;
@@ -493,13 +519,13 @@ export function formatDomainEvents(
       }
       case 'TRUCO_RESUMED': {
         const label = formatTrucoLevelName(event.pendingLevel);
-        const msg = `Se retoma ${label} (responde ${getSeatActorName(event.responderSeatId, playerCount)}).`;
+        const msg = `Se retoma ${label} (responde ${getSeatActorName(event.responderSeatId, playerCount, viewerSeatId, seatNames)}).`;
         pushLog(msg, 'truco');
         liveAnnouncements.push(msg);
         break;
       }
       case 'TRUCO_ACCEPTED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, '¡Quiero!', 'truco');
         const msg = `${actor} dijo ¡Quiero! (${formatTrucoLevelName(event.level)}).`;
         pushLog(msg, 'truco');
@@ -507,32 +533,33 @@ export function formatDomainEvents(
         break;
       }
       case 'TRUCO_REJECTED': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'No quiero', 'truco');
-        const msg = `${actor} rechazó el Truco (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`;
+        const msg = `${actor} rechazó el Truco (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
         pushLog(msg, 'truco');
         liveAnnouncements.push(msg);
         break;
       }
       case 'WENT_TO_MAZO': {
-        const actor = getSeatActorName(event.seatId, playerCount);
+        const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'Al mazo', 'mazo');
         const msg =
           event.points > 0
-            ? `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount)}).`
+            ? `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`
             : `${actor} se fue al mazo.`;
         pushLog(msg, 'neutral');
         liveAnnouncements.push(msg);
         break;
       }
       case 'HAND_ENDED': {
-        const msg = `Fin de mano ${event.handNumber}: ganó ${getTeamActorName(event.winnerTeam, playerCount)} (+${event.points}).`;
+        const msg = `Fin de mano ${event.handNumber}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)} (+${event.points}).`;
         pushLog(msg, 'winner', event.handNumber);
         liveAnnouncements.push(msg);
         break;
       }
       case 'MATCH_ENDED': {
-        const msg = `Partida finalizada: ganó ${getTeamActorName(event.winnerTeam, playerCount)} (${event.scores[0]} a ${event.scores[1]}).`;
+        const orientedScores = getRelativeScores(event.scores, viewerSeatId);
+        const msg = `Partida finalizada: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)} (${orientedScores[0]} a ${orientedScores[1]}).`;
         pushLog(msg, 'winner');
         liveAnnouncements.push(msg);
         break;

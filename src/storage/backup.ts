@@ -1,4 +1,4 @@
-import { RulesConfig } from '../engine/index.js';
+import { DEFAULT_RULES_CONFIG, RulesConfig } from '../engine/index.js';
 import { DIFFICULTY_ORDER, isDifficultyId, isPersonalityId } from '../ai/public-meta.js';
 import { DifficultyId } from '../ai/types.js';
 import { LeagueState, TournamentState } from '../competition/types.js';
@@ -13,6 +13,7 @@ import {
   isFaltaEnvidoMode,
   isFlorScoringMode,
   isPlayerCount,
+  isTrucoResponderMode,
   loadPreferences,
   writeThemeMirror,
 } from './preferences.js';
@@ -55,7 +56,8 @@ function validateRulesConfig(raw: unknown): RulesConfig | null {
     typeof raw.mazoPrimeraValeDos !== 'boolean' ||
     !isFlorScoringMode(raw.florScoringMode) ||
     typeof raw.allowTrucoOnFourInThird !== 'boolean' ||
-    (raw.playerCount !== 2 && raw.playerCount !== 4 && raw.playerCount !== 6)
+    (raw.playerCount !== 2 && raw.playerCount !== 4 && raw.playerCount !== 6) ||
+    (raw.trucoResponderMode !== undefined && !isTrucoResponderMode(raw.trucoResponderMode))
   ) {
     return null;
   }
@@ -67,6 +69,9 @@ function validateRulesConfig(raw: unknown): RulesConfig | null {
     florScoringMode: raw.florScoringMode,
     allowTrucoOnFourInThird: raw.allowTrucoOnFourInThird,
     playerCount: raw.playerCount,
+    trucoResponderMode: isTrucoResponderMode(raw.trucoResponderMode)
+      ? raw.trucoResponderMode
+      : (DEFAULT_RULES_CONFIG.trucoResponderMode ?? 'captain_seat_0'),
   };
 }
 

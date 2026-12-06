@@ -21,6 +21,8 @@ export type FaltaEnvidoMode =
 
 export type FlorScoringMode = 'standard_ar_1v1' | 'acumulativa_casi';
 
+export type TrucoResponderMode = 'captain_seat_0' | 'team_pie';
+
 export interface RulesConfig {
   readonly targetScore: 15 | 30;
   readonly withFlor: boolean;
@@ -31,6 +33,7 @@ export interface RulesConfig {
   readonly playerCount: 2 | 4 | 6;
   readonly picaPicaEnabled?: boolean;
   readonly isPicaPicaDuel?: boolean;
+  readonly trucoResponderMode?: TrucoResponderMode;
 }
 
 export type HandMode = 'REDONDO' | 'PICA_PICA';
@@ -72,6 +75,7 @@ export const DEFAULT_RULES_CONFIG: Readonly<RulesConfig> = {
   florScoringMode: 'standard_ar_1v1',
   allowTrucoOnFourInThird: false,
   playerCount: 2,
+  trucoResponderMode: 'captain_seat_0',
 };
 
 /**

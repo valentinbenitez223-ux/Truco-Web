@@ -981,7 +981,12 @@ function handleCallTruco(
 ): TransitionResult {
   const events: DomainEvent[] = [];
   const caller = getSeatById(state.seats, seatId);
-  const responderSeatId = getTrucoResponderSeat(seatId, state.seats);
+  const responderSeatId = getTrucoResponderSeat(
+    seatId,
+    state.seats,
+    state.manoSeatId,
+    state.config.trucoResponderMode ?? 'captain_seat_0',
+  );
 
   // If escalating while responding to an existing pending Truco, the previous level is implicitly accepted.
   const acceptedLevel =

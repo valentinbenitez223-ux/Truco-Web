@@ -5,6 +5,7 @@ import {
   getHandStake,
   PlayerObservation,
   RulesConfig,
+  SeatId,
   Suit,
 } from '../engine/index.js';
 import {
@@ -32,6 +33,7 @@ import { PwaUiState } from '../pwa/register-sw.js';
 import { renderSuitIconSvg } from './card-svg.js';
 import { escapeHtml } from './html-escape.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
+import { getOpposingViewerTeamId, getRelativeTeams, getViewerTeamId } from './perspective.js';
 import { renderIosInstallGuideBody } from './pwa-ui.js';
 import {
   ActiveModal,
@@ -449,10 +451,15 @@ function extractScoreBadge(text: string): { label: string; teamClass: 'is-us' | 
   return null;
 }
 
-function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEntry[]): string {
+function renderScoreboardBody(
+  obs: PlayerObservation,
+  logs: readonly EventLogEntry[],
+  viewerSeatId: SeatId = obs.viewerSeatId,
+): string {
   const recentLogs = logs.length > 0 ? logs.slice(-16).reverse() : [];
   const teamNames: readonly [string, string] =
     obs.config.playerCount > 2 ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
+  const orientedTeams = getRelativeTeams(obs.teams, viewerSeatId);
   const logHtml =
     recentLogs.length > 0
       ? recentLogs
@@ -469,7 +476,7 @@ function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEnt
   return `
     <div class="scoreboard-modal-body">
       <div class="scoreboard-wells-wrap">
-        ${renderScoreboardPanel(obs.teams, obs.config.targetScore, undefined, teamNames)}
+        ${renderScoreboardPanel(orientedTeams, obs.config.targetScore, undefined, teamNames)}
       </div>
       <div class="hand-log-block scoreboard-history-block">
         <div class="scoreboard-history-head">
@@ -482,11 +489,14 @@ function renderScoreboardBody(obs: PlayerObservation, logs: readonly EventLogEnt
   `;
 }
 
-function hasUndeclaredOwnFlor(obs: PlayerObservation): boolean {
+function hasUndeclaredOwnFlor(
+  obs: PlayerObservation,
+  viewerSeatId: SeatId = obs.viewerSeatId,
+): boolean {
   if (!obs.config.withFlor || obs.trickIndex !== 0) {
     return false;
   }
-  const mySeat = obs.seats[0];
+  const mySeat = obs.seats[viewerSeatId];
   if (!mySeat || mySeat.hasDeclaredFlor) {
     return false;
   }
@@ -512,11 +522,15 @@ export function getMazoAwardPoints(obs: PlayerObservation): number {
   return getHandStake(obs.truco.level) + extraFirstTrick;
 }
 
-function hasActiveHumanTeammate(obs: PlayerObservation): boolean {
+function hasActiveHumanTeammate(
+  obs: PlayerObservation,
+  viewerSeatId: SeatId = obs.viewerSeatId,
+): boolean {
+  const myTeam = getViewerTeamId(viewerSeatId);
   return (
     obs.config.playerCount > 2 &&
     obs.phase === 'PLAYING' &&
-    obs.seats.some((s) => s.seatId !== 0 && s.teamId === 0 && !s.hasFolded)
+    obs.seats.some((s) => s.seatId !== viewerSeatId && s.teamId === myTeam && !s.hasFolded)
   );
 }
 
@@ -526,11 +540,14 @@ function hasActiveHumanTeammate(obs: PlayerObservation): boolean {
  * 2) player holds own undeclared Flor in trick 0, or
  * 3) folding awards enough points for the rival to reach targetScore and win the match.
  */
-export function isCriticalMazo(obs: PlayerObservation): boolean {
-  if (hasUndeclaredOwnFlor(obs)) {
+export function isCriticalMazo(
+  obs: PlayerObservation,
+  viewerSeatId: SeatId = obs.viewerSeatId,
+): boolean {
+  if (hasUndeclaredOwnFlor(obs, viewerSeatId)) {
     return true;
   }
-  if (hasActiveHumanTeammate(obs)) {
+  if (hasActiveHumanTeammate(obs, viewerSeatId)) {
     return false;
   }
   const twoPtsFirstTrick =
@@ -542,24 +559,35 @@ export function isCriticalMazo(obs: PlayerObservation): boolean {
   if (twoPtsFirstTrick) {
     return true;
   }
+  const oppTeam = getOpposingViewerTeamId(viewerSeatId);
   const mazoPts = getMazoAwardPoints(obs);
-  const priorPicaTeam1 =
+  const priorPicaOpp =
     obs.handMode === 'PICA_PICA' && obs.picaPica
-      ? obs.picaPica.summaries.reduce((acc, s) => acc + (s.completed ? s.pointsTeam1 : 0), 0)
+      ? obs.picaPica.summaries.reduce(
+          (acc, s) => acc + (s.completed ? (oppTeam === 0 ? s.pointsTeam0 : s.pointsTeam1) : 0),
+          0,
+        )
       : 0;
-  return obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
+  return obs.teams[oppTeam].score + priorPicaOpp + mazoPts >= obs.config.targetScore;
 }
 
-function renderMazoConfirmBody(obs: PlayerObservation): string {
+function renderMazoConfirmBody(
+  obs: PlayerObservation,
+  viewerSeatId: SeatId = obs.viewerSeatId,
+): string {
+  const oppTeam = getOpposingViewerTeamId(viewerSeatId);
   const mazoPts = getMazoAwardPoints(obs);
-  const priorPicaTeam1 =
+  const priorPicaOpp =
     obs.handMode === 'PICA_PICA' && obs.picaPica
-      ? obs.picaPica.summaries.reduce((acc, s) => acc + (s.completed ? s.pointsTeam1 : 0), 0)
+      ? obs.picaPica.summaries.reduce(
+          (acc, s) => acc + (s.completed ? (oppTeam === 0 ? s.pointsTeam0 : s.pointsTeam1) : 0),
+          0,
+        )
       : 0;
-  const teammateActive = hasActiveHumanTeammate(obs);
+  const teammateActive = hasActiveHumanTeammate(obs, viewerSeatId);
   const definesMatch =
-    !teammateActive && obs.teams[1].score + priorPicaTeam1 + mazoPts >= obs.config.targetScore;
-  const info = hasUndeclaredOwnFlor(obs)
+    !teammateActive && obs.teams[oppTeam].score + priorPicaOpp + mazoPts >= obs.config.targetScore;
+  const info = hasUndeclaredOwnFlor(obs, viewerSeatId)
     ? 'Tenés Flor propia sin declarar en esta mano. Si te vas al mazo perderás esos puntos.'
     : teammateActive
       ? 'Te plegás de esta mano y continúa tu equipo en mesa.'
@@ -1016,6 +1044,7 @@ export function renderModal(
   quickPlayerCount: 2 | 4 | 6 = 2,
   quickWithFlor: boolean = config.withFlor,
   statsBodyHtml?: string,
+  viewerSeatId: SeatId = obs?.viewerSeatId ?? 0,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -1068,13 +1097,13 @@ export function renderModal(
       break;
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
-      body = obs ? renderScoreboardBody(obs, logs) : '';
+      body = obs ? renderScoreboardBody(obs, logs, viewerSeatId) : '';
       extraBackdropClass = 'is-sheet-backdrop';
       extraDialogClass = 'is-scoreboard-sheet is-deco-modal art-deco-double';
       break;
     case 'mazo_confirm':
       title = '¿Irte al mazo?';
-      body = obs ? renderMazoConfirmBody(obs) : '';
+      body = obs ? renderMazoConfirmBody(obs, viewerSeatId) : '';
       sizeClass = 'modal-sm';
       break;
     case 'stats':

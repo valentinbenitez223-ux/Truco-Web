@@ -2,7 +2,7 @@ import { MatchPhase } from '../engine/index.js';
 import { isDifficultyId, isPersonalityId, isTeamSignalId } from '../ai/public-meta.js';
 import { isValidActiveMatchContext } from './competition-storage.js';
 import { TrucoStorageAdapter } from './db.js';
-import { isBotSpeed, isFaltaEnvidoMode, isFlorScoringMode } from './preferences.js';
+import { isBotSpeed, isFaltaEnvidoMode, isFlorScoringMode, isTrucoResponderMode } from './preferences.js';
 import { ActiveMatchSnapshot, STORAGE_SCHEMA_VERSION } from './types.js';
 
 const VALID_PHASES: ReadonlySet<MatchPhase> = new Set([
@@ -76,7 +76,9 @@ function isValidMatchState(raw: unknown): boolean {
     typeof raw.config.mazoPrimeraValeDos !== 'boolean' ||
     !isFlorScoringMode(raw.config.florScoringMode) ||
     typeof raw.config.allowTrucoOnFourInThird !== 'boolean' ||
-    (raw.config.playerCount !== 2 && raw.config.playerCount !== 4 && raw.config.playerCount !== 6)
+    (raw.config.playerCount !== 2 && raw.config.playerCount !== 4 && raw.config.playerCount !== 6) ||
+    (raw.config.trucoResponderMode !== undefined &&
+      !isTrucoResponderMode(raw.config.trucoResponderMode))
   ) {
     return false;
   }

@@ -3,6 +3,7 @@ import {
   FaltaEnvidoMode,
   FlorScoringMode,
   RulesConfig,
+  TrucoResponderMode,
 } from '../engine/index.js';
 import {
   DEFAULT_DIFFICULTY,
@@ -46,6 +47,10 @@ export function isFlorScoringMode(value: unknown): value is FlorScoringMode {
   return value === 'standard_ar_1v1' || value === 'acumulativa_casi';
 }
 
+export function isTrucoResponderMode(value: unknown): value is TrucoResponderMode {
+  return value === 'captain_seat_0' || value === 'team_pie';
+}
+
 export function isBotSpeed(value: unknown): value is BotSpeed {
   return value === 'normal' || value === 'fast';
 }
@@ -76,6 +81,9 @@ export function sanitizeRulesConfig(raw: unknown): RulesConfig {
         ? raw.allowTrucoOnFourInThird
         : DEFAULT_RULES_CONFIG.allowTrucoOnFourInThird,
     playerCount: 2,
+    trucoResponderMode: isTrucoResponderMode(raw.trucoResponderMode)
+      ? raw.trucoResponderMode
+      : (DEFAULT_RULES_CONFIG.trucoResponderMode ?? 'captain_seat_0'),
   };
 }
 
