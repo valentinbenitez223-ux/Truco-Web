@@ -164,6 +164,7 @@ export function renderSettingsBody(
   pwaState: PwaUiState,
   activeMatchMode: CompetitiveMode,
   activeRivalSummary?: string,
+  isOnlineMatch = false,
 ): string {
   const diffName = getDifficultySpec(settings.difficulty).name;
   const persName = getPersonalitySpec(settings.personality).name;
@@ -203,42 +204,102 @@ export function renderSettingsBody(
     `
       : '';
 
-  const isCompetitive = inMatch && (activeMatchMode === 'ranked' || activeMatchMode === 'tournament');
-  const abandonWarning =
-    activeMatchMode === 'tournament'
+  const isCompetitive =
+    !isOnlineMatch && inMatch && (activeMatchMode === 'ranked' || activeMatchMode === 'tournament');
+  const abandonWarning = isOnlineMatch
+    ? '<p class="competitive-abandon-note" data-testid="online-abandon-note">Si salís de la mesa online, la partida se dará por abandonada para todos los jugadores.</p>'
+    : activeMatchMode === 'tournament'
       ? '<p class="competitive-abandon-note" data-testid="competitive-abandon-note">En Torneo no se puede reiniciar: abandonar cuenta como derrota, afecta tu Elo y te elimina de la copa.</p>'
       : activeMatchMode === 'ranked'
         ? '<p class="competitive-abandon-note" data-testid="competitive-abandon-note">En Modo Ranking no se puede reiniciar: abandonar cuenta como derrota y descuenta puntos de Elo.</p>'
         : '';
 
   const matchActions = inMatch
-    ? `
-      <section class="settings-group">
-        <div class="settings-group-title">Partida en curso</div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">Rival activo</div>
-            <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
+    ? isOnlineMatch
+      ? `
+        <section class="settings-group">
+          <div class="settings-group-title">Partida online en curso</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Sala activa</div>
+              <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
+            </div>
           </div>
-          <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
-            Ver estadísticas
-          </button>
-        </div>
-        <div class="settings-actions-wrap">
-          ${abandonWarning}
-          <div class="settings-actions">
-            <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
-            ${
-              isCompetitive
-                ? ''
-                : '<button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>'
-            }
-            <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">${isCompetitive ? 'Abandonar (derrota)' : 'Abandonar partida'}</button>
+          <div class="settings-actions-wrap">
+            ${abandonWarning}
+            <div class="settings-actions">
+              <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">Salir de la mesa</button>
+            </div>
           </div>
-        </div>
-      </section>
-    `
+        </section>
+      `
+      : `
+        <section class="settings-group">
+          <div class="settings-group-title">Partida en curso</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Rival activo</div>
+              <div class="setting-desc" data-testid="settings-rival-label">${rivalSummary}</div>
+            </div>
+            <button type="button" class="btn btn-secondary" data-testid="settings-open-stats-btn">
+              Ver estadísticas
+            </button>
+          </div>
+          <div class="settings-actions-wrap">
+            ${abandonWarning}
+            <div class="settings-actions">
+              <button type="button" class="btn btn-secondary" data-action="pause-to-menu" data-testid="pause-to-menu-btn">Pausar al menú</button>
+              ${
+                isCompetitive
+                  ? ''
+                  : '<button type="button" class="btn btn-secondary" data-action="restart-match" data-testid="restart-match-btn">Reiniciar partida</button>'
+              }
+              <button type="button" class="btn btn-danger" data-action="abandon-match" data-testid="abandon-match-btn">${isCompetitive ? 'Abandonar (derrota)' : 'Abandonar partida'}</button>
+            </div>
+          </div>
+        </section>
+      `
     : '';
+
+  const aiAudioControlsHtml = isOnlineMatch
+    ? ''
+    : `
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Velocidad de la IA</div>
+          <div class="setting-desc">Ritmo de respuesta del rival en la mesa.</div>
+        </div>
+        <div class="segmented" role="group" aria-label="Velocidad de la IA">
+          <button
+            type="button"
+            class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
+            data-speed="normal"
+            data-testid="speed-normal"
+            aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
+          >Normal</button>
+          <button
+            type="button"
+            class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
+            data-speed="fast"
+            data-testid="speed-fast"
+            aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
+          >Rápida</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Frases del rival</div>
+          <div class="setting-desc">Diálogos criollos y personalidad de la IA en la mesa.</div>
+        </div>
+        <button
+          type="button"
+          class="btn toggle-btn ${settings.rivalBanterEnabled ? 'is-on' : ''}"
+          role="switch"
+          aria-checked="${settings.rivalBanterEnabled ? 'true' : 'false'}"
+          data-testid="toggle-banter"
+        >${settings.rivalBanterEnabled ? 'Activadas' : 'Silenciadas'}</button>
+      </div>
+    `;
 
   return `
     <div class="settings-sections">
@@ -275,41 +336,7 @@ export function renderSettingsBody(
             ${settings.soundEnabled ? '' : 'disabled'}
           />
         </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">Velocidad de la IA</div>
-            <div class="setting-desc">Ritmo de respuesta del rival en la mesa.</div>
-          </div>
-          <div class="segmented" role="group" aria-label="Velocidad de la IA">
-            <button
-              type="button"
-              class="seg-btn ${settings.speed === 'normal' ? 'is-selected' : ''}"
-              data-speed="normal"
-              data-testid="speed-normal"
-              aria-pressed="${settings.speed === 'normal' ? 'true' : 'false'}"
-            >Normal</button>
-            <button
-              type="button"
-              class="seg-btn ${settings.speed === 'fast' ? 'is-selected' : ''}"
-              data-speed="fast"
-              data-testid="speed-fast"
-              aria-pressed="${settings.speed === 'fast' ? 'true' : 'false'}"
-            >Rápida</button>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">Frases del rival</div>
-            <div class="setting-desc">Diálogos criollos y personalidad de la IA en la mesa.</div>
-          </div>
-          <button
-            type="button"
-            class="btn toggle-btn ${settings.rivalBanterEnabled ? 'is-on' : ''}"
-            role="switch"
-            aria-checked="${settings.rivalBanterEnabled ? 'true' : 'false'}"
-            data-testid="toggle-banter"
-          >${settings.rivalBanterEnabled ? 'Activadas' : 'Silenciadas'}</button>
-        </div>
+        ${aiAudioControlsHtml}
         <div class="setting-row">
           <div>
             <div class="setting-title">Modo Alto Contraste</div>
@@ -1045,6 +1072,7 @@ export function renderModal(
   quickWithFlor: boolean = config.withFlor,
   statsBodyHtml?: string,
   viewerSeatId: SeatId = obs?.viewerSeatId ?? 0,
+  isOnlineMatch = false,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -1092,6 +1120,7 @@ export function renderModal(
         pwaState,
         activeMatchMode,
         activeRivalSummary,
+        isOnlineMatch,
       );
       sizeClass = 'modal-lg';
       break;

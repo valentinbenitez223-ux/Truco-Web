@@ -59,6 +59,19 @@ export interface TableCompetitiveInfo {
   readonly playerLabel: string;
 }
 
+export interface OnlineTableUiState {
+  readonly roomCode: string | null;
+  readonly connectionStatus: 'connected' | 'reconnecting';
+  readonly isSubmittingAction: boolean;
+  readonly actionError?: string | null;
+  readonly abandoned: {
+    readonly byName: string;
+    readonly playerWon: boolean;
+  } | null;
+  readonly onBackToOnlineLobby?: () => void;
+  readonly onBackToMenu?: () => void;
+}
+
 export interface TableCallbacks {
   readonly onAction: (action: Action) => void;
   readonly onPlayCardDrag?: (action: Action) => void;
@@ -423,6 +436,7 @@ function renderHandOverCard(
   tutorialCoach: TutorialCoachPrompt | null,
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
+  isRemoteSubmitting = false,
 ): string {
   const isTeamMode = obs.config.playerCount > 2;
   const myTeam = getViewerTeamId(viewerSeatId);
@@ -491,7 +505,12 @@ function renderHandOverCard(
         <div class="hand-over-title">${winnerLabel}</div>
         ${detailsHtml}
       </div>
-      <button type="button" class="btn btn-cta hand-over-next-btn ${highlightClass}" data-testid="next-hand-btn">
+      <button
+        type="button"
+        class="btn btn-cta hand-over-next-btn ${highlightClass}"
+        data-testid="next-hand-btn"
+        ${isRemoteSubmitting ? 'disabled aria-disabled="true" data-remote-locked="true"' : ''}
+      >
         ${nextLabel}
       </button>
     </section>
@@ -530,6 +549,7 @@ function renderActionBar(
   isResolvingPicaParallel = false,
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
+  isRemoteSubmitting = false,
 ): string {
   if (obs.phase === 'HAND_OVER') {
     return '';
@@ -593,6 +613,7 @@ function renderActionBar(
     const isHighlighted = tutorialCoach?.highlightActionType === btn.action.type;
     const isTutorialLocked =
       tutorialAllowedActionTypes !== null && !tutorialAllowedActionTypes.has(btn.action.type);
+    const isDisabled = isTutorialLocked || isRemoteSubmitting;
     const isArmedMazo = btn.action.type === 'GO_TO_MAZO' && mazoConfirmArmed;
     const btnLabel = isArmedMazo ? '¿Mazo?' : btn.label;
     const btnAria = isArmedMazo ? 'Confirmar irse al Mazo (tocá otra vez)' : btn.ariaLabel;
@@ -603,7 +624,7 @@ function renderActionBar(
         data-action-type="${btn.action.type}"
         data-testid="action-${btn.action.type}"
         aria-label="${btnAria}"
-        ${isTutorialLocked ? 'disabled aria-disabled="true"' : ''}
+        ${isDisabled ? `disabled aria-disabled="true"${isRemoteSubmitting && !isTutorialLocked ? ' data-remote-locked="true"' : ''}` : ''}
       >
         <span class="action-btn-label">${btnLabel}</span>
         <kbd class="action-kbd" aria-hidden="true">${btn.shortcut}</kbd>
@@ -843,7 +864,10 @@ export function renderTableView(
   mazoConfirmArmed = false,
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
+  onlineState?: OnlineTableUiState,
 ): void {
+  const isRemoteSubmitting = Boolean(onlineState?.isSubmittingAction);
+  const isOnlineAbandoned = Boolean(onlineState?.abandoned);
   const isTeamMode = obs.config.playerCount > 2;
   const isTeam3v3 = obs.config.playerCount === 6;
   const isPicaPica = isTeam3v3 && obs.handMode === 'PICA_PICA';
@@ -866,7 +890,7 @@ export function renderTableView(
       obs.phase === 'AWAITING_TRUCO_RESPONSE');
 
   const playableCardIds =
-    showdownBanner !== null
+    showdownBanner !== null || isOnlineAbandoned
       ? new Set<string>()
       : new Set(
           obs.legalActions
@@ -885,7 +909,8 @@ export function renderTableView(
   const playerCardsHtml = obs.myHand
     .map((card, index) => {
       const isTutLocked = tutorialAllowedCardIds !== null && !tutorialAllowedCardIds.has(card.id);
-      const canPlay = playableCardIds.has(card.id) && !isTutLocked;
+      const canPlay = playableCardIds.has(card.id) && !isTutLocked && !isRemoteSubmitting;
+      const isLockedByRemote = playableCardIds.has(card.id) && !isTutLocked && isRemoteSubmitting;
       const label = getCardAriaLabel(card);
       const bravo = isBravoCard(card.id);
       const isTutHighlight = tutorialCoach?.highlightCardId === card.id;
@@ -898,7 +923,7 @@ export function renderTableView(
           data-card-id="${card.id}"
           data-card-index="${index}"
           aria-label="Jugar ${label}"
-          ${canPlay ? '' : 'disabled aria-disabled="true"'}
+          ${canPlay ? '' : `disabled aria-disabled="true"${isLockedByRemote ? ' data-remote-locked="true"' : ''}`}
         >
           ${renderCardSvg(card)}
           <kbd class="card-kbd" aria-hidden="true">${index + 1}</kbd>
@@ -945,7 +970,7 @@ export function renderTableView(
 
   const sentSignal = !isPicaPica ? (teamState?.sentSignal ?? null) : null;
   const partnerSignals = teamState?.partnerSignals ?? [];
-  const canUseSignals = isTeamMode && !isPicaPica && !isMatchOverFelt;
+  const canUseSignals = isTeamMode && !isPicaPica && !isMatchOverFelt && !isOnlineAbandoned;
   const signalsOpen = Boolean(canUseSignals && teamState?.signalsPopoverOpen);
   const signalsMediaQuery =
     canUseSignals && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -963,6 +988,7 @@ export function renderTableView(
           aria-label="Enviar seña al compañero"
           aria-expanded="${signalsOpen ? 'true' : 'false'}"
           aria-haspopup="true"
+          ${isRemoteSubmitting ? 'disabled aria-disabled="true" data-remote-locked="true"' : ''}
         >${renderSignalsChipIconSvg()}<span>Señas</span></button>
         ${signalsOpen ? renderSignalsPopover(sentSignal) : ''}
       </div>
@@ -1234,15 +1260,47 @@ export function renderTableView(
       ? '<div class="folded-hand-note" data-testid="folded-hand-note">Te fuiste al mazo · sigue tu equipo</div>'
       : playerCardsHtml;
 
+  const remoteSubmittingClass = isRemoteSubmitting ? ' is-remote-submitting' : '';
+  const remoteSubmittingAttr = isRemoteSubmitting ? ' data-remote-submitting="true"' : '';
+  const onlineConnPillHtml = onlineState
+    ? `<span class="online-conn-pill is-${onlineState.connectionStatus}" data-testid="online-connection-pill" role="status" aria-label="${onlineState.connectionStatus === 'connected' ? 'Conectado a la sala online' : 'Reconectando a la sala online'}"><span class="online-conn-dot" aria-hidden="true"></span><span class="online-conn-text">${onlineState.connectionStatus === 'connected' ? 'En línea' : 'Reconectando…'}</span></span>`
+    : '';
+  const onlineRoomChipHtml = onlineState?.roomCode
+    ? `<span class="meta-chip online-room-chip" data-testid="online-table-room-chip">Sala ${escapeHtml(onlineState.roomCode)}</span>`
+    : '';
+  const onlineAbandonedControlsHtml = onlineState?.abandoned
+    ? `
+      <div class="online-abandoned-card art-deco-double" data-testid="online-abandoned-banner" role="alert">
+        <div class="online-abandoned-copy">
+          <strong>${escapeHtml(onlineState.abandoned.byName)} abandonó la partida</strong>
+          <span>${onlineState.abandoned.playerWon ? 'Victoria por abandono de la mesa.' : 'La partida finalizó por abandono.'}</span>
+        </div>
+        <div class="online-abandoned-actions">
+          <button type="button" class="btn btn-cta online-abandoned-btn" data-testid="online-abandoned-lobby-btn">
+            Lobby online
+          </button>
+          <button type="button" class="btn btn-secondary online-abandoned-btn" data-testid="online-abandoned-menu-btn">
+            Menú
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+  const remoteFeedbackHtml = isRemoteSubmitting
+    ? '<div class="remote-submitting-bar" data-testid="remote-submitting-indicator" role="status">Enviando jugada…</div>'
+    : onlineState?.actionError
+      ? `<div class="remote-action-error" data-testid="remote-action-error" role="status">${escapeHtml(onlineState.actionError)}</div>`
+      : '';
+
   container.innerHTML = `
     <div
-      class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''} ${isMatchOverFelt ? 'is-match-over-climax' : ''}"
+      class="table-layout ${isTeamMode ? 'is-team-table' : ''} ${isTeam3v3 ? 'is-team-6' : ''} ${isPicaPica ? 'is-pica-pica' : ''} ${isMatchOverFelt ? 'is-match-over-climax' : ''}${remoteSubmittingClass}"
       data-testid="table-screen"
       data-player-count="${obs.config.playerCount}"
       data-viewer-seat-id="${viewerSeatId}"
       data-hand-mode="${obs.handMode ?? 'REDONDO'}"
       data-ai-runtime="${aiRuntime}"
-      data-persisted-seq="${persistedSeq}"
+      data-persisted-seq="${persistedSeq}"${remoteSubmittingAttr}
     >
       <div class="table-main">
         <header class="top-bar" data-testid="top-bar">
@@ -1257,7 +1315,9 @@ export function renderTableView(
             <span class="score-pill-text score-pill-short">${escapeHtml(ultraCompactScore)}</span>
             ${renderScoreChevronSvg()}
           </button>
+          ${onlineConnPillHtml}
           <div class="top-bar-meta">
+            ${onlineRoomChipHtml}
             <span class="meta-chip" data-testid="hand-number-chip">Mano ${obs.handNumber}</span>
             <span class="meta-chip stake-chip" data-testid="truco-stake-chip">${escapeHtml(stakeBadgeText)}</span>
           </div>
@@ -1312,10 +1372,12 @@ export function renderTableView(
 
         <section class="controls-band" aria-label="Controles de juego">
           ${
-            isHandOverFelt
-              ? renderHandOverCard(obs, handBreakdown, tutorialCoach, viewerSeatId, seatNames)
-              : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed, isResolvingPicaParallel, viewerSeatId, seatNames)
-          }
+            onlineAbandonedControlsHtml
+              ? onlineAbandonedControlsHtml
+              : isHandOverFelt
+                ? renderHandOverCard(obs, handBreakdown, tutorialCoach, viewerSeatId, seatNames, isRemoteSubmitting)
+                : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed, isResolvingPicaParallel, viewerSeatId, seatNames, isRemoteSubmitting)
+          }${remoteFeedbackHtml}
         </section>
 
         <section
@@ -1441,7 +1503,18 @@ export function renderTableView(
     callbacks.onOpenSettings();
   });
 
-  container.querySelector('[data-testid="next-hand-btn"]')?.addEventListener('click', () => {
+  container.querySelector('[data-testid="online-abandoned-lobby-btn"]')?.addEventListener('click', () => {
+    onlineState?.onBackToOnlineLobby?.();
+  });
+  container.querySelector('[data-testid="online-abandoned-menu-btn"]')?.addEventListener('click', () => {
+    onlineState?.onBackToMenu?.();
+  });
+
+  container.querySelector('[data-testid="next-hand-btn"]')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    if (btn.disabled) {
+      return;
+    }
     callbacks.onAction({ type: 'START_NEXT_HAND' });
   });
   container.querySelector('[data-testid="tutorial-exit-btn"]')?.addEventListener('click', (e) => {
@@ -1462,10 +1535,14 @@ export function renderTableView(
     container.querySelector('[data-testid="showdown-skip-hint"]')?.addEventListener('click', () => {
       callbacks.onSkipShowdown?.();
     });
-  } else if (isHandOverFelt) {
+  } else if (isHandOverFelt && !isOnlineAbandoned) {
     container.querySelector('[data-testid="table-felt"]')?.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, a, input, select')) {
+        return;
+      }
+      const nextBtn = container.querySelector<HTMLButtonElement>('[data-testid="next-hand-btn"]');
+      if (nextBtn?.disabled) {
         return;
       }
       callbacks.onAdvanceHandFromFelt?.();

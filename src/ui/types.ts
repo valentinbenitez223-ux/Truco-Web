@@ -5,6 +5,7 @@ export type ScreenId =
   | 'setup'
   | 'ranked'
   | 'tournaments'
+  | 'online'
   | 'settings'
   | 'tournament'
   | 'table'

@@ -24,6 +24,7 @@ import { ActiveMatchSnapshot } from '../storage/index.js';
 import { renderCardSvg } from './card-svg.js';
 import { escapeHtml } from './html-escape.js';
 import { bindSettingsBodyListeners, renderSettingsBody } from './modals.js';
+import { hasSupabaseEnvConfigured } from './online-url.js';
 import {
   bindFormatSelectorListeners,
   renderFormatSelectors,
@@ -33,8 +34,14 @@ import {
 } from './setup-components.js';
 import { QuickPersonalityMode, UiSettings } from './types.js';
 
+export interface MainMenuOnlineStatus {
+  readonly enabled: boolean;
+  readonly disabledReason?: string;
+}
+
 export interface MainMenuCallbacks {
   readonly onOpenQuickMatch: () => void;
+  readonly onOpenOnline?: () => void;
   readonly onOpenRanked: () => void;
   readonly onOpenTournaments: () => void;
   readonly onOpenAcademia: () => void;
@@ -172,11 +179,18 @@ export function renderMainMenuView(
   league: LeagueState,
   activeTournament: TournamentState | null,
   callbacks: MainMenuCallbacks,
+  onlineStatus?: MainMenuOnlineStatus,
 ): void {
   const human = getHumanParticipant(league);
   const humanDiv = getDivisionForElo(human.elo);
   const hasLiveTournament =
     activeTournament !== null && activeTournament.status !== 'completed';
+  const resolvedOnlineStatus: MainMenuOnlineStatus = onlineStatus ?? {
+    enabled: !pwaState.isOffline && hasSupabaseEnvConfigured(),
+    disabledReason: pwaState.isOffline
+      ? 'Sin conexión · Requiere internet'
+      : 'Servidor online no configurado',
+  };
 
   const heroFanHtml = HERO_CARDS.map(
     (card, i) => `<div class="hero-card hero-card-${i}">${renderCardSvg(card)}</div>`,
@@ -199,6 +213,32 @@ export function renderMainMenuView(
       </div>
     `
     : '';
+
+  const onlineBtnHtml = resolvedOnlineStatus.enabled
+    ? `
+      <button type="button" class="menu-btn is-competitive is-online-friends" data-testid="menu-online-btn">
+        <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+        <span class="menu-btn-label">Jugar con amigos</span>
+        <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+      </button>
+    `
+    : `
+      <button
+        type="button"
+        class="menu-btn is-competitive is-online-friends is-disabled"
+        data-testid="menu-online-btn"
+        disabled
+        aria-disabled="true"
+        aria-describedby="menu-online-disabled-reason"
+      >
+        <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+        <span class="menu-btn-stack">
+          <span class="menu-btn-label">Jugar con amigos</span>
+          <span id="menu-online-disabled-reason" class="menu-btn-subhint" data-testid="menu-online-disabled-reason">${escapeHtml(resolvedOnlineStatus.disabledReason ?? 'No disponible')}</span>
+        </span>
+        <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+      </button>
+    `;
 
   container.innerHTML = `
     <main class="menu-screen ${pausedMatch ? 'has-paused-match' : ''}" data-testid="setup-screen">
@@ -240,6 +280,8 @@ export function renderMainMenuView(
               <span class="menu-btn-label">Partida Rápida</span>
               <span class="menu-btn-ornament" aria-hidden="true">◆</span>
             </button>
+
+            ${onlineBtnHtml}
 
             <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-ranked">
               <span class="menu-btn-ornament" aria-hidden="true">◆</span>
@@ -339,6 +381,11 @@ export function renderMainMenuView(
 
   container.querySelector('[data-testid="menu-quick-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenQuickMatch();
+  });
+  container.querySelector('[data-testid="menu-online-btn"]')?.addEventListener('click', () => {
+    if (resolvedOnlineStatus.enabled) {
+      callbacks.onOpenOnline?.();
+    }
   });
   container.querySelector('[data-testid="nav-mode-ranked"]')?.addEventListener('click', () => {
     callbacks.onOpenRanked();

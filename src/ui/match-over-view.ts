@@ -9,6 +9,12 @@ import { escapeHtml } from './html-escape.js';
 import { getOpposingViewerTeamId, getViewerTeamId } from './perspective.js';
 import { MatchScoreBreakdown } from './types.js';
 
+export interface OnlineMatchOverInfo {
+  readonly roomCode: string | null;
+  readonly rivalLabel: string | null;
+  readonly onBackToOnlineLobby: () => void;
+}
+
 export interface MatchOverCallbacks {
   readonly onRematch: () => void;
   readonly onOpenStats: () => void;
@@ -72,6 +78,7 @@ function renderContextPill(
   obs: PlayerObservation,
   breakdown: MatchScoreBreakdown,
   report: CompetitivePostMatchReport | null,
+  onlineMatchInfo: OnlineMatchOverInfo | null = null,
 ): string {
   const toneClass = playerWon ? 'is-win' : 'is-loss';
 
@@ -111,13 +118,20 @@ function renderContextPill(
       ? '3 vs 3'
       : obs.config.playerCount === 4
         ? '2 vs 2'
-        : 'Partida rápida';
+        : onlineMatchInfo
+          ? '1 vs 1'
+          : 'Partida rápida';
   const florTag = obs.config.withFlor ? 'Con Flor' : 'Sin Flor';
+  const roomPrefix = onlineMatchInfo
+    ? onlineMatchInfo.roomCode
+      ? `Sala ${escapeHtml(onlineMatchInfo.roomCode)} · `
+      : 'Online · '
+    : '';
 
   return `
     <div class="match-over-context-wrap">
       <div class="match-over-context-pill ${toneClass}">
-        <span>${modeTag} · ${obs.config.targetScore} pts · ${florTag} · ${breakdown.handsPlayed} manos</span>
+        <span>${roomPrefix}${modeTag} · ${obs.config.targetScore} pts · ${florTag} · ${breakdown.handsPlayed} manos</span>
       </div>
     </div>
   `;
@@ -133,6 +147,7 @@ export function renderMatchOverView(
   competitionSaved = true,
   rivalClosingQuote: string | null = null,
   viewerSeatId: SeatId = obs.viewerSeatId,
+  onlineMatchInfo: OnlineMatchOverInfo | null = null,
 ): void {
   const myTeam = getViewerTeamId(viewerSeatId);
   const oppTeam = getOpposingViewerTeamId(viewerSeatId);
@@ -140,7 +155,11 @@ export function renderMatchOverView(
   const isTeamMode = obs.config.playerCount > 2;
   const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
   const leftName = teamNames[0];
-  const rightName = competitionReport ? competitionReport.opponentName : teamNames[1];
+  const rightName = competitionReport
+    ? competitionReport.opponentName
+    : onlineMatchInfo && !isTeamMode && onlineMatchInfo.rivalLabel?.trim()
+      ? onlineMatchInfo.rivalLabel.trim()
+      : teamNames[1];
   const headline = playerWon ? '¡VICTORIA!' : 'DERROTA';
 
   const youScore = obs.teams[myTeam].score;
@@ -152,26 +171,71 @@ export function renderMatchOverView(
   const rightSub =
     targetScore === 30 ? formatCriolloTeamScore(botScore, 30) : `${botScore} / 15`;
 
+  const isOnline = onlineMatchInfo !== null;
   const isTournament = competitionReport?.mode === 'tournament';
   const isRanked = competitionReport?.mode === 'ranked';
 
-  const primaryCtaHtml = isTournament
+  const primaryCtaHtml = isOnline
     ? `
-      <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="return-to-bracket-btn">
-        Volver a la copa
+      <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="back-to-online-lobby-btn">
+        Volver al lobby online
       </button>
     `
-    : isRanked
+    : isTournament
       ? `
-        <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="next-ranked-btn">
-          Revancha
+        <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="return-to-bracket-btn">
+          Volver a la copa
         </button>
       `
-      : `
-        <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="rematch-btn">
-          Revancha
+      : isRanked
+        ? `
+          <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="next-ranked-btn">
+            Revancha
+          </button>
+        `
+        : `
+          <button type="button" class="btn btn-cta match-over-primary-cta" data-testid="rematch-btn">
+            Revancha
+          </button>
+        `;
+
+  const statsSummaryHtml = isOnline
+    ? ''
+    : `
+      <div class="match-over-stats-summary" data-testid="match-over-stats-summary">
+        <div class="match-over-mini-stat">
+          <span class="mini-stat-label">Racha actual</span>
+          <strong class="mini-stat-val">${stats.currentStreak}</strong>
+        </div>
+        <div class="match-over-mini-stat">
+          <span class="mini-stat-label">Mejor racha</span>
+          <strong class="mini-stat-val">${stats.bestStreak}</strong>
+        </div>
+        <div class="match-over-mini-stat">
+          <span class="mini-stat-label">Récord G–P</span>
+          <strong class="mini-stat-val">${stats.wins}–${stats.losses}</strong>
+        </div>
+      </div>
+    `;
+
+  const secondaryDockHtml = isOnline
+    ? `
+      <div class="match-over-dock-secondary is-single-col">
+        <button type="button" class="btn btn-secondary match-over-sec-btn" data-testid="back-to-menu-btn">
+          Volver al menú
         </button>
-      `;
+      </div>
+    `
+    : `
+      <div class="match-over-dock-secondary">
+        <button type="button" class="btn btn-secondary match-over-sec-btn" data-testid="match-over-stats-btn">
+          Ver historial
+        </button>
+        <button type="button" class="btn btn-secondary match-over-sec-btn" data-testid="back-to-menu-btn">
+          Volver al menú
+        </button>
+      </div>
+    `;
 
   container.innerHTML = `
     <main
@@ -184,7 +248,7 @@ export function renderMatchOverView(
         <header class="match-over-header">
           ${renderLaurelCrestSvg(playerWon)}
           <h1 class="match-over-title">${headline}</h1>
-          ${renderContextPill(playerWon, obs, breakdown, competitionReport)}
+          ${renderContextPill(playerWon, obs, breakdown, competitionReport, onlineMatchInfo)}
           ${
             rivalClosingQuote
               ? `<blockquote class="rival-closing-quote" data-testid="rival-closing-quote">“${escapeHtml(rivalClosingQuote)}”</blockquote>`
@@ -244,36 +308,19 @@ export function renderMatchOverView(
           </table>
         </section>
 
-        <div class="match-over-stats-summary" data-testid="match-over-stats-summary">
-          <div class="match-over-mini-stat">
-            <span class="mini-stat-label">Racha actual</span>
-            <strong class="mini-stat-val">${stats.currentStreak}</strong>
-          </div>
-          <div class="match-over-mini-stat">
-            <span class="mini-stat-label">Mejor racha</span>
-            <strong class="mini-stat-val">${stats.bestStreak}</strong>
-          </div>
-          <div class="match-over-mini-stat">
-            <span class="mini-stat-label">Récord G–P</span>
-            <strong class="mini-stat-val">${stats.wins}–${stats.losses}</strong>
-          </div>
-        </div>
+        ${statsSummaryHtml}
 
         <footer class="match-over-dock">
           ${primaryCtaHtml}
-          <div class="match-over-dock-secondary">
-            <button type="button" class="btn btn-secondary match-over-sec-btn" data-testid="match-over-stats-btn">
-              Ver historial
-            </button>
-            <button type="button" class="btn btn-secondary match-over-sec-btn" data-testid="back-to-menu-btn">
-              Volver al menú
-            </button>
-          </div>
+          ${secondaryDockHtml}
         </footer>
       </article>
     </main>
   `;
 
+  container.querySelector('[data-testid="back-to-online-lobby-btn"]')?.addEventListener('click', () => {
+    onlineMatchInfo?.onBackToOnlineLobby();
+  });
   container.querySelector('[data-testid="rematch-btn"]')?.addEventListener('click', () => {
     callbacks.onRematch();
   });
