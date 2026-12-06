@@ -1,4 +1,5 @@
 import { TeamState } from '../engine/index.js';
+import { escapeHtml } from './html-escape.js';
 
 interface StickSegment {
   readonly x1: number;
@@ -123,14 +124,14 @@ export function renderScoreboardPanel(
   return `
     <div class="scoreboard-panel" data-testid="scoreboard-panel">
       <div class="scoreboard-col">
-        <div class="scoreboard-team-name">${teamNames[0]}</div>
+        <div class="scoreboard-team-name">${escapeHtml(teamNames[0])}</div>
         <div class="scoreboard-numeric" data-testid="score-team-0">${you}</div>
         <div class="scoreboard-sub">${getZoneCaption(you, targetScore)}</div>
         ${renderMatchsticksColumnSvg(you, targetScore, prevScores?.[0])}
       </div>
       <div class="scoreboard-divider" aria-hidden="true"></div>
       <div class="scoreboard-col">
-        <div class="scoreboard-team-name">${teamNames[1]}</div>
+        <div class="scoreboard-team-name">${escapeHtml(teamNames[1])}</div>
         <div class="scoreboard-numeric" data-testid="score-team-1">${bot}</div>
         <div class="scoreboard-sub">${getZoneCaption(bot, targetScore)}</div>
         ${renderMatchsticksColumnSvg(bot, targetScore, prevScores?.[1])}

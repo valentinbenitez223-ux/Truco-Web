@@ -98,7 +98,11 @@ import {
   writeBanterPreference,
 } from './banter.js';
 import { renderSharedSvgDefs } from './card-svg.js';
-import { formatDomainEvents, getSeatActorName } from './event-formatter.js';
+import {
+  formatDomainEvents,
+  getSeatActorName,
+  resolveRivalDisplayName,
+} from './event-formatter.js';
 import { OnlineMatchOverInfo, renderMatchOverView } from './match-over-view.js';
 import { isCriticalMazo, renderModal } from './modals.js';
 import {
@@ -2321,7 +2325,9 @@ export class GameController {
       ? 'Ellos'
       : this.tutorialController
         ? 'Don Segundo'
-        : (this.seatNamesMap?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'la IA');
+        : this.transport.kind === 'remote'
+          ? resolveRivalDisplayName(this.viewerSeatId, this.seatNamesMap, 'Rival')
+          : (this.seatNamesMap?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'la IA');
     const summaryText =
       acceptEvent.winnerTeam === myTeam
         ? `${isTeamMode ? '¡Ganamos' : '¡Ganaste'} ${isFlor ? 'la Flor' : 'el Envido'} (+${acceptEvent.points})!`
@@ -3712,13 +3718,17 @@ export class GameController {
       ? 'Vos'
       : isTeamMode
         ? 'Nosotros'
-        : (seatNames?.[viewerSeat] ??
-          (this.activeMatchContext.mode === 'quick' ? 'Vos' : this.league.humanDisplayName));
+        : this.transport.kind === 'remote'
+          ? 'Vos'
+          : (seatNames?.[viewerSeat] ??
+            (this.activeMatchContext.mode === 'quick' ? 'Vos' : this.league.humanDisplayName));
     const rivalShort = this.tutorialController
       ? 'Don Segundo'
       : isTeamMode
         ? 'Ellos'
-        : (seatNames?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'IA');
+        : this.transport.kind === 'remote'
+          ? resolveRivalDisplayName(viewerSeat, seatNames, 'Rival')
+          : (seatNames?.[oppSeat] ?? this.activeMatchContext.opponentName ?? 'IA');
 
     for (const event of events) {
       if (event.type === 'POINTS_AWARDED') {
@@ -3803,8 +3813,7 @@ export class GameController {
       return TUTORIAL_RIVAL_NAME;
     }
     if (this.transport.kind === 'remote') {
-      const oppSeatId = getSeatAtRelativeOffset(this.viewerSeatId, 1, 2);
-      return this.seatNamesMap?.[oppSeatId] ?? 'Rival online';
+      return resolveRivalDisplayName(this.viewerSeatId, this.seatNamesMap, 'Rival');
     }
     if (
       (this.activeMatchContext.mode === 'ranked' || this.activeMatchContext.mode === 'tournament') &&
@@ -4501,6 +4510,7 @@ export class GameController {
       statsBodyHtml,
       this.viewerSeatId,
       this.transport.kind === 'remote',
+      this.seatNamesMap,
     );
   }
 

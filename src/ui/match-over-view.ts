@@ -149,16 +149,23 @@ export function renderMatchOverView(
   viewerSeatId: SeatId = obs.viewerSeatId,
   onlineMatchInfo: OnlineMatchOverInfo | null = null,
 ): void {
+  const isOnline = onlineMatchInfo !== null;
   const myTeam = getViewerTeamId(viewerSeatId);
   const oppTeam = getOpposingViewerTeamId(viewerSeatId);
   const playerWon = obs.matchWinner === myTeam;
   const isTeamMode = obs.config.playerCount > 2;
-  const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
+  const teamNames: readonly [string, string] = isTeamMode
+    ? ['Nosotros', 'Ellos']
+    : ['Vos', isOnline ? 'Rival' : 'IA'];
   const leftName = teamNames[0];
+  const rawOnlineRival =
+    onlineMatchInfo && !isTeamMode ? onlineMatchInfo.rivalLabel?.trim() ?? '' : '';
   const rightName = competitionReport
     ? competitionReport.opponentName
-    : onlineMatchInfo && !isTeamMode && onlineMatchInfo.rivalLabel?.trim()
-      ? onlineMatchInfo.rivalLabel.trim()
+    : isOnline && !isTeamMode
+      ? rawOnlineRival && rawOnlineRival.toLowerCase() !== 'vos'
+        ? rawOnlineRival
+        : 'Rival'
       : teamNames[1];
   const headline = playerWon ? '¡VICTORIA!' : 'DERROTA';
 
@@ -171,7 +178,6 @@ export function renderMatchOverView(
   const rightSub =
     targetScore === 30 ? formatCriolloTeamScore(botScore, 30) : `${botScore} / 15`;
 
-  const isOnline = onlineMatchInfo !== null;
   const isTournament = competitionReport?.mode === 'tournament';
   const isRanked = competitionReport?.mode === 'ranked';
 

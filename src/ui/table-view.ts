@@ -12,6 +12,8 @@ import {
   formatPendingBanner,
   getSeatActorName,
   getVisibleActionButtons,
+  resolveRivalDisplayName,
+  resolveShortRivalLabel,
 } from './event-formatter.js';
 import { escapeHtml } from './html-escape.js';
 import {
@@ -150,9 +152,15 @@ function renderSignalsChipIconSvg(): string {
 export function getTrucoStakeBadge(
   obs: PlayerObservation,
   viewerSeatId: SeatId = obs.viewerSeatId,
+  seatNames?: Readonly<Record<number, string>>,
+  isOnline = false,
 ): string {
   const isTeamMode = obs.config.playerCount > 2;
   const myTeam = getViewerTeamId(viewerSeatId);
+  const oppOwnerLabel =
+    seatNames || isOnline
+      ? resolveShortRivalLabel(resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival'), 10)
+      : 'IA';
   const ownerLabel =
     obs.truco.quieroOwner === myTeam
       ? isTeamMode
@@ -161,7 +169,7 @@ export function getTrucoStakeBadge(
       : obs.truco.quieroOwner !== null
         ? isTeamMode
           ? 'Ellos'
-          : 'IA'
+          : oppOwnerLabel
         : null;
   const ownerSuffix = ownerLabel ? ` · Quiero: ${ownerLabel}` : '';
   switch (obs.truco.level) {
@@ -183,6 +191,7 @@ function renderTrickColumn(
   lastPlayedCardKey: string | null,
   viewerSeatId: SeatId = 0,
   seatNames?: Readonly<Record<number, string>>,
+  isOnline = false,
 ): string {
   const oppSeatId = getSeatAtRelativeOffset(viewerSeatId, 1, 2);
   const myTeam = getViewerTeamId(viewerSeatId);
@@ -203,7 +212,11 @@ function renderTrickColumn(
 
   const oppTilt = oppPlay ? getCardLandingTilt(oppPlay.card.id, index) : 0;
   const playerTilt = playerPlay ? getCardLandingTilt(playerPlay.card.id, index + 3) : 0;
-  const oppActor = escapeHtml(getSeatActorName(oppSeatId, 2, viewerSeatId, seatNames));
+  const oppActor = escapeHtml(
+    seatNames || isOnline
+      ? resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival')
+      : getSeatActorName(oppSeatId, 2, viewerSeatId, seatNames),
+  );
 
   const oppSlot = oppPlay
     ? `<div class="trick-card opp-card ${oppWinner ? 'is-winner' : ''} ${oppLoser ? 'is-loser' : ''} ${isBravoCard(oppPlay.card.id) ? 'is-bravo' : ''} ${oppJustPlayed ? 'is-just-played' : ''}" data-card-id="${oppPlay.card.id}" data-card-play-key="${oppPlayKey}" style="--card-tilt:${oppTilt}deg" aria-label="${oppActor} jugó ${getCardAriaLabel(oppPlay.card)}">${renderCardSvg(oppPlay.card)}</div>`
@@ -221,7 +234,11 @@ function renderTrickColumn(
   } else if (trick?.winnerTeam === myTeam) {
     outcomeBadge = '<span class="trick-badge is-you">Vos</span>';
   } else if (trick?.winnerTeam === oppTeam) {
-    outcomeBadge = '<span class="trick-badge is-ia">IA</span>';
+    const oppBadge =
+      seatNames || isOnline
+        ? resolveShortRivalLabel(resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival'), 8)
+        : 'IA';
+    outcomeBadge = `<span class="trick-badge is-ia">${escapeHtml(oppBadge)}</span>`;
   }
 
   return `
@@ -437,17 +454,21 @@ function renderHandOverCard(
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
   isRemoteSubmitting = false,
+  isOnline = false,
 ): string {
   const isTeamMode = obs.config.playerCount > 2;
   const myTeam = getViewerTeamId(viewerSeatId);
-  const winnerLabel =
-    obs.handWinner === myTeam
-      ? isTeamMode
-        ? '¡Ganamos la mano!'
-        : '¡Ganaste la mano!'
-      : isTeamMode
-        ? 'Ganó Ellos'
-        : 'Ganó la IA';
+  let winnerLabel: string;
+  if (obs.handWinner === myTeam) {
+    winnerLabel = isTeamMode ? '¡Ganamos la mano!' : '¡Ganaste la mano!';
+  } else if (isTeamMode) {
+    winnerLabel = 'Ganó Ellos';
+  } else if (seatNames || isOnline) {
+    const oppName = resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival');
+    winnerLabel = oppName === 'Rival' ? 'Ganó el rival' : `Ganó ${escapeHtml(oppName)}`;
+  } else {
+    winnerLabel = 'Ganó la IA';
+  }
 
   let detailsHtml: string;
   if (obs.handMode === 'PICA_PICA' && obs.picaPica) {
@@ -550,6 +571,7 @@ function renderActionBar(
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
   isRemoteSubmitting = false,
+  isOnline = false,
 ): string {
   if (obs.phase === 'HAND_OVER') {
     return '';
@@ -584,15 +606,17 @@ function renderActionBar(
   }
 
   if (obs.activeSeatId !== viewerSeatId) {
-    const activeCustom =
-      obs.activeSeatId !== null ? seatNames?.[obs.activeSeatId]?.trim() : undefined;
-    const waitingText = tutorialCoach
-      ? 'Turno del guía…'
-      : obs.config.playerCount > 2 && obs.activeSeatId !== null
-        ? `Turno de ${getSeatActorName(obs.activeSeatId, obs.config.playerCount, viewerSeatId, seatNames)}…`
-        : activeCustom && activeCustom !== 'IA'
-          ? `Turno de ${activeCustom}…`
-          : 'Turno de la IA…';
+    let waitingText: string;
+    if (tutorialCoach) {
+      waitingText = 'Turno del guía…';
+    } else if (obs.config.playerCount > 2 && obs.activeSeatId !== null) {
+      waitingText = `Turno de ${getSeatActorName(obs.activeSeatId, obs.config.playerCount, viewerSeatId, seatNames)}…`;
+    } else if (seatNames || isOnline) {
+      const oppName = resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival');
+      waitingText = oppName === 'Rival' ? 'Turno del rival…' : `Turno de ${oppName}…`;
+    } else {
+      waitingText = 'Turno de la IA…';
+    }
     return `
       <div class="action-bar is-waiting" data-testid="action-bar" aria-label="Acciones disponibles">
         <span class="waiting-turn-pill">${escapeHtml(waitingText)}</span>
@@ -866,6 +890,7 @@ export function renderTableView(
   seatNames?: Readonly<Record<number, string>>,
   onlineState?: OnlineTableUiState,
 ): void {
+  const isOnline = Boolean(onlineState);
   const isRemoteSubmitting = Boolean(onlineState?.isSubmittingAction);
   const isOnlineAbandoned = Boolean(onlineState?.abandoned);
   const isTeamMode = obs.config.playerCount > 2;
@@ -874,15 +899,20 @@ export function renderTableView(
   const layout = getTableSeatLayout(obs.config.playerCount, viewerSeatId);
   const orientedTeams = getRelativeTeams(obs.teams, viewerSeatId);
   const orientedPrevScores = getRelativeScores(animHints.prevScores, viewerSeatId);
-  const teamNames: readonly [string, string] = isTeamMode ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
+  const shortRivalName = isOnline
+    ? resolveShortRivalLabel(resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival'), 10)
+    : 'IA';
+  const teamNames: readonly [string, string] = isTeamMode
+    ? ['Nosotros', 'Ellos']
+    : ['Vos', shortRivalName];
   const oppSeatId = layout.playerCount === 2 ? layout.top : getSeatAtRelativeOffset(viewerSeatId, 1, obs.config.playerCount);
   const seatOpp = obs.seats[oppSeatId];
   const oppBacks = Array.from({ length: seatOpp?.cardsRemaining ?? 0 }, () =>
     `<div class="opp-mini-card">${renderCardBackSvg()}</div>`,
   ).join('');
 
-  const bannerText = formatPendingBanner(obs, viewerSeatId, seatNames);
-  const stakeBadgeText = getTrucoStakeBadge(obs, viewerSeatId);
+  const bannerText = formatPendingBanner(obs, viewerSeatId, seatNames, isOnline);
+  const stakeBadgeText = getTrucoStakeBadge(obs, viewerSeatId, seatNames, isOnline);
   const isAuctionAwaitingPlayer =
     obs.activeSeatId === viewerSeatId &&
     (obs.phase === 'AWAITING_ENVIDO_RESPONSE' ||
@@ -1201,12 +1231,17 @@ export function renderTableView(
       ? `<div class="player-bubble-wrap">${renderSpeechBubbleHtml(southBubble, `seat-bubble-${viewerSeatId}`, true, false)}</div>`
       : '';
   } else {
-    const oppDisplayLabel = seatNames?.[oppSeatId]?.trim()
-      ? seatNames[oppSeatId]!.trim()
-      : rivalLabel;
-    const oppAriaActor = seatNames?.[oppSeatId]?.trim()
-      ? escapeHtml(oppDisplayLabel)
-      : 'la IA';
+    const resolvedOppName =
+      seatNames || isOnline
+        ? resolveRivalDisplayName(viewerSeatId, seatNames, isOnline ? 'Rival' : rivalLabel)
+        : rivalLabel;
+    const oppDisplayLabel = resolvedOppName;
+    const oppAriaActor =
+      seatNames || isOnline
+        ? resolvedOppName === 'Rival'
+          ? 'el rival'
+          : escapeHtml(resolvedOppName)
+        : 'la IA';
     const oppBubbleResolved = teamState?.seatBubbles[oppSeatId] ?? oppBubble;
     topZoneHtml = `
       <section
@@ -1236,9 +1271,9 @@ export function renderTableView(
 
     feltStageHtml = `
       <div class="tricks-grid" data-testid="tricks-grid">
-        ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames)}
-        ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames)}
-        ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames)}
+        ${renderTrickColumn(obs.tricks[0], 0, obs.trickIndex === 0 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames, isOnline)}
+        ${renderTrickColumn(obs.tricks[1], 1, obs.trickIndex === 1 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames, isOnline)}
+        ${renderTrickColumn(obs.tricks[2], 2, obs.trickIndex === 2 && obs.phase !== 'HAND_OVER' && !isMatchOverFelt, animHints.lastPlayedCardKey, viewerSeatId, seatNames, isOnline)}
       </div>
     `;
 
@@ -1375,8 +1410,8 @@ export function renderTableView(
             onlineAbandonedControlsHtml
               ? onlineAbandonedControlsHtml
               : isHandOverFelt
-                ? renderHandOverCard(obs, handBreakdown, tutorialCoach, viewerSeatId, seatNames, isRemoteSubmitting)
-                : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed, isResolvingPicaParallel, viewerSeatId, seatNames, isRemoteSubmitting)
+                ? renderHandOverCard(obs, handBreakdown, tutorialCoach, viewerSeatId, seatNames, isRemoteSubmitting, isOnline)
+                : renderActionBar(obs, tutorialCoach, showdownBanner, mazoConfirmArmed, isResolvingPicaParallel, viewerSeatId, seatNames, isRemoteSubmitting, isOnline)
           }${remoteFeedbackHtml}
         </section>
 

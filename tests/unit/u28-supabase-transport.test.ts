@@ -35,8 +35,18 @@ import {
   SessionStorageLike,
   writeSavedOnlineRoomSession,
 } from '../../src/ui/online-url.js';
+import { createEmptyStats } from '../../src/storage/index.js';
+import { formatDomainEvents, formatPendingBanner } from '../../src/ui/event-formatter.js';
+import { renderMatchOverView } from '../../src/ui/match-over-view.js';
+import { ModalCallbacks, renderModal } from '../../src/ui/modals.js';
 import { renderMainMenuView } from '../../src/ui/setup-view.js';
-import type { UiSettings } from '../../src/ui/types.js';
+import { renderTableView, TableCallbacks } from '../../src/ui/table-view.js';
+import type {
+  HandScoreBreakdown,
+  MatchScoreBreakdown,
+  TableAnimationHints,
+  UiSettings,
+} from '../../src/ui/types.js';
 
 const ROOM_ID = '11111111-2222-4333-8444-555555555555';
 const USER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -836,3 +846,384 @@ describe('u28 — Supabase online transport, URL deep-link y degradación offlin
     transport.dispose();
   });
 });
+
+describe('u28 — etiquetas 1v1 online sin textos de IA', () => {
+  function createFakeContainer(): HTMLElement {
+    return {
+      innerHTML: '',
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+  }
+
+  function makeTableCallbacks(): TableCallbacks {
+    return {
+      onAction: () => undefined,
+      onOpenMazoConfirm: () => undefined,
+      onToggleMute: () => undefined,
+      onOpenHelp: () => undefined,
+      onOpenSettings: () => undefined,
+      onOpenScoreboard: () => undefined,
+    };
+  }
+
+  function makeModalCallbacks(): ModalCallbacks {
+    return {
+      onClose: () => undefined,
+      onToggleHighContrast: () => undefined,
+      onToggleSound: () => undefined,
+      onToggleBanter: () => undefined,
+      onChangeVolume: () => undefined,
+      onChangeSpeed: () => undefined,
+      onOpenStats: () => undefined,
+      onPromptInstall: () => undefined,
+      onOpenIosInstall: () => undefined,
+      onPauseToMenu: () => undefined,
+      onRestartMatch: () => undefined,
+      onAbandonMatch: () => undefined,
+      onConfirmMazo: () => undefined,
+      onExportBackup: () => undefined,
+      onImportBackupFile: () => undefined,
+    };
+  }
+
+  const EMPTY_HAND_BREAKDOWN: HandScoreBreakdown = {
+    flor: [0, 0],
+    envido: [0, 0],
+    truco: [0, 3],
+    mazo: [0, 0],
+    hand: [0, 3],
+    details: [],
+  };
+
+  const ANIM_HINTS: TableAnimationHints = {
+    lastPlayedCardKey: null,
+    freshOppBubbleSeq: null,
+    freshPlayerBubbleSeq: null,
+    prevScores: [0, 0],
+  };
+
+  const ONLINE_UI_STATE = {
+    roomCode: 'TRK4',
+    connectionStatus: 'connected' as const,
+    isSubmittingAction: false,
+    abandoned: null,
+  };
+
+  it('usa el nombre real del rival en 1v1 online (mesa, baza, Retruco, Ganó y turno) sin textos IA', () => {
+    const base = makeObservation(2, 91);
+    const seatNames = { 0: 'Valen', 1: 'Santi' };
+    const handOverObs: PlayerObservation = {
+      ...base,
+      phase: 'HAND_OVER',
+      handWinner: 1,
+      activeSeatId: null,
+      teams: [
+        { id: 0, score: 1 },
+        { id: 1, score: 3 },
+      ],
+      truco: {
+        level: 2,
+        pendingLevel: null,
+        quieroOwner: 1,
+        pendingCallerSeatId: null,
+        pendingResponderSeatId: null,
+        suspendedByEnvidoOrFlor: false,
+      },
+      tricks: [{ plays: [], winnerTeam: 1, winnerSeatId: 1 }],
+    };
+
+    const container = createFakeContainer();
+    renderTableView(
+      container,
+      handOverObs,
+      [],
+      EMPTY_HAND_BREAKDOWN,
+      null,
+      null,
+      'Santi',
+      'fallback',
+      true,
+      false,
+      0,
+      ANIM_HINTS,
+      makeTableCallbacks(),
+      null,
+      { active: false, text: null },
+      null,
+      null,
+      undefined,
+      false,
+      0,
+      seatNames,
+      ONLINE_UI_STATE,
+    );
+
+    expect(container.innerHTML).toContain('Ganó Santi');
+    expect(container.innerHTML).toContain('Quiero: Santi');
+    expect(container.innerHTML).toContain('trick-badge is-ia">Santi<');
+    expect(container.innerHTML).toContain('Santi');
+    expect(container.innerHTML).not.toContain('Ganó la IA');
+    expect(container.innerHTML).not.toContain('Quiero: IA');
+    expect(container.innerHTML).not.toContain('>IA<');
+    expect(container.innerHTML).not.toContain('Turno de la IA');
+
+    const playingObs: PlayerObservation = {
+      ...base,
+      phase: 'PLAYING',
+      activeSeatId: 1,
+    };
+    renderTableView(
+      container,
+      playingObs,
+      [],
+      EMPTY_HAND_BREAKDOWN,
+      null,
+      null,
+      'Santi',
+      'fallback',
+      true,
+      false,
+      0,
+      ANIM_HINTS,
+      makeTableCallbacks(),
+      null,
+      { active: false, text: null },
+      null,
+      null,
+      undefined,
+      false,
+      0,
+      seatNames,
+      ONLINE_UI_STATE,
+    );
+
+    expect(container.innerHTML).toContain('Turno de Santi…');
+    expect(container.innerHTML).not.toContain('Turno de la IA');
+  });
+
+  it('normaliza a "Rival" cuando el oponente online mantiene el apodo por defecto "Vos"', () => {
+    const base = makeObservation(2, 92);
+    const seatNames = { 0: 'Valen', 1: 'Vos' };
+    const handOverObs: PlayerObservation = {
+      ...base,
+      phase: 'HAND_OVER',
+      handWinner: 1,
+      activeSeatId: null,
+      truco: {
+        level: 1,
+        pendingLevel: null,
+        quieroOwner: 1,
+        pendingCallerSeatId: null,
+        pendingResponderSeatId: null,
+        suspendedByEnvidoOrFlor: false,
+      },
+      tricks: [{ plays: [], winnerTeam: 1, winnerSeatId: 1 }],
+    };
+
+    const container = createFakeContainer();
+    renderTableView(
+      container,
+      handOverObs,
+      [],
+      EMPTY_HAND_BREAKDOWN,
+      null,
+      null,
+      'Rival',
+      'fallback',
+      true,
+      false,
+      0,
+      ANIM_HINTS,
+      makeTableCallbacks(),
+      null,
+      { active: false, text: null },
+      null,
+      null,
+      undefined,
+      false,
+      0,
+      seatNames,
+      ONLINE_UI_STATE,
+    );
+
+    expect(container.innerHTML).toContain('Ganó el rival');
+    expect(container.innerHTML).toContain('Quiero: Rival');
+    expect(container.innerHTML).toContain('trick-badge is-ia">Rival<');
+    expect(container.innerHTML).not.toContain('Ganó la IA');
+    expect(container.innerHTML).not.toContain('>IA<');
+    expect(container.innerHTML).not.toMatch(/opp-top-zone[\s\S]*?<span class="seat-name">Vos<\/span>/);
+
+    const playingObs: PlayerObservation = {
+      ...base,
+      phase: 'PLAYING',
+      activeSeatId: 1,
+    };
+    renderTableView(
+      container,
+      playingObs,
+      [],
+      EMPTY_HAND_BREAKDOWN,
+      null,
+      null,
+      'Rival',
+      'fallback',
+      true,
+      false,
+      0,
+      ANIM_HINTS,
+      makeTableCallbacks(),
+      null,
+      { active: false, text: null },
+      null,
+      null,
+      undefined,
+      false,
+      0,
+      seatNames,
+      ONLINE_UI_STATE,
+    );
+
+    expect(container.innerHTML).toContain('Turno del rival…');
+    expect(container.innerHTML).not.toContain('Turno de la IA');
+
+    const pendingObs: PlayerObservation = {
+      ...base,
+      phase: 'AWAITING_TRUCO_RESPONSE',
+      activeSeatId: 1,
+      truco: {
+        level: 0,
+        pendingLevel: 1,
+        quieroOwner: null,
+        pendingCallerSeatId: 0,
+        pendingResponderSeatId: 1,
+        suspendedByEnvidoOrFlor: false,
+      },
+    };
+    expect(formatPendingBanner(pendingObs, 0, undefined, true)).toBe('Truco — Responde el rival');
+  });
+
+  it('formatea eventos de dominio en 1v1 online usando el nombre real del rival sin IA', () => {
+    const nextId = { value: 0 };
+    const formatted = formatDomainEvents(
+      [
+        { type: 'ENVIDO_ACCEPTED', seatId: 1, points: 2, winnerTeam: 1 },
+        { type: 'TRUCO_REJECTED', seatId: 0, points: 2, winnerTeam: 1 },
+        { type: 'HAND_ENDED', handNumber: 1, winnerTeam: 1, points: 2 },
+      ],
+      1,
+      nextId,
+      2,
+      0,
+      { 0: 'Valen', 1: 'Santi' },
+    );
+
+    const texts = formatted.logEntries.map((entry) => entry.text).join('\n');
+    expect(texts).toContain('Santi');
+    expect(texts).toContain('Envido querido: +2 para Santi.');
+    expect(texts).toContain('Valen rechazó el Truco (+2 para Santi).');
+    expect(texts).toContain('Fin de mano 1: ganó Santi (+2).');
+    expect(texts).not.toMatch(/\bIA\b/);
+  });
+
+  it('omite textos "IA" y escapa HTML en MatchOverView y Modal de Tanteador online 1v1', () => {
+    const base = makeObservation(2, 93);
+    const matchOverObs: PlayerObservation = {
+      ...base,
+      phase: 'MATCH_OVER',
+      matchWinner: 1,
+      teams: [
+        { id: 0, score: 12 },
+        { id: 1, score: 30 },
+      ],
+    };
+    const breakdown: MatchScoreBreakdown = {
+      flor: [0, 0],
+      envido: [2, 6],
+      truco: [10, 18],
+      mazo: [0, 0],
+      hand: [0, 6],
+      handsPlayed: 8,
+    };
+
+    const matchOverContainer = createFakeContainer();
+    renderMatchOverView(
+      matchOverContainer,
+      matchOverObs,
+      breakdown,
+      createEmptyStats(),
+      {
+        onRematch: () => undefined,
+        onOpenStats: () => undefined,
+        onBackToMenu: () => undefined,
+      },
+      null,
+      true,
+      null,
+      0,
+      {
+        roomCode: 'TRK4',
+        rivalLabel: 'Vos',
+        onBackToOnlineLobby: () => undefined,
+      },
+    );
+
+    expect(matchOverContainer.innerHTML).toContain('Rival');
+    expect(matchOverContainer.innerHTML).not.toContain('>IA<');
+
+    const scoreboardContainer = createFakeContainer();
+    renderModal(
+      scoreboardContainer,
+      'scoreboard',
+      makeSettings(),
+      matchOverObs,
+      [{ id: 1, handNumber: 1, text: 'Fin de mano 1: ganó Santi (+3).', tone: 'winner' }],
+      makePwaState(false),
+      makeModalCallbacks(),
+      'quick',
+      'Santi',
+      DEFAULT_RULES_CONFIG,
+      30,
+      undefined,
+      [],
+      2,
+      false,
+      undefined,
+      0,
+      true,
+      { 0: 'Valen', 1: 'Santi' },
+    );
+
+    expect(scoreboardContainer.innerHTML).toContain('Santi');
+    expect(scoreboardContainer.innerHTML).toContain('+3 Santi');
+    expect(scoreboardContainer.innerHTML).not.toContain('>IA<');
+
+    const xssScoreboardContainer = createFakeContainer();
+    renderModal(
+      xssScoreboardContainer,
+      'scoreboard',
+      makeSettings(),
+      matchOverObs,
+      [],
+      makePwaState(false),
+      makeModalCallbacks(),
+      'quick',
+      '<Ana>',
+      DEFAULT_RULES_CONFIG,
+      30,
+      undefined,
+      [],
+      2,
+      false,
+      undefined,
+      0,
+      true,
+      { 0: 'Valen', 1: '<Ana>' },
+    );
+
+    expect(xssScoreboardContainer.innerHTML).toContain('&lt;Ana&gt;');
+    expect(xssScoreboardContainer.innerHTML).not.toContain('<Ana>');
+    expect(xssScoreboardContainer.innerHTML).not.toContain('>IA<');
+  });
+});
+

@@ -31,6 +31,7 @@ import {
 } from '../competition/index.js';
 import { PwaUiState } from '../pwa/register-sw.js';
 import { renderSuitIconSvg } from './card-svg.js';
+import { resolveRivalDisplayName, resolveShortRivalLabel } from './event-formatter.js';
 import { escapeHtml } from './html-escape.js';
 import { renderScoreboardPanel } from './matchsticks-svg.js';
 import { getOpposingViewerTeamId, getRelativeTeams, getViewerTeamId } from './perspective.js';
@@ -170,7 +171,9 @@ export function renderSettingsBody(
   const persName = getPersonalitySpec(settings.personality).name;
   const rivalSummary = activeRivalSummary
     ? escapeHtml(activeRivalSummary)
-    : `IA · ${diffName} (${persName})`;
+    : isOnlineMatch
+      ? 'Rival online'
+      : `IA · ${diffName} (${persName})`;
   const volumePercent = Math.round(settings.soundVolume * 100);
 
   const faltaOptions = FALTA_MODES.map(
@@ -444,35 +447,66 @@ export function renderSettingsBody(
   `;
 }
 
-function extractScoreBadge(text: string): { label: string; teamClass: 'is-us' | 'is-them' } | null {
-  const paraMatch = text.match(/\+(\d+)\s+para\s+(Vos|IA|Nosotros|Ellos)/i);
+function extractScoreBadge(
+  text: string,
+  rivalName?: string,
+  shortRival?: string,
+): { label: string; teamClass: 'is-us' | 'is-them' } | null {
+  const normRival = rivalName?.trim() ?? '';
+  const rivalTag = shortRival?.trim() || normRival || 'Rival';
+  const isCustomRival =
+    normRival.length > 0 && !/^(vos|nosotros|ellos|ia|rival|el rival)$/i.test(normRival);
+
+  const paraMatch = text.match(/\+(\d+)\s+para\s+/i);
   if (paraMatch) {
     const pts = paraMatch[1]!;
-    const rawActor = paraMatch[2]!;
-    const isUs = /^vos|nosotros$/i.test(rawActor);
-    const shortActor = /^nosotros$/i.test(rawActor)
-      ? 'Nos'
-      : /^ellos$/i.test(rawActor)
-        ? 'Ellos'
-        : /^ia$/i.test(rawActor)
-          ? 'IA'
-          : 'Vos';
-    return { label: `+${pts} ${shortActor}`, teamClass: isUs ? 'is-us' : 'is-them' };
+    const afterPara = text.slice((paraMatch.index ?? 0) + paraMatch[0].length).trimStart();
+    if (/^nosotros(?![a-záéíóúñ])/i.test(afterPara)) {
+      return { label: `+${pts} Nos`, teamClass: 'is-us' };
+    }
+    if (/^ellos(?![a-záéíóúñ])/i.test(afterPara)) {
+      return { label: `+${pts} Ellos`, teamClass: 'is-them' };
+    }
+    if (isCustomRival && afterPara.toLowerCase().startsWith(normRival.toLowerCase())) {
+      const nextChar = afterPara.slice(normRival.length, normRival.length + 1);
+      if (!nextChar || !/[a-záéíóúñ0-9]/i.test(nextChar)) {
+        return { label: `+${pts} ${rivalTag}`, teamClass: 'is-them' };
+      }
+    }
+    if (/^vos(?![a-záéíóúñ])/i.test(afterPara)) {
+      return { label: `+${pts} Vos`, teamClass: 'is-us' };
+    }
+    if (/^ia(?![a-záéíóúñ])/i.test(afterPara)) {
+      return { label: `+${pts} IA`, teamClass: 'is-them' };
+    }
+    if (/^(?:el\s+)?rival(?![a-záéíóúñ])/i.test(afterPara)) {
+      return { label: `+${pts} ${rivalTag}`, teamClass: 'is-them' };
+    }
   }
 
-  const ganoMatch = text.match(/gan[óo]\s+(Vos|IA|Nosotros|Ellos)\s*\(\+(\d+)\)/i);
+  const ganoMatch = text.match(/gan[óo]\s+(.+?)\s*\(\+(\d+)\)/i);
   if (ganoMatch) {
-    const rawActor = ganoMatch[1]!;
+    const rawActor = ganoMatch[1]!.trim();
     const pts = ganoMatch[2]!;
-    const isUs = /^vos|nosotros$/i.test(rawActor);
-    const shortActor = /^nosotros$/i.test(rawActor)
-      ? 'Nos'
-      : /^ellos$/i.test(rawActor)
-        ? 'Ellos'
-        : /^ia$/i.test(rawActor)
-          ? 'IA'
-          : 'Vos';
-    return { label: `+${pts} ${shortActor}`, teamClass: isUs ? 'is-us' : 'is-them' };
+    const lowerActor = rawActor.toLowerCase();
+    if (lowerActor === 'vos') {
+      return { label: `+${pts} Vos`, teamClass: 'is-us' };
+    }
+    if (lowerActor === 'nosotros') {
+      return { label: `+${pts} Nos`, teamClass: 'is-us' };
+    }
+    if (lowerActor === 'ellos') {
+      return { label: `+${pts} Ellos`, teamClass: 'is-them' };
+    }
+    if (lowerActor === 'ia') {
+      return { label: `+${pts} IA`, teamClass: 'is-them' };
+    }
+    if (lowerActor === 'rival' || lowerActor === 'el rival') {
+      return { label: `+${pts} ${rivalTag}`, teamClass: 'is-them' };
+    }
+    if (isCustomRival && lowerActor === normRival.toLowerCase()) {
+      return { label: `+${pts} ${rivalTag}`, teamClass: 'is-them' };
+    }
   }
 
   return null;
@@ -482,16 +516,25 @@ function renderScoreboardBody(
   obs: PlayerObservation,
   logs: readonly EventLogEntry[],
   viewerSeatId: SeatId = obs.viewerSeatId,
+  isOnlineMatch = false,
+  seatNames?: Readonly<Record<number, string>>,
 ): string {
   const recentLogs = logs.length > 0 ? logs.slice(-16).reverse() : [];
+  const isOnlineOrNamed = isOnlineMatch || Boolean(seatNames);
+  const fullRivalName = isOnlineOrNamed
+    ? resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival')
+    : 'IA';
+  const shortRivalName = isOnlineOrNamed
+    ? resolveShortRivalLabel(fullRivalName, 10)
+    : 'IA';
   const teamNames: readonly [string, string] =
-    obs.config.playerCount > 2 ? ['Nosotros', 'Ellos'] : ['Vos', 'IA'];
+    obs.config.playerCount > 2 ? ['Nosotros', 'Ellos'] : ['Vos', shortRivalName];
   const orientedTeams = getRelativeTeams(obs.teams, viewerSeatId);
   const logHtml =
     recentLogs.length > 0
       ? recentLogs
           .map((e) => {
-            const badge = extractScoreBadge(e.text);
+            const badge = extractScoreBadge(e.text, fullRivalName, shortRivalName);
             const badgeHtml = badge
               ? `<span class="log-pts-badge ${badge.teamClass}">${escapeHtml(badge.label)}</span>`
               : '';
@@ -1073,6 +1116,7 @@ export function renderModal(
   statsBodyHtml?: string,
   viewerSeatId: SeatId = obs?.viewerSeatId ?? 0,
   isOnlineMatch = false,
+  seatNames?: Readonly<Record<number, string>>,
 ): void {
   if (modal === 'none') {
     container.innerHTML = '';
@@ -1126,7 +1170,7 @@ export function renderModal(
       break;
     case 'scoreboard':
       title = `Tanteador (${obs?.config.targetScore ?? 30} pts)`;
-      body = obs ? renderScoreboardBody(obs, logs, viewerSeatId) : '';
+      body = obs ? renderScoreboardBody(obs, logs, viewerSeatId, isOnlineMatch, seatNames) : '';
       extraBackdropClass = 'is-sheet-backdrop';
       extraDialogClass = 'is-scoreboard-sheet is-deco-modal art-deco-double';
       break;

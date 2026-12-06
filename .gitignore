@@ -8,3 +8,5 @@ test-results/
 tmp/
 deno.lock
 supabase/.temp/
+.env.local
+.env.*.local

@@ -7,7 +7,12 @@ import {
   SeatId,
   TeamId,
 } from '../engine/index.js';
-import { getRelativeOffset, getRelativeScores, getViewerTeamId } from './perspective.js';
+import {
+  getRelativeOffset,
+  getRelativeScores,
+  getSeatAtRelativeOffset,
+  getViewerTeamId,
+} from './perspective.js';
 import { EventLogEntry, LogTone, SpeechBubble } from './types.js';
 
 export type ActionButtonVariant = 'primary' | 'danger' | 'envido' | 'flor' | 'truco' | 'mazo';
@@ -21,17 +26,44 @@ export interface ActionButtonMeta {
   readonly order: number;
 }
 
+export function resolveRivalDisplayName(
+  viewerSeatId: SeatId = 0,
+  seatNames?: Readonly<Record<number, string>>,
+  fallback = 'IA',
+): string {
+  const oppSeatId = getSeatAtRelativeOffset(viewerSeatId, 1, 2);
+  const raw = seatNames?.[oppSeatId]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  if (raw.toLowerCase() === 'vos') {
+    return 'Rival';
+  }
+  return raw;
+}
+
+export function resolveShortRivalLabel(name: string, maxChars = 8): string {
+  const trimmed = name.trim();
+  if (trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
 export function getSeatActorName(
   seatId: SeatId,
   playerCount: 2 | 4 | 6 = 2,
   viewerSeatId: SeatId = 0,
   seatNames?: Readonly<Record<number, string>>,
 ): string {
+  const offset = getRelativeOffset(seatId, viewerSeatId, playerCount);
   const customName = seatNames?.[seatId]?.trim();
   if (customName && customName.length > 0) {
+    if (playerCount === 2 && offset === 1 && customName.toLowerCase() === 'vos') {
+      return 'Rival';
+    }
     return customName;
   }
-  const offset = getRelativeOffset(seatId, viewerSeatId, playerCount);
   if (playerCount === 2) {
     return offset === 0 ? 'Vos' : 'IA';
   }
@@ -74,10 +106,11 @@ export function getTeamActorName(
   teamId: TeamId,
   playerCount: 2 | 4 | 6 = 2,
   viewerSeatId: SeatId = 0,
+  seatNames?: Readonly<Record<number, string>>,
 ): string {
   const myTeam = getViewerTeamId(viewerSeatId);
   if (playerCount === 2) {
-    return teamId === myTeam ? 'Vos' : 'IA';
+    return teamId === myTeam ? 'Vos' : resolveRivalDisplayName(viewerSeatId, seatNames, 'IA');
   }
   return teamId === myTeam ? 'Nosotros' : 'Ellos';
 }
@@ -306,18 +339,20 @@ export function formatPendingBanner(
   obs: PlayerObservation,
   viewerSeatId: SeatId = obs.viewerSeatId,
   seatNames?: Readonly<Record<number, string>>,
+  isOnline = false,
 ): string | null {
   const playerCount = obs.config.playerCount;
-  const activeCustom =
-    obs.activeSeatId !== null ? seatNames?.[obs.activeSeatId]?.trim() : undefined;
   const target =
     obs.activeSeatId === viewerSeatId
       ? 'Tu respuesta'
       : obs.activeSeatId === null
         ? 'Esperando…'
         : playerCount === 2
-          ? activeCustom && activeCustom !== 'IA'
-            ? `Responde ${activeCustom}`
+          ? seatNames || isOnline
+            ? (() => {
+                const opp = resolveRivalDisplayName(viewerSeatId, seatNames, 'Rival');
+                return opp === 'Rival' ? 'Responde el rival' : `Responde ${opp}`;
+              })()
             : 'Responde la IA'
           : `Responde ${getSeatActorName(obs.activeSeatId, playerCount, viewerSeatId, seatNames)}`;
 
@@ -405,7 +440,7 @@ export function formatDomainEvents(
         const msg =
           event.winnerTeam === 'TIE'
             ? `Baza ${num}: Parda.`
-            : `Baza ${num}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
+            : `Baza ${num}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}.`;
         pushLog(msg, 'winner');
         liveAnnouncements.push(msg);
         break;
@@ -436,7 +471,7 @@ export function formatDomainEvents(
         break;
       }
       case 'ENVIDO_ACCEPTED': {
-        const msg = `Envido querido: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
+        const msg = `Envido querido: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}.`;
         pushLog(msg, 'score');
         liveAnnouncements.push(msg);
         break;
@@ -444,7 +479,7 @@ export function formatDomainEvents(
       case 'ENVIDO_REJECTED': {
         const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'No quiero', 'envido');
-        const msg = `${actor} dijo No quiero al Envido (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
+        const msg = `${actor} dijo No quiero al Envido (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}).`;
         pushLog(msg, 'envido');
         liveAnnouncements.push(msg);
         break;
@@ -490,7 +525,7 @@ export function formatDomainEvents(
         break;
       }
       case 'FLOR_ACCEPTED': {
-        const msg = `Flor querida: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}.`;
+        const msg = `Flor querida: +${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}.`;
         pushLog(msg, 'score');
         liveAnnouncements.push(msg);
         break;
@@ -498,7 +533,7 @@ export function formatDomainEvents(
       case 'FLOR_ACHICO': {
         const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'Me achico', 'flor');
-        const msg = `${actor} se achicó (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
+        const msg = `${actor} se achicó (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}).`;
         pushLog(msg, 'flor');
         liveAnnouncements.push(msg);
         break;
@@ -535,7 +570,7 @@ export function formatDomainEvents(
       case 'TRUCO_REJECTED': {
         const actor = getSeatActorName(event.seatId, playerCount, viewerSeatId, seatNames);
         pushBubble(event.seatId, 'No quiero', 'truco');
-        const msg = `${actor} rechazó el Truco (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`;
+        const msg = `${actor} rechazó el Truco (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}).`;
         pushLog(msg, 'truco');
         liveAnnouncements.push(msg);
         break;
@@ -545,21 +580,21 @@ export function formatDomainEvents(
         pushBubble(event.seatId, 'Al mazo', 'mazo');
         const msg =
           event.points > 0
-            ? `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)}).`
+            ? `${actor} se fue al mazo (+${event.points} para ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)}).`
             : `${actor} se fue al mazo.`;
         pushLog(msg, 'neutral');
         liveAnnouncements.push(msg);
         break;
       }
       case 'HAND_ENDED': {
-        const msg = `Fin de mano ${event.handNumber}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)} (+${event.points}).`;
+        const msg = `Fin de mano ${event.handNumber}: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)} (+${event.points}).`;
         pushLog(msg, 'winner', event.handNumber);
         liveAnnouncements.push(msg);
         break;
       }
       case 'MATCH_ENDED': {
         const orientedScores = getRelativeScores(event.scores, viewerSeatId);
-        const msg = `Partida finalizada: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId)} (${orientedScores[0]} a ${orientedScores[1]}).`;
+        const msg = `Partida finalizada: ganó ${getTeamActorName(event.winnerTeam, playerCount, viewerSeatId, seatNames)} (${orientedScores[0]} a ${orientedScores[1]}).`;
         pushLog(msg, 'winner');
         liveAnnouncements.push(msg);
         break;
