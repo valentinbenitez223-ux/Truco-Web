@@ -1,0 +1,58 @@
+/**
+ * Deno Edge Function bootstrap connecting `http-handler.ts`, `room-service.ts`,
+ * and `supabase-room-store.ts`.
+ */
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import { parseAllowedOrigins } from './cors.ts';
+import { createRoomHttpHandler } from './http-handler.ts';
+import type { RoomHandler, RoomServiceDeps } from './room-service.ts';
+import { createSupabaseRoomStore } from './supabase-room-store.ts';
+
+let cachedClient: SupabaseClient | null = null;
+let cachedKey: string | null = null;
+
+function getServiceClient(): SupabaseClient {
+  const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!supabaseUrl || !serviceRoleKey) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable');
+  }
+  const cacheKey = `${supabaseUrl}::${serviceRoleKey}`;
+  if (!cachedClient || cachedKey !== cacheKey) {
+    cachedClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+    cachedKey = cacheKey;
+  }
+  return cachedClient;
+}
+
+export function serveRoomFunction<R>(handler: RoomHandler<R>): (req: Request) => Promise<Response> {
+  return (req: Request) => {
+    const allowedOrigins = parseAllowedOrigins(Deno.env.get('ALLOWED_ORIGINS'));
+    const client = getServiceClient();
+
+    const httpHandler = createRoomHttpHandler(handler, {
+      cors: { allowedOrigins },
+      verifyJwt: async (jwt: string) => {
+        const { data, error } = await client.auth.getUser(jwt);
+        if (error || !data.user) {
+          return null;
+        }
+        return { id: data.user.id };
+      },
+      createServiceDeps: (): RoomServiceDeps => ({
+        store: createSupabaseRoomStore(client),
+        randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+        generateId: () => crypto.randomUUID(),
+        now: () => new Date().toISOString(),
+      }),
+    });
+
+    return httpHandler(req);
+  };
+}
