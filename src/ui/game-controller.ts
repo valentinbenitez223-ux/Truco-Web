@@ -4915,6 +4915,7 @@ export class GameController {
             },
             onRequestReset: () => {
               const cur = this.scorerState ?? currentScorer;
+              this.scorerPrevScores = [cur.scoreA, cur.scoreB];
               if (cur.scoreA <= 0 && cur.scoreB <= 0) {
                 this.scorerConfirmReset = false;
                 return;
@@ -4935,6 +4936,8 @@ export class GameController {
               this.render();
             },
             onCancelReset: () => {
+              const cur = this.scorerState ?? currentScorer;
+              this.scorerPrevScores = [cur.scoreA, cur.scoreB];
               this.scorerConfirmReset = false;
               this.render();
             },

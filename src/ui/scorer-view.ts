@@ -1,5 +1,5 @@
 import { escapeHtml } from './html-escape.js';
-import { renderMatchsticksColumnSvg } from './matchsticks-svg.js';
+import { patchScorerMatchsticksSvg, renderMatchsticksColumnSvg } from './matchsticks-svg.js';
 import { renderSubscreenHeader } from './setup-components.js';
 
 export const SCORER_STORAGE_KEY = 'truco_scorer';
@@ -29,6 +29,18 @@ export interface ScorerCallbacks {
   readonly onDeltaScore: (team: 'A' | 'B', delta: 1 | -1) => void;
   readonly onRenameTeam: (team: 'A' | 'B', name: string) => void;
 }
+
+interface ScorerMountContext {
+  state: ScorerState;
+  renderedScores: readonly [number, number];
+  renderedWinner: string | null;
+  renderedResetArmed: boolean;
+  renderedHasAnyScore: boolean;
+  renderedWakeLock: boolean;
+  callbacks: ScorerCallbacks;
+}
+
+const MOUNTED_SCORER_CONTEXTS = new WeakMap<Element, ScorerMountContext>();
 
 export function sanitizeScorerTeamName(raw: string, fallback: string): string {
   const clean = raw
@@ -88,6 +100,10 @@ export function writeScorerState(state: ScorerState): void {
   }
 }
 
+export function isBuenasZone(score: number, targetScore: 15 | 30): boolean {
+  return targetScore === 30 && score >= 15;
+}
+
 function getZoneLabel(score: number, targetScore: 15 | 30): string {
   if (targetScore === 15) {
     return `${score} / 15`;
@@ -96,6 +112,116 @@ function getZoneLabel(score: number, targetScore: 15 | 30): string {
     return `${score - 15} buenas`;
   }
   return `${score} malas`;
+}
+
+function getWinnerName(state: ScorerState): string | null {
+  if (state.scoreA >= state.targetScore) return state.teamAName;
+  if (state.scoreB >= state.targetScore) return state.teamBName;
+  return null;
+}
+
+function buildVictoryBannerHtml(winnerName: string | null, state: ScorerState): string {
+  if (!winnerName) return '';
+  return `
+    <div class="scorer-victory-banner" data-testid="scorer-victory-banner" role="status">
+      <span class="scorer-victory-copy">
+        <strong>¡Ganó ${escapeHtml(winnerName)}!</strong> (${state.scoreA}–${state.scoreB})
+      </span>
+      <button type="button" class="btn btn-cta scorer-new-btn" data-testid="scorer-new-game-btn">
+        Nueva partida
+      </button>
+    </div>
+  `;
+}
+
+function buildResetControlHtml(resetArmed: boolean, hasAnyScore: boolean): string {
+  if (resetArmed) {
+    return `
+      <div class="scorer-confirm-inline" data-testid="scorer-confirm-bar" role="status">
+        <button type="button" class="btn btn-danger scorer-reset-confirm-btn" data-testid="scorer-reset-confirm-btn">
+          Confirmar reinicio
+        </button>
+        <button type="button" class="btn btn-secondary scorer-reset-cancel-btn" data-testid="scorer-reset-cancel-btn">
+          Cancelar
+        </button>
+      </div>
+    `;
+  }
+  return `
+    <button
+      type="button"
+      class="btn btn-secondary scorer-reset-btn"
+      data-testid="scorer-reset-btn"
+      ${!hasAnyScore ? 'disabled' : ''}
+    >Reiniciar</button>
+  `;
+}
+
+function buildWakeLockHtml(wakeLockActive: boolean): string {
+  return wakeLockActive ? '<span class="wake-lock-badge">Pantalla activa</span>' : '';
+}
+
+function patchColumn(
+  screenEl: Element,
+  team: 'A' | 'B',
+  score: number,
+  prevScore: number,
+  teamName: string,
+  targetScore: 15 | 30,
+): void {
+  const lower = team === 'A' ? 'a' : 'b';
+  const colEl = screenEl.querySelector(`[data-scorer-col="${team}"]`);
+  if (colEl) {
+    if (score >= targetScore) {
+      colEl.classList.add('is-winner-col');
+    } else {
+      colEl.classList.remove('is-winner-col');
+    }
+  }
+
+  const nameInput = screenEl.querySelector<HTMLInputElement>(`[data-testid="scorer-name-${lower}"]`);
+  if (
+    nameInput &&
+    (typeof document === 'undefined' || document.activeElement !== nameInput) &&
+    nameInput.value !== teamName
+  ) {
+    nameInput.value = teamName;
+  }
+
+  const numEl = screenEl.querySelector(`[data-testid="scorer-score-${lower}"]`);
+  if (numEl && score !== prevScore) {
+    numEl.textContent = String(score);
+    numEl.classList.remove('is-bumped', 'is-decrement');
+    void numEl.getBoundingClientRect?.();
+    numEl.classList.add(score > prevScore ? 'is-bumped' : 'is-decrement');
+  }
+
+  const zoneEl = screenEl.querySelector(`[data-scorer-zone="${team}"]`);
+  if (zoneEl) {
+    zoneEl.textContent = getZoneLabel(score, targetScore);
+    if (isBuenasZone(score, targetScore)) {
+      zoneEl.classList.add('is-buenas');
+    } else {
+      zoneEl.classList.remove('is-buenas');
+    }
+  }
+
+  const svgEl = screenEl.querySelector(`[data-scorer-sticks="${team}"] svg`);
+  if (svgEl && score !== prevScore) {
+    patchScorerMatchsticksSvg(svgEl, score, prevScore, targetScore);
+  }
+
+  const decBtn = screenEl.querySelector<HTMLButtonElement>(`[data-testid="scorer-dec-${lower}"]`);
+  if (decBtn) {
+    decBtn.disabled = score <= 0;
+    decBtn.setAttribute('aria-label', `Restar 1 punto a ${teamName}`);
+  }
+
+  const incBtn = screenEl.querySelector<HTMLButtonElement>(`[data-testid="scorer-inc-${lower}"]`);
+  if (incBtn) {
+    incBtn.disabled = score >= targetScore;
+    incBtn.setAttribute('aria-label', `Sumar 1 punto a ${teamName}`);
+  }
 }
 
 export function renderScorerView(
@@ -108,12 +234,61 @@ export function renderScorerView(
 ): void {
   const hasAnyScore = state.scoreA > 0 || state.scoreB > 0;
   const resetArmed = confirmResetOpen && hasAnyScore;
-  const winnerName =
-    state.scoreA >= state.targetScore
-      ? state.teamAName
-      : state.scoreB >= state.targetScore
-        ? state.teamBName
-        : null;
+  const winnerName = getWinnerName(state);
+
+  const existingScreen = container.querySelector?.('[data-testid="scorer-screen"]') ?? null;
+  const existingCtx = existingScreen ? MOUNTED_SCORER_CONTEXTS.get(existingScreen) : undefined;
+  const existingTarget = existingScreen
+    ?.querySelector?.('.scorer-board')
+    ?.getAttribute?.('data-target-score');
+
+  if (existingScreen && existingCtx && existingTarget === String(state.targetScore)) {
+    const [prevScoreA, prevScoreB] = existingCtx.renderedScores;
+    existingCtx.callbacks = callbacks;
+    existingCtx.state = state;
+
+    patchColumn(existingScreen, 'A', state.scoreA, prevScoreA, state.teamAName, state.targetScore);
+    patchColumn(existingScreen, 'B', state.scoreB, prevScoreB, state.teamBName, state.targetScore);
+
+    const scoreChanged = prevScoreA !== state.scoreA || prevScoreB !== state.scoreB;
+    if (
+      winnerName !== existingCtx.renderedWinner ||
+      (winnerName !== null && scoreChanged)
+    ) {
+      const victorySlot = existingScreen.querySelector('[data-scorer-victory-slot]');
+      if (victorySlot) {
+        victorySlot.innerHTML = buildVictoryBannerHtml(winnerName, state);
+      }
+    }
+
+    if (wakeLockActive !== existingCtx.renderedWakeLock) {
+      const wakeSlot = existingScreen.querySelector('[data-scorer-wakelock-slot]');
+      if (wakeSlot) {
+        wakeSlot.innerHTML = buildWakeLockHtml(wakeLockActive);
+      }
+    }
+
+    const resetSlot = existingScreen.querySelector('[data-scorer-reset-slot]');
+    if (resetSlot) {
+      if (resetArmed !== existingCtx.renderedResetArmed) {
+        resetSlot.innerHTML = buildResetControlHtml(resetArmed, hasAnyScore);
+      } else if (!resetArmed && hasAnyScore !== existingCtx.renderedHasAnyScore) {
+        const resetBtn = resetSlot.querySelector<HTMLButtonElement>('[data-testid="scorer-reset-btn"]');
+        if (resetBtn) {
+          resetBtn.disabled = !hasAnyScore;
+        } else {
+          resetSlot.innerHTML = buildResetControlHtml(resetArmed, hasAnyScore);
+        }
+      }
+    }
+
+    existingCtx.renderedScores = [state.scoreA, state.scoreB];
+    existingCtx.renderedWinner = winnerName;
+    existingCtx.renderedResetArmed = resetArmed;
+    existingCtx.renderedHasAnyScore = hasAnyScore;
+    existingCtx.renderedWakeLock = wakeLockActive;
+    return;
+  }
 
   const targetToggleHtml = `
     <div class="segmented scorer-header-toggle" role="group" aria-label="Puntaje objetivo">
@@ -134,52 +309,24 @@ export function renderScorerView(
     </div>
   `;
 
-  const victoryBanner = winnerName
-    ? `
-      <div class="scorer-victory-banner" data-testid="scorer-victory-banner" role="status">
-        <span class="scorer-victory-copy">
-          <strong>¡Ganó ${escapeHtml(winnerName)}!</strong> (${state.scoreA}–${state.scoreB})
-        </span>
-        <button type="button" class="btn btn-cta scorer-new-btn" data-testid="scorer-new-game-btn">
-          Nueva partida
-        </button>
-      </div>
-    `
-    : '';
-
-  const resetControlHtml = resetArmed
-    ? `
-      <div class="scorer-confirm-inline" data-testid="scorer-confirm-bar" role="status">
-        <button type="button" class="btn btn-danger scorer-reset-confirm-btn" data-testid="scorer-reset-confirm-btn">
-          Confirmar reinicio
-        </button>
-        <button type="button" class="btn btn-secondary scorer-reset-cancel-btn" data-testid="scorer-reset-cancel-btn">
-          Cancelar
-        </button>
-      </div>
-    `
-    : `
-      <button
-        type="button"
-        class="btn btn-secondary scorer-reset-btn"
-        data-testid="scorer-reset-btn"
-        ${!hasAnyScore ? 'disabled' : ''}
-      >Reiniciar</button>
-    `;
+  const victoryBanner = buildVictoryBannerHtml(winnerName, state);
+  const resetControlHtml = buildResetControlHtml(resetArmed, hasAnyScore);
+  const buenasA = isBuenasZone(state.scoreA, state.targetScore);
+  const buenasB = isBuenasZone(state.scoreB, state.targetScore);
 
   container.innerHTML = `
     <main class="subscreen-page scorer-screen" data-testid="scorer-screen">
       ${renderSubscreenHeader('Anotador', 'scorer-back-btn', targetToggleHtml)}
 
       <div class="scorer-shell">
-        ${victoryBanner}
+        <div class="scorer-victory-slot" data-scorer-victory-slot>${victoryBanner}</div>
 
         <section
           class="scorer-board ${state.targetScore === 15 ? 'is-target-15' : 'is-target-30'}"
           data-target-score="${state.targetScore}"
           aria-label="Anotador de fósforos"
         >
-          <div class="scorer-col ${state.scoreA >= state.targetScore ? 'is-winner-col' : ''}">
+          <div class="scorer-col ${state.scoreA >= state.targetScore ? 'is-winner-col' : ''}" data-scorer-col="A">
             <label for="scorer-name-a" class="sr-only">Nombre equipo 1</label>
             <input
               id="scorer-name-a"
@@ -192,10 +339,13 @@ export function renderScorerView(
             />
             <div class="scorer-score-readout">
               <div class="scorer-num" data-testid="scorer-score-a">${state.scoreA}</div>
-              <div class="scorer-zone-label">${getZoneLabel(state.scoreA, state.targetScore)}</div>
+              <div class="scorer-zone-label ${buenasA ? 'is-buenas' : ''}" data-scorer-zone="A">${getZoneLabel(state.scoreA, state.targetScore)}</div>
             </div>
-            <div class="scorer-sticks-wrap">
-              ${renderMatchsticksColumnSvg(state.scoreA, state.targetScore, prevScores[0])}
+            <div class="scorer-sticks-wrap" data-scorer-sticks="A">
+              ${renderMatchsticksColumnSvg(state.scoreA, state.targetScore, prevScores[0], {
+                variant: 'scorer',
+                renderAllSlots: true,
+              })}
             </div>
             <div class="scorer-btn-row">
               <button
@@ -217,7 +367,7 @@ export function renderScorerView(
 
           <div class="scorer-divider" aria-hidden="true"></div>
 
-          <div class="scorer-col ${state.scoreB >= state.targetScore ? 'is-winner-col' : ''}">
+          <div class="scorer-col ${state.scoreB >= state.targetScore ? 'is-winner-col' : ''}" data-scorer-col="B">
             <label for="scorer-name-b" class="sr-only">Nombre equipo 2</label>
             <input
               id="scorer-name-b"
@@ -230,10 +380,13 @@ export function renderScorerView(
             />
             <div class="scorer-score-readout">
               <div class="scorer-num" data-testid="scorer-score-b">${state.scoreB}</div>
-              <div class="scorer-zone-label">${getZoneLabel(state.scoreB, state.targetScore)}</div>
+              <div class="scorer-zone-label ${buenasB ? 'is-buenas' : ''}" data-scorer-zone="B">${getZoneLabel(state.scoreB, state.targetScore)}</div>
             </div>
-            <div class="scorer-sticks-wrap">
-              ${renderMatchsticksColumnSvg(state.scoreB, state.targetScore, prevScores[1])}
+            <div class="scorer-sticks-wrap" data-scorer-sticks="B">
+              ${renderMatchsticksColumnSvg(state.scoreB, state.targetScore, prevScores[1], {
+                variant: 'scorer',
+                renderAllSlots: true,
+              })}
             </div>
             <div class="scorer-btn-row">
               <button
@@ -257,9 +410,9 @@ export function renderScorerView(
         <footer class="scorer-footer">
           <div class="scorer-footer-meta">
             <span>Guardado local</span>
-            ${wakeLockActive ? '<span class="wake-lock-badge">Pantalla activa</span>' : ''}
+            <span data-scorer-wakelock-slot>${buildWakeLockHtml(wakeLockActive)}</span>
           </div>
-          <div class="scorer-footer-reset">
+          <div class="scorer-footer-reset" data-scorer-reset-slot>
             ${resetControlHtml}
           </div>
         </footer>
@@ -267,48 +420,69 @@ export function renderScorerView(
     </main>
   `;
 
-  container.querySelector('[data-testid="scorer-back-btn"]')?.addEventListener('click', () => {
-    callbacks.onBack();
-  });
-  container.querySelector('[data-testid="scorer-target-15"]')?.addEventListener('click', () => {
-    callbacks.onChangeTarget(15);
-  });
-  container.querySelector('[data-testid="scorer-target-30"]')?.addEventListener('click', () => {
-    callbacks.onChangeTarget(30);
-  });
-  container.querySelector('[data-testid="scorer-reset-btn"]')?.addEventListener('click', () => {
-    if (hasAnyScore) {
-      callbacks.onRequestReset();
-    }
-  });
-  container.querySelector('[data-testid="scorer-reset-confirm-btn"]')?.addEventListener('click', () => {
-    callbacks.onConfirmReset();
-  });
-  container.querySelector('[data-testid="scorer-new-game-btn"]')?.addEventListener('click', () => {
-    callbacks.onConfirmReset();
-  });
-  container.querySelector('[data-testid="scorer-reset-cancel-btn"]')?.addEventListener('click', () => {
-    callbacks.onCancelReset();
+  const mountedScreen = container.querySelector?.('[data-testid="scorer-screen"]') ?? null;
+  if (!mountedScreen) return;
+
+  MOUNTED_SCORER_CONTEXTS.set(mountedScreen, {
+    state,
+    renderedScores: [state.scoreA, state.scoreB],
+    renderedWinner: winnerName,
+    renderedResetArmed: resetArmed,
+    renderedHasAnyScore: hasAnyScore,
+    renderedWakeLock: wakeLockActive,
+    callbacks,
   });
 
-  container.querySelector('[data-testid="scorer-inc-a"]')?.addEventListener('click', () => {
-    callbacks.onDeltaScore('A', 1);
-  });
-  container.querySelector('[data-testid="scorer-dec-a"]')?.addEventListener('click', () => {
-    callbacks.onDeltaScore('A', -1);
-  });
-  container.querySelector('[data-testid="scorer-inc-b"]')?.addEventListener('click', () => {
-    callbacks.onDeltaScore('B', 1);
-  });
-  container.querySelector('[data-testid="scorer-dec-b"]')?.addEventListener('click', () => {
-    callbacks.onDeltaScore('B', -1);
+  mountedScreen.addEventListener('click', (event) => {
+    const target = event.target as Element | null;
+    const actionEl = target?.closest?.('[data-testid]');
+    if (!actionEl) return;
+    const currentCtx = MOUNTED_SCORER_CONTEXTS.get(mountedScreen);
+    if (!currentCtx) return;
+
+    switch (actionEl.getAttribute('data-testid')) {
+      case 'scorer-back-btn':
+        currentCtx.callbacks.onBack();
+        break;
+      case 'scorer-target-15':
+        currentCtx.callbacks.onChangeTarget(15);
+        break;
+      case 'scorer-target-30':
+        currentCtx.callbacks.onChangeTarget(30);
+        break;
+      case 'scorer-reset-btn':
+        if (currentCtx.state.scoreA > 0 || currentCtx.state.scoreB > 0) {
+          currentCtx.callbacks.onRequestReset();
+        }
+        break;
+      case 'scorer-reset-confirm-btn':
+      case 'scorer-new-game-btn':
+        currentCtx.callbacks.onConfirmReset();
+        break;
+      case 'scorer-reset-cancel-btn':
+        currentCtx.callbacks.onCancelReset();
+        break;
+      case 'scorer-inc-a':
+        currentCtx.callbacks.onDeltaScore('A', 1);
+        break;
+      case 'scorer-dec-a':
+        currentCtx.callbacks.onDeltaScore('A', -1);
+        break;
+      case 'scorer-inc-b':
+        currentCtx.callbacks.onDeltaScore('B', 1);
+        break;
+      case 'scorer-dec-b':
+        currentCtx.callbacks.onDeltaScore('B', -1);
+        break;
+    }
   });
 
   const bindName = (testId: string, team: 'A' | 'B'): void => {
-    const input = container.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`);
+    const input = mountedScreen.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`);
     if (!input) return;
     input.addEventListener('change', () => {
-      callbacks.onRenameTeam(team, input.value);
+      const currentCtx = MOUNTED_SCORER_CONTEXTS.get(mountedScreen);
+      currentCtx?.callbacks.onRenameTeam(team, input.value);
     });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {

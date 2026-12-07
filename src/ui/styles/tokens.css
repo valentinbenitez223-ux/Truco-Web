@@ -88,7 +88,7 @@
   --matchstick-wood: #ebd094;
   --matchstick-wood-dark: #bd9550;
   --matchstick-tip: #d63038;
-  --matchstick-guide: rgba(200, 164, 93, 0.22);
+  --matchstick-guide: rgba(220, 182, 104, 0.42);
 
   --bubble-bg: #fdf8ec;
   --bubble-text: #1a120b;
@@ -188,7 +188,7 @@
   --matchstick-wood: #ffe7a8;
   --matchstick-wood-dark: #d4ad5a;
   --matchstick-tip: #ff3b3f;
-  --matchstick-guide: rgba(255, 255, 255, 0.38);
+  --matchstick-guide: rgba(255, 255, 255, 0.58);
 
   --bubble-bg: #ffffff;
   --bubble-text: #000000;
