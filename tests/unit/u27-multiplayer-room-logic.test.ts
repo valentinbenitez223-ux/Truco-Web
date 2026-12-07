@@ -44,10 +44,13 @@ import type {
   JoinSeatInput,
   JoinSeatOutcome,
   LeaveLobbyOutcome,
+  RemoveRoomBotOutcome,
   RoomRow,
   RoomSeatRow,
   RoomSeatViewRow,
   RoomStore,
+  SetRoomBotInput,
+  SetRoomBotOutcome,
 } from '../../supabase/functions/_shared/room-store.ts';
 
 // ---------------------------------------------------------------------------
@@ -156,6 +159,93 @@ class InMemoryRoomStore implements RoomStore {
     return 'ok';
   }
 
+  public async setRoomBot(input: SetRoomBotInput): Promise<SetRoomBotOutcome> {
+    const room = this.rooms.get(input.roomId);
+    if (!room) {
+      return 'room_not_found';
+    }
+    if (room.status !== 'WAITING') {
+      return 'room_not_waiting';
+    }
+    if (room.config.playerCount <= 2) {
+      return 'bots_not_allowed';
+    }
+    const seats = this.seatsByRoom.get(input.roomId) ?? [];
+    const existingIdx = seats.findIndex((s) => s.seat_id === input.seatId);
+    const ts = this.nextIso();
+    if (existingIdx !== -1) {
+      const existing = seats[existingIdx]!;
+      if (!existing.is_bot) {
+        return 'human_occupied';
+      }
+      seats[existingIdx] = {
+        ...existing,
+        user_id: input.botUserId,
+        display_name: input.displayName,
+        connected: true,
+        last_seen_at: ts,
+        is_bot: true,
+        bot_id: input.botId,
+        bot_difficulty: input.difficulty,
+        bot_personality: input.personality,
+      };
+    } else {
+      seats.push({
+        room_id: input.roomId,
+        seat_id: input.seatId,
+        user_id: input.botUserId,
+        display_name: input.displayName,
+        connected: true,
+        last_seen_at: ts,
+        is_bot: true,
+        bot_id: input.botId,
+        bot_difficulty: input.difficulty,
+        bot_personality: input.personality,
+      });
+    }
+    this.rooms.set(input.roomId, {
+      ...room,
+      version: room.version + 1,
+      updated_at: ts,
+    });
+    return 'ok';
+  }
+
+  public async removeRoomBot(
+    roomId: string,
+    seatId: SeatId | null = null,
+  ): Promise<RemoveRoomBotOutcome> {
+    const room = this.rooms.get(roomId);
+    if (!room) {
+      return 'room_not_found';
+    }
+    if (room.status !== 'WAITING') {
+      return 'room_not_waiting';
+    }
+    const seats = this.seatsByRoom.get(roomId) ?? [];
+    const ts = this.nextIso();
+    if (seatId === null) {
+      const remaining = seats.filter((s) => !s.is_bot);
+      const removedAny = remaining.length !== seats.length;
+      this.seatsByRoom.set(roomId, remaining);
+      if (removedAny) {
+        this.rooms.set(roomId, { ...room, version: room.version + 1, updated_at: ts });
+      }
+      return 'ok';
+    }
+    const existing = seats.find((s) => s.seat_id === seatId);
+    if (existing && !existing.is_bot) {
+      return 'human_occupied';
+    }
+    const remaining = seats.filter((s) => !(s.seat_id === seatId && s.is_bot));
+    const removedAny = remaining.length !== seats.length;
+    this.seatsByRoom.set(roomId, remaining);
+    if (removedAny) {
+      this.rooms.set(roomId, { ...room, version: room.version + 1, updated_at: ts });
+    }
+    return 'ok';
+  }
+
   public async setSeatConnection(
     roomId: string,
     userId: string,
@@ -184,12 +274,13 @@ class InMemoryRoomStore implements RoomStore {
     const seats = this.seatsByRoom.get(roomId) ?? [];
     const beforeLen = seats.length;
     const remaining = seats
-      .filter((s) => s.user_id !== userId)
+      .filter((s) => !(s.user_id === userId && !s.is_bot))
       .sort((a, b) => a.seat_id - b.seat_id);
     const removed = remaining.length !== beforeLen;
-    this.seatsByRoom.set(roomId, remaining);
+    const remainingHumans = remaining.filter((s) => !s.is_bot);
     const ts = this.nextIso();
-    if (remaining.length === 0) {
+    if (remainingHumans.length === 0) {
+      this.seatsByRoom.set(roomId, []);
       const updated: RoomRow = {
         ...room,
         status: 'ABANDONED',
@@ -199,8 +290,9 @@ class InMemoryRoomStore implements RoomStore {
       this.rooms.set(roomId, updated);
       return { status: updated.status, version: updated.version, removed };
     }
+    this.seatsByRoom.set(roomId, remaining);
     const nextHost =
-      room.host_user_id === userId ? remaining[0]!.user_id : room.host_user_id;
+      room.host_user_id === userId ? remainingHumans[0]!.user_id : room.host_user_id;
     const updated: RoomRow = {
       ...room,
       host_user_id: nextHost,
@@ -249,6 +341,12 @@ class InMemoryRoomStore implements RoomStore {
     }
     for (const view of input.views) {
       const prev = viewMap.get(view.seat_id);
+      const nextSignals =
+        view.team_signals !== undefined && (input.resetSignals || view.team_signals.length > 0)
+          ? cloneJson(view.team_signals)
+          : input.resetSignals || !prev
+            ? []
+            : cloneJson(prev.team_signals);
       viewMap.set(view.seat_id, {
         room_id: input.roomId,
         seat_id: view.seat_id,
@@ -256,7 +354,7 @@ class InMemoryRoomStore implements RoomStore {
         version: nextVersion,
         observation: cloneJson(view.observation),
         last_events: cloneJson(view.last_events),
-        team_signals: input.resetSignals || !prev ? [] : cloneJson(prev.team_signals),
+        team_signals: nextSignals,
         updated_at: ts,
       });
     }

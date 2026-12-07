@@ -40,9 +40,8 @@ function createNode(key: string, action: FastAction | null, actingTeam: TeamId):
 }
 
 function nowMs(): number {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
+  const perf = (globalThis as { readonly performance?: { readonly now?: () => number } }).performance;
+  return perf && typeof perf.now === 'function' ? perf.now() : Date.now();
 }
 
 function clamp(v: number, min: number, max: number): number {

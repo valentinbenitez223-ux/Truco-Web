@@ -41,10 +41,13 @@ import {
   JoinSeatInput,
   JoinSeatOutcome,
   LeaveLobbyOutcome,
+  RemoveRoomBotOutcome,
   RoomRow,
   RoomSeatRow,
   RoomSeatViewRow,
   RoomStore,
+  SetRoomBotInput,
+  SetRoomBotOutcome,
 } from '../../supabase/functions/_shared/room-store.js';
 import type { SeatId } from '../../src/engine/index.js';
 
@@ -270,6 +273,17 @@ class InMemoryCompRoomStore implements RoomStore {
       last_seen_at: ts,
     });
     this.rooms.set(input.roomId, { ...room, version: room.version + 1, updated_at: ts });
+    return 'ok';
+  }
+
+  public async setRoomBot(_input: SetRoomBotInput): Promise<SetRoomBotOutcome> {
+    return 'bots_not_allowed';
+  }
+
+  public async removeRoomBot(
+    _roomId: string,
+    _seatId?: SeatId | null,
+  ): Promise<RemoveRoomBotOutcome> {
     return 'ok';
   }
 

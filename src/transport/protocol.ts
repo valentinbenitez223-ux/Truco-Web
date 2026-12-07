@@ -1,6 +1,6 @@
 /**
  * Wire protocol shared by the PWA client and the Supabase Edge Functions
- * (`room-create`, `room-join`, `room-action`, `room-signal`, `room-leave`).
+ * (`room-create`, `room-join`, `room-action`, `room-signal`, `room-leave`, `room-bots`).
  *
  * IMPORTANT: this file is synced verbatim (only `.js` -> `.ts` import extensions)
  * into `supabase/functions/_shared/engine/protocol.ts` by
@@ -35,6 +35,7 @@ export const ROOM_FUNCTION_NAMES = [
   'room-action',
   'room-signal',
   'room-leave',
+  'room-bots',
 ] as const;
 export type RoomFunctionName = (typeof ROOM_FUNCTION_NAMES)[number];
 
@@ -92,12 +93,52 @@ export type RoomSystemEvent = {
 
 export type RoomEvent = DomainEvent | RoomSystemEvent;
 
+export type RoomBotDifficulty =
+  | 'muy_facil'
+  | 'facil'
+  | 'normal'
+  | 'dificil'
+  | 'experto'
+  | 'gran_maestro'
+  | 'leyenda';
+
+export const ROOM_BOT_DIFFICULTIES: readonly RoomBotDifficulty[] = [
+  'muy_facil',
+  'facil',
+  'normal',
+  'dificil',
+  'experto',
+  'gran_maestro',
+  'leyenda',
+];
+
+export type RoomBotPersonality =
+  | 'equilibrado'
+  | 'conservador'
+  | 'agresivo'
+  | 'estratega'
+  | 'bluffer'
+  | 'impredecible';
+
+export const ROOM_BOT_PERSONALITIES: readonly RoomBotPersonality[] = [
+  'equilibrado',
+  'conservador',
+  'agresivo',
+  'estratega',
+  'bluffer',
+  'impredecible',
+];
+
 export interface RoomSeatInfo {
   readonly seatId: SeatId;
   readonly teamId: TeamId;
   readonly displayName: string;
   readonly connected: boolean;
   readonly isHost: boolean;
+  readonly isBot?: boolean;
+  readonly botId?: string | null;
+  readonly botDifficulty?: RoomBotDifficulty | null;
+  readonly botPersonality?: RoomBotPersonality | null;
 }
 
 export interface RoomLobbySnapshot {
@@ -123,9 +164,16 @@ export interface RoomSeatViewPayload {
 // Requests
 // ---------------------------------------------------------------------------
 
+export interface RoomInitialBotSeat {
+  readonly seatId: SeatId;
+  readonly difficulty: RoomBotDifficulty;
+  readonly botId?: string;
+}
+
 export interface RoomCreateRequest {
   readonly config: RoomConfig;
   readonly displayName: string;
+  readonly initialBots?: readonly RoomInitialBotSeat[];
 }
 
 export interface RoomJoinRequest {
@@ -155,6 +203,34 @@ export interface RoomLeaveRequest {
   readonly roomId: string;
 }
 
+export type RoomBotsRequest =
+  | {
+      readonly op: 'set_bot';
+      readonly roomId: string;
+      readonly seatId: SeatId;
+      readonly difficulty: RoomBotDifficulty;
+      readonly botId?: string;
+    }
+  | {
+      readonly op: 'fill_bots';
+      readonly roomId: string;
+      readonly difficulty: RoomBotDifficulty;
+      readonly teamId?: TeamId;
+    }
+  | {
+      readonly op: 'remove_bot';
+      readonly roomId: string;
+      readonly seatId: SeatId;
+    }
+  | {
+      readonly op: 'clear_bots';
+      readonly roomId: string;
+    }
+  | {
+      readonly op: 'start_match';
+      readonly roomId: string;
+    };
+
 // ---------------------------------------------------------------------------
 // Responses
 // ---------------------------------------------------------------------------
@@ -178,6 +254,7 @@ export interface RoomActionResponse {
   readonly version: number;
   readonly observation: PlayerObservation;
   readonly events: readonly RoomEvent[];
+  readonly teamSignals?: readonly RoomTeamSignal[];
 }
 
 export interface RoomSignalResponse {
@@ -197,12 +274,18 @@ export interface RoomLeaveResponse {
   readonly outcome: RoomLeaveOutcome;
 }
 
+export interface RoomBotsResponse {
+  readonly room: RoomLobbySnapshot;
+  readonly view: RoomSeatViewPayload | null;
+}
+
 export interface RoomRequestMap {
   readonly 'room-create': RoomCreateRequest;
   readonly 'room-join': RoomJoinRequest;
   readonly 'room-action': RoomActionRequest;
   readonly 'room-signal': RoomSignalRequest;
   readonly 'room-leave': RoomLeaveRequest;
+  readonly 'room-bots': RoomBotsRequest;
 }
 
 export interface RoomResponseMap {
@@ -211,6 +294,7 @@ export interface RoomResponseMap {
   readonly 'room-action': RoomActionResponse;
   readonly 'room-signal': RoomSignalResponse;
   readonly 'room-leave': RoomLeaveResponse;
+  readonly 'room-bots': RoomBotsResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +377,14 @@ export function isTeamId(value: unknown): value is TeamId {
 
 export function isRoomTeamSignalId(value: unknown): value is RoomTeamSignalId {
   return typeof value === 'string' && (ROOM_TEAM_SIGNAL_IDS as readonly string[]).includes(value);
+}
+
+export function isRoomBotDifficulty(value: unknown): value is RoomBotDifficulty {
+  return typeof value === 'string' && (ROOM_BOT_DIFFICULTIES as readonly string[]).includes(value);
+}
+
+export function isRoomBotPersonality(value: unknown): value is RoomBotPersonality {
+  return typeof value === 'string' && (ROOM_BOT_PERSONALITIES as readonly string[]).includes(value);
 }
 
 export function isUuid(value: unknown): value is string {

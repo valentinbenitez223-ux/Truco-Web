@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.engine.json --noEmit && tsc -p tsconfig.supabase.json --noEmit",
     "sync:supabase-engine": "node scripts/sync-supabase-engine.mjs",
     "check:supabase-engine": "node scripts/sync-supabase-engine.mjs --check",
-    "check:edge-functions": "deno check --no-lock --node-modules-dir=none supabase/functions/room-create/index.ts supabase/functions/room-join/index.ts supabase/functions/room-action/index.ts supabase/functions/room-signal/index.ts supabase/functions/room-leave/index.ts supabase/functions/competition-api/index.ts",
+    "check:edge-functions": "deno check --no-lock --node-modules-dir=none supabase/functions/room-create/index.ts supabase/functions/room-join/index.ts supabase/functions/room-action/index.ts supabase/functions/room-signal/index.ts supabase/functions/room-leave/index.ts supabase/functions/room-bots/index.ts supabase/functions/competition-api/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage tests/unit",

@@ -7,6 +7,8 @@
  */
 import type { MatchState, PlayerObservation, SeatId } from './engine/index.ts';
 import type {
+  RoomBotDifficulty,
+  RoomBotPersonality,
   RoomConfig,
   RoomEvent,
   RoomStatus,
@@ -37,6 +39,10 @@ export interface RoomSeatRow {
   readonly display_name: string;
   readonly connected: boolean;
   readonly last_seen_at: string;
+  readonly is_bot?: boolean;
+  readonly bot_id?: string | null;
+  readonly bot_difficulty?: RoomBotDifficulty | null;
+  readonly bot_personality?: RoomBotPersonality | null;
 }
 
 /** Row of `public.room_seat_views` (readable only when auth.uid() = user_id). */
@@ -57,6 +63,7 @@ export interface SeatViewWrite {
   readonly user_id: string;
   readonly observation: PlayerObservation;
   readonly last_events: readonly RoomEvent[];
+  readonly team_signals?: readonly RoomTeamSignal[];
 }
 
 export interface CreateRoomInput {
@@ -87,6 +94,29 @@ export type JoinSeatOutcome =
   | 'seat_taken'
   | 'already_seated'
   | 'room_full'
+  | 'room_not_waiting'
+  | 'room_not_found';
+
+export interface SetRoomBotInput {
+  readonly roomId: string;
+  readonly seatId: SeatId;
+  readonly botUserId: string;
+  readonly displayName: string;
+  readonly botId: string;
+  readonly difficulty: RoomBotDifficulty;
+  readonly personality: RoomBotPersonality;
+}
+
+export type SetRoomBotOutcome =
+  | 'ok'
+  | 'human_occupied'
+  | 'bots_not_allowed'
+  | 'room_not_waiting'
+  | 'room_not_found';
+
+export type RemoveRoomBotOutcome =
+  | 'ok'
+  | 'human_occupied'
   | 'room_not_waiting'
   | 'room_not_found';
 
@@ -130,6 +160,10 @@ export interface RoomStore {
   listSeats(roomId: string): Promise<readonly RoomSeatRow[]>;
   /** Atomic seat claim (locks the room row, bumps `rooms.version`). */
   joinSeat(input: JoinSeatInput): Promise<JoinSeatOutcome>;
+  /** Atomic bot assignment/update in 2v2/3v3 waiting lobby. */
+  setRoomBot(input: SetRoomBotInput): Promise<SetRoomBotOutcome>;
+  /** Atomic removal of one bot seat or all bots in waiting lobby. */
+  removeRoomBot(roomId: string, seatId?: SeatId | null): Promise<RemoveRoomBotOutcome>;
   setSeatConnection(roomId: string, userId: string, connected: boolean): Promise<void>;
   /** Atomic lobby exit: frees the seat, transfers host, abandons empty rooms. */
   leaveLobby(roomId: string, userId: string): Promise<LeaveLobbyOutcome>;

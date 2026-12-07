@@ -15,9 +15,8 @@ import { decideTeamAction } from './team-ai.js';
 import { AiAgent, AiAgentConfig, AiTurnContext, PublicAiEvent } from './types.js';
 
 function nowMs(): number {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
+  const perf = (globalThis as { readonly performance?: { readonly now?: () => number } }).performance;
+  return perf && typeof perf.now === 'function' ? perf.now() : Date.now();
 }
 
 function isLegalAction(obs: PlayerObservation, candidate: Action): boolean {

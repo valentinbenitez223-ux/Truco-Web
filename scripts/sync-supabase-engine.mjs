@@ -15,10 +15,14 @@ import { dirname, join, relative, sep } from 'node:path';
 
 const ROOT = process.cwd();
 const ENGINE_SRC = join(ROOT, 'src', 'engine');
+const AI_SRC = join(ROOT, 'src', 'ai');
 const PROTOCOL_SRC = join(ROOT, 'src', 'transport', 'protocol.ts');
 const COMPETITION_PROTOCOL_SRC = join(ROOT, 'src', 'transport', 'competition-protocol.ts');
 const TARGET_DIR = join(ROOT, 'supabase', 'functions', '_shared', 'engine');
+const AI_TARGET_DIR = join(ROOT, 'supabase', 'functions', '_shared', 'ai');
 const CHECK_MODE = process.argv.includes('--check');
+
+const AI_EXCLUDED_FILES = new Set(['ai.worker.ts', 'worker-client.ts', 'stub-bot.ts', 'index.ts']);
 
 const SPECIFIER_REGEX = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])(\.{1,2}\/[^'"]+?)\.js\2/g;
 const ANY_SPECIFIER_REGEX = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"]([^'"]+)['"]/g;
@@ -63,7 +67,8 @@ function transform(source) {
 }
 
 function buildExpectedOutputs() {
-  const outputs = new Map();
+  const engineOutputs = new Map();
+  const aiOutputs = new Map();
   const problems = [];
 
   for (const file of collectTsFiles(ENGINE_SRC)) {
@@ -77,10 +82,10 @@ function buildExpectedOutputs() {
         'engine files may only import ./<module>.js',
       ),
     );
-    outputs.set(rel, transform(source));
+    engineOutputs.set(rel, transform(source));
   }
 
-  if (outputs.has('protocol.ts')) {
+  if (engineOutputs.has('protocol.ts')) {
     problems.push('src/engine/protocol.ts collides with src/transport/protocol.ts in the Deno bridge');
   }
   const protocolSource = readFileSync(PROTOCOL_SRC, 'utf8');
@@ -93,9 +98,9 @@ function buildExpectedOutputs() {
     ),
   );
   // protocol.ts lands inside _shared/engine/, so `../engine/x.ts` still resolves to the synced engine.
-  outputs.set('protocol.ts', transform(protocolSource));
+  engineOutputs.set('protocol.ts', transform(protocolSource));
 
-  if (outputs.has('competition-protocol.ts')) {
+  if (engineOutputs.has('competition-protocol.ts')) {
     problems.push(
       'src/engine/competition-protocol.ts collides with src/transport/competition-protocol.ts in the Deno bridge',
     );
@@ -109,9 +114,26 @@ function buildExpectedOutputs() {
       'competition-protocol.ts may only import ./protocol.js or ../engine/<module>.js',
     ),
   );
-  outputs.set('competition-protocol.ts', transform(compProtocolSource));
+  engineOutputs.set('competition-protocol.ts', transform(compProtocolSource));
 
-  return { outputs, problems };
+  for (const file of collectTsFiles(AI_SRC)) {
+    const rel = toPosix(relative(AI_SRC, file));
+    if (AI_EXCLUDED_FILES.has(rel)) {
+      continue;
+    }
+    const source = readFileSync(file, 'utf8');
+    problems.push(
+      ...assertAllowedImports(
+        toPosix(relative(ROOT, file)),
+        source,
+        (s) => /^\.\/[\w.-]+\.js$/.test(s) || /^\.\.\/engine\/[\w.-]+\.js$/.test(s),
+        'pure AI files may only import ./<module>.js or ../engine/<module>.js',
+      ),
+    );
+    aiOutputs.set(rel, transform(source));
+  }
+
+  return { engineOutputs, aiOutputs, problems };
 }
 
 function listExisting(dir) {
@@ -121,60 +143,77 @@ function listExisting(dir) {
   return collectTsFiles(dir).map((f) => toPosix(relative(dir, f)));
 }
 
-const { outputs, problems } = buildExpectedOutputs();
+function collectDrift(targetDir, outputs, label) {
+  const existing = new Set(listExisting(targetDir));
+  const expectedNames = [...outputs.keys()].sort();
+  const drift = [];
+  for (const name of expectedNames) {
+    const target = join(targetDir, name);
+    if (!existsSync(target)) {
+      drift.push(`missing   ${label}/${name}`);
+    } else if (readFileSync(target, 'utf8') !== outputs.get(name)) {
+      drift.push(`modified  ${label}/${name}`);
+    }
+  }
+  for (const name of [...existing].sort()) {
+    if (!outputs.has(name)) {
+      drift.push(`stale     ${label}/${name}`);
+    }
+  }
+  return drift;
+}
+
+function syncDirectory(targetDir, outputs) {
+  const existing = new Set(listExisting(targetDir));
+  const expectedNames = [...outputs.keys()].sort();
+  mkdirSync(targetDir, { recursive: true });
+  let written = 0;
+  for (const name of expectedNames) {
+    const target = join(targetDir, name);
+    const content = outputs.get(name);
+    if (!existsSync(target) || readFileSync(target, 'utf8') !== content) {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content, 'utf8');
+      written += 1;
+    }
+  }
+  let removed = 0;
+  for (const name of existing) {
+    if (!outputs.has(name)) {
+      rmSync(join(targetDir, name));
+      removed += 1;
+    }
+  }
+  return { total: expectedNames.length, written, removed };
+}
+
+const { engineOutputs, aiOutputs, problems } = buildExpectedOutputs();
 if (problems.length > 0) {
   console.error('Supabase engine bridge rejected the sources:\n' + problems.map((p) => `  - ${p}`).join('\n'));
   process.exit(1);
 }
 
-const existing = new Set(listExisting(TARGET_DIR));
-const expectedNames = [...outputs.keys()].sort();
-
 if (CHECK_MODE) {
-  const drift = [];
-  for (const name of expectedNames) {
-    const target = join(TARGET_DIR, name);
-    if (!existsSync(target)) {
-      drift.push(`missing   ${name}`);
-    } else if (readFileSync(target, 'utf8') !== outputs.get(name)) {
-      drift.push(`modified  ${name}`);
-    }
-  }
-  for (const name of [...existing].sort()) {
-    if (!outputs.has(name)) {
-      drift.push(`stale     ${name}`);
-    }
-  }
+  const drift = [
+    ...collectDrift(TARGET_DIR, engineOutputs, 'engine'),
+    ...collectDrift(AI_TARGET_DIR, aiOutputs, 'ai'),
+  ];
   if (drift.length > 0) {
     console.error(
-      'Supabase engine bridge drift detected in supabase/functions/_shared/engine/:\n' +
+      'Supabase bridge drift detected in supabase/functions/_shared/:\n' +
         drift.map((d) => `  - ${d}`).join('\n') +
         '\nRun `npm run sync:supabase-engine` and commit the result.',
     );
     process.exit(1);
   }
-  console.log(`Supabase engine bridge is in sync (${expectedNames.length} files).`);
+  console.log(
+    `Supabase bridge is in sync (${engineOutputs.size} engine files, ${aiOutputs.size} ai files).`,
+  );
   process.exit(0);
 }
 
-mkdirSync(TARGET_DIR, { recursive: true });
-let written = 0;
-for (const name of expectedNames) {
-  const target = join(TARGET_DIR, name);
-  const content = outputs.get(name);
-  if (!existsSync(target) || readFileSync(target, 'utf8') !== content) {
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, content, 'utf8');
-    written += 1;
-  }
-}
-let removed = 0;
-for (const name of existing) {
-  if (!outputs.has(name)) {
-    rmSync(join(TARGET_DIR, name));
-    removed += 1;
-  }
-}
+const engineStats = syncDirectory(TARGET_DIR, engineOutputs);
+const aiStats = syncDirectory(AI_TARGET_DIR, aiOutputs);
 console.log(
-  `Supabase engine bridge synced: ${expectedNames.length} files (${written} written, ${removed} removed) -> ${toPosix(relative(ROOT, TARGET_DIR))}/`,
+  `Supabase bridge synced: ${engineStats.total} engine (${engineStats.written} written, ${engineStats.removed} removed) -> ${toPosix(relative(ROOT, TARGET_DIR))}/; ${aiStats.total} ai (${aiStats.written} written, ${aiStats.removed} removed) -> ${toPosix(relative(ROOT, AI_TARGET_DIR))}/`,
 );

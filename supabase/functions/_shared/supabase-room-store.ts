@@ -18,10 +18,13 @@ import type {
   JoinSeatInput,
   JoinSeatOutcome,
   LeaveLobbyOutcome,
+  RemoveRoomBotOutcome,
   RoomRow,
   RoomSeatRow,
   RoomSeatViewRow,
   RoomStore,
+  SetRoomBotInput,
+  SetRoomBotOutcome,
 } from './room-store.ts';
 
 function failStore(context: string): never {
@@ -114,6 +117,49 @@ export function createSupabaseRoomStore(client: SupabaseClient): RoomStore {
           data !== 'room_not_found')
       ) {
         failStore('truco_join_seat');
+      }
+      return data;
+    },
+
+    async setRoomBot(input: SetRoomBotInput): Promise<SetRoomBotOutcome> {
+      const { data, error } = await client.rpc('truco_set_room_bot', {
+        p_room_id: input.roomId,
+        p_seat_id: input.seatId,
+        p_bot_user_id: input.botUserId,
+        p_display_name: input.displayName,
+        p_bot_id: input.botId,
+        p_bot_difficulty: input.difficulty,
+        p_bot_personality: input.personality,
+      });
+      if (
+        error ||
+        (data !== 'ok' &&
+          data !== 'human_occupied' &&
+          data !== 'bots_not_allowed' &&
+          data !== 'room_not_waiting' &&
+          data !== 'room_not_found')
+      ) {
+        failStore('truco_set_room_bot');
+      }
+      return data;
+    },
+
+    async removeRoomBot(
+      roomId: string,
+      seatId: SeatId | null = null,
+    ): Promise<RemoveRoomBotOutcome> {
+      const { data, error } = await client.rpc('truco_remove_room_bot', {
+        p_room_id: roomId,
+        p_seat_id: seatId ?? null,
+      });
+      if (
+        error ||
+        (data !== 'ok' &&
+          data !== 'human_occupied' &&
+          data !== 'room_not_waiting' &&
+          data !== 'room_not_found')
+      ) {
+        failStore('truco_remove_room_bot');
       }
       return data;
     },

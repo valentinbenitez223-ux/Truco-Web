@@ -7,9 +7,15 @@ import {
   writeSavedOnlineRoomSession,
 } from '../ui/online-url.js';
 import {
+  isRoomBotDifficulty,
+  isRoomBotPersonality,
   isRoomTeamSignalId,
   normalizeRoomCode,
   type RoomActionRequest,
+  type RoomBotDifficulty,
+  type RoomBotPersonality,
+  type RoomBotsRequest,
+  type RoomBotsResponse,
   type RoomCreateRequest,
   type RoomCreateResponse,
   type RoomErrorPayload,
@@ -109,6 +115,10 @@ export interface RoomSeatDbRow {
   readonly user_id: string;
   readonly display_name: string;
   readonly connected: boolean;
+  readonly is_bot?: boolean;
+  readonly bot_id?: string | null;
+  readonly bot_difficulty?: RoomBotDifficulty | null;
+  readonly bot_personality?: RoomBotPersonality | null;
 }
 
 export interface RoomSeatViewDbRow {
@@ -219,12 +229,43 @@ function parseSeatDbRow(raw: unknown): RoomSeatDbRow | null {
   ) {
     return null;
   }
+  const isBot = typeof raw.is_bot === 'boolean' ? raw.is_bot : false;
+  const botId = typeof raw.bot_id === 'string' ? raw.bot_id : null;
+  const botDifficulty = isRoomBotDifficulty(raw.bot_difficulty) ? raw.bot_difficulty : null;
+  const botPersonality = isRoomBotPersonality(raw.bot_personality) ? raw.bot_personality : null;
   return {
     room_id: raw.room_id.toLowerCase(),
     seat_id: raw.seat_id,
     user_id: raw.user_id.toLowerCase(),
     display_name: raw.display_name,
-    connected: typeof raw.connected === 'boolean' ? raw.connected : true,
+    connected: isBot ? true : typeof raw.connected === 'boolean' ? raw.connected : true,
+    ...(isBot
+      ? {
+          is_bot: true,
+          bot_id: botId,
+          bot_difficulty: botDifficulty,
+          bot_personality: botPersonality,
+        }
+      : {}),
+  };
+}
+
+function seatDbRowToSeatInfo(row: RoomSeatDbRow, isHostSeat: boolean): RoomSeatInfo {
+  const isBot = Boolean(row.is_bot);
+  return {
+    seatId: row.seat_id,
+    teamId: teamOfSeat(row.seat_id),
+    displayName: row.display_name,
+    connected: isBot ? true : row.connected,
+    isHost: !isBot && isHostSeat,
+    ...(isBot
+      ? {
+          isBot: true,
+          botId: row.bot_id ?? null,
+          botDifficulty: row.bot_difficulty ?? null,
+          botPersonality: row.bot_personality ?? null,
+        }
+      : {}),
   };
 }
 
@@ -410,6 +451,22 @@ export class SupabaseMatchTransport implements MatchTransport {
     return res;
   }
 
+  public async manageBots(req: RoomBotsRequest): Promise<RoomResult<RoomBotsResponse>> {
+    if (this.disposed) {
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: 'Transport disposed' } };
+    }
+    const res = await this.invokeFunction('room-bots', req);
+    if (!res.ok) {
+      return res;
+    }
+    this.syncLobbySnapshotFromServer(res.data.room);
+    this.notifyLobby(this.lobbySnapshot);
+    if (res.data.view) {
+      this.applySeatViewPayload(res.data.view, 'init');
+    }
+    return res;
+  }
+
   public async dispatchAction(action: PlayerAction): Promise<ActionDispatchResult> {
     if (this.disposed || !this.roomId) {
       return {
@@ -439,7 +496,7 @@ export class SupabaseMatchTransport implements MatchTransport {
       };
     }
 
-    const { status, version, observation, events } = res.data;
+    const { status, version, observation, events, teamSignals } = res.data;
     this.syncLobbyStatus(status);
 
     if (version > this.currentVersion) {
@@ -453,6 +510,9 @@ export class SupabaseMatchTransport implements MatchTransport {
         events: domainEvents,
         source: 'action',
       });
+      if (teamSignals && teamSignals.length > 0) {
+        this.emitNewTeamSignals(teamSignals, this.observation.handNumber);
+      }
       return {
         accepted: true,
         observation: this.observation,
@@ -758,16 +818,11 @@ export class SupabaseMatchTransport implements MatchTransport {
     };
   }
 
-  private applyEnteredRoomSnapshot(snapshot: RoomLobbySnapshot, seatId: SeatId): void {
+  private syncLobbySnapshotFromServer(snapshot: RoomLobbySnapshot): void {
     this.roomId = snapshot.roomId.toLowerCase();
     this.roomCode = snapshot.code;
-    this.viewerSeatId = seatId;
-    this.currentVersion = 0;
-    this.observation = null;
-    this.abandonedInfo = null;
-    this.seenSignalKeys.clear();
     this.lobbySnapshot = snapshot;
-    this.hostSeatId = snapshot.seats.find((s) => s.isHost)?.seatId ?? 0;
+    this.hostSeatId = snapshot.seats.find((s) => s.isHost && !s.isBot)?.seatId ?? 0;
     this.seatsBySeatId.clear();
     const names: Record<number, string> = {};
     for (const seat of snapshot.seats) {
@@ -777,20 +832,29 @@ export class SupabaseMatchTransport implements MatchTransport {
     this.seatNames = names;
   }
 
+  private applyEnteredRoomSnapshot(snapshot: RoomLobbySnapshot, seatId: SeatId): void {
+    this.viewerSeatId = seatId;
+    this.currentVersion = 0;
+    this.observation = null;
+    this.abandonedInfo = null;
+    this.seenSignalKeys.clear();
+    this.syncLobbySnapshotFromServer(snapshot);
+  }
+
   private replaceSeatsFromDb(rows: readonly RoomSeatDbRow[]): void {
     if (rows.length === 0) {
       return;
     }
+    if (!rows.some((r) => !r.is_bot && r.seat_id === this.hostSeatId)) {
+      const firstHuman = rows.find((r) => !r.is_bot);
+      if (firstHuman) {
+        this.hostSeatId = firstHuman.seat_id;
+      }
+    }
     this.seatsBySeatId.clear();
     const names: Record<number, string> = {};
     for (const row of rows) {
-      const seatInfo: RoomSeatInfo = {
-        seatId: row.seat_id,
-        teamId: teamOfSeat(row.seat_id),
-        displayName: row.display_name,
-        connected: row.connected,
-        isHost: row.seat_id === this.hostSeatId,
-      };
+      const seatInfo = seatDbRowToSeatInfo(row, row.seat_id === this.hostSeatId);
       this.seatsBySeatId.set(row.seat_id, seatInfo);
       names[row.seat_id] = row.display_name;
     }
@@ -809,7 +873,10 @@ export class SupabaseMatchTransport implements MatchTransport {
         delete nextNames[oldSeatId];
         this.seatNames = nextNames;
         if (oldSeatId === this.hostSeatId) {
-          const nextHost = Array.from(this.seatsBySeatId.keys()).sort((a, b) => a - b)[0];
+          const nextHost = Array.from(this.seatsBySeatId.values())
+            .filter((s) => !s.isBot)
+            .map((s) => s.seatId)
+            .sort((a, b) => a - b)[0];
           if (nextHost !== undefined) {
             this.hostSeatId = nextHost;
           }
@@ -824,19 +891,15 @@ export class SupabaseMatchTransport implements MatchTransport {
       return;
     }
     const existing = this.seatsBySeatId.get(row.seat_id);
-    const isHost = existing?.isHost ?? row.seat_id === this.hostSeatId;
-    const seatInfo: RoomSeatInfo = {
-      seatId: row.seat_id,
-      teamId: teamOfSeat(row.seat_id),
-      displayName: row.display_name,
-      connected: row.connected,
-      isHost,
-    };
+    const isHost = !row.is_bot && (existing?.isHost ?? row.seat_id === this.hostSeatId);
+    const seatInfo = seatDbRowToSeatInfo(row, isHost);
     this.seatsBySeatId.set(row.seat_id, seatInfo);
     this.seatNames = { ...this.seatNames, [row.seat_id]: row.display_name };
     this.rebuildLobbySnapshotSeats();
 
+    const hasAnyBot = Array.from(this.seatsBySeatId.values()).some((s) => Boolean(s.isBot));
     if (
+      !hasAnyBot &&
       this.lobbySnapshot &&
       this.lobbySnapshot.status === 'WAITING' &&
       this.seatsBySeatId.size >= this.lobbySnapshot.config.playerCount &&
@@ -860,7 +923,7 @@ export class SupabaseMatchTransport implements MatchTransport {
       .sort((a, b) => a.seatId - b.seatId)
       .map((s) => ({
         ...s,
-        isHost: s.seatId === this.hostSeatId,
+        isHost: !s.isBot && s.seatId === this.hostSeatId,
       }));
     this.lobbySnapshot = {
       ...this.lobbySnapshot,

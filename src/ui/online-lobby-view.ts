@@ -1,5 +1,17 @@
 import type { SeatId, TeamId } from '../engine/index.js';
-import type { RoomConfig, RoomLobbySnapshot, RoomPlayerCount } from '../transport/protocol.js';
+import {
+  getOnlineBotById,
+  ONLINE_BOT_CATALOG,
+} from '../transport/competition-protocol.js';
+import {
+  ROOM_BOT_DIFFICULTIES,
+  type RoomBotDifficulty,
+  type RoomBotPersonality,
+  type RoomConfig,
+  type RoomInitialBotSeat,
+  type RoomLobbySnapshot,
+  type RoomPlayerCount,
+} from '../transport/protocol.js';
 import { escapeHtml } from './html-escape.js';
 import {
   bindOnlineCompetitionListeners,
@@ -21,15 +33,45 @@ import {
 export type OnlineLobbyTab = 'create' | 'join';
 export type OnlineConnectionBadgeState = 'idle' | 'connected' | 'reconnecting';
 
+export const ROOM_BOT_DIFFICULTY_LABELS: Readonly<Record<RoomBotDifficulty, string>> = {
+  muy_facil: 'Muy fácil',
+  facil: 'Fácil',
+  normal: 'Normal',
+  dificil: 'Difícil',
+  experto: 'Experto',
+  gran_maestro: 'Gran Maestro',
+  leyenda: 'Leyenda',
+};
+
+const ROOM_BOT_PERSONALITY_LABELS: Readonly<Record<RoomBotPersonality, string>> = {
+  equilibrado: 'Equilibrado',
+  conservador: 'Conservador',
+  agresivo: 'Agresivo',
+  estratega: 'Estratega',
+  bluffer: 'Farolero',
+  impredecible: 'Impredecible',
+};
+
+export interface OnlineRoomBotPickerUiState {
+  readonly quickDifficulty: RoomBotDifficulty;
+  readonly pickerSeatId: SeatId | null;
+  readonly pickerDifficulty: RoomBotDifficulty | 'bot_default';
+  readonly searchQuery: string;
+  readonly filterDifficulty: 'all' | RoomBotDifficulty;
+}
+
 export interface OnlineLobbyUiState {
   readonly section?: OnlineScreenSection;
   readonly tab: OnlineLobbyTab;
   readonly playerName: string;
   readonly createConfig: RoomConfig;
+  readonly createInitialBots?: readonly RoomInitialBotSeat[];
+  readonly createQuickBotDifficulty?: RoomBotDifficulty;
   readonly joinCode: string;
   readonly preferredTeam: TeamId | null;
   readonly lobbySnapshot: RoomLobbySnapshot | null;
   readonly viewerSeatId: SeatId;
+  readonly roomBotPicker?: OnlineRoomBotPickerUiState;
   readonly isBusy: boolean;
   readonly busyLabel: string | null;
   readonly errorMessage: string | null;
@@ -50,11 +92,34 @@ export interface OnlineLobbyCallbacks {
   readonly onSelectTab: (tab: OnlineLobbyTab) => void;
   readonly onChangePlayerName: (name: string) => void;
   readonly onChangeCreateConfig: (patch: Partial<RoomConfig>) => void;
+  readonly onChangeCreateQuickBotDifficulty?: (difficulty: RoomBotDifficulty) => void;
+  readonly onSetInitialBotSeat?: (
+    seatId: SeatId,
+    selection: { readonly difficulty: RoomBotDifficulty; readonly botId?: string } | null,
+  ) => void;
+  readonly onFillInitialBots?: (scope: 'rivals' | 'all', difficulty: RoomBotDifficulty) => void;
+  readonly onClearInitialBots?: () => void;
   readonly onCreateRoom: () => void;
   readonly onChangeJoinCode: (code: string) => void;
   readonly onSelectPreferredTeam: (team: TeamId | null) => void;
   readonly onJoinRoom: () => void;
   readonly onLeaveRoom: () => void;
+  readonly onChangeWaitingQuickBotDifficulty?: (difficulty: RoomBotDifficulty) => void;
+  readonly onFillWaitingBots?: (difficulty: RoomBotDifficulty) => void;
+  readonly onClearWaitingBots?: () => void;
+  readonly onOpenSeatBotPicker?: (seatId: SeatId | null) => void;
+  readonly onChangeSeatPickerFilter?: (patch: {
+    readonly pickerDifficulty?: RoomBotDifficulty | 'bot_default';
+    readonly searchQuery?: string;
+    readonly filterDifficulty?: 'all' | RoomBotDifficulty;
+  }) => void;
+  readonly onAssignSeatBot?: (
+    seatId: SeatId,
+    difficulty: RoomBotDifficulty,
+    botId?: string,
+  ) => void;
+  readonly onRemoveSeatBot?: (seatId: SeatId) => void;
+  readonly onStartRoomMatch?: () => void;
   readonly onCopyFeedback: (message: string) => void;
   readonly competitionCallbacks?: OnlineCompetitionCallbacks;
 }
@@ -170,24 +235,128 @@ function renderUnavailableBody(state: OnlineLobbyUiState): string {
   `;
 }
 
+function renderRoomDifficultyBadge(diff: RoomBotDifficulty | null | undefined): string {
+  if (!diff) {
+    return '<span class="comp-diff-badge">BOT</span>';
+  }
+  const cls = diff === 'leyenda' ? 'is-leyenda' : diff === 'gran_maestro' ? 'is-gm' : '';
+  return `<span class="comp-diff-badge ${cls}">BOT · ${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[diff])}</span>`;
+}
+
+function renderDifficultySelectOptions(selected: RoomBotDifficulty): string {
+  return ROOM_BOT_DIFFICULTIES.map(
+    (d) =>
+      `<option value="${d}" ${d === selected ? 'selected' : ''}>${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[d])}</option>`,
+  ).join('');
+}
+
+function renderPickerCatalogRows(opts: {
+  readonly snapshot: RoomLobbySnapshot;
+  readonly targetSeatId: SeatId;
+  readonly pickerDifficulty: RoomBotDifficulty | 'bot_default';
+  readonly filterDifficulty: 'all' | RoomBotDifficulty;
+  readonly searchQuery: string;
+  readonly isBusy: boolean;
+}): string {
+  const { snapshot, targetSeatId, pickerDifficulty, filterDifficulty, searchQuery, isBusy } = opts;
+  const usedInOtherSeats = new Set<string>();
+  let currentSeatBotId: string | null = null;
+  for (const s of snapshot.seats) {
+    if (s.seatId === targetSeatId) {
+      currentSeatBotId = s.botId ?? null;
+    } else if (s.isBot && s.botId) {
+      usedInOtherSeats.add(s.botId);
+    }
+  }
+
+  const q = searchQuery.trim().toLowerCase();
+  const list = ONLINE_BOT_CATALOG.filter((bot) => {
+    if (filterDifficulty !== 'all' && bot.difficulty !== filterDifficulty) {
+      return false;
+    }
+    if (q && !bot.name.toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+
+  if (list.length === 0) {
+    return '<p class="comp-empty-note">No hay bots que coincidan con tu búsqueda.</p>';
+  }
+
+  return list
+    .map((bot) => {
+      const isCurrent = currentSeatBotId === bot.id;
+      const usedElsewhere = usedInOtherSeats.has(bot.id);
+      const effectiveDiff: RoomBotDifficulty =
+        pickerDifficulty === 'bot_default' ? bot.difficulty : pickerDifficulty;
+      const diffLabel = ROOM_BOT_DIFFICULTY_LABELS[bot.difficulty];
+      const persLabel = ROOM_BOT_PERSONALITY_LABELS[bot.personality];
+      const overrideNote =
+        pickerDifficulty !== 'bot_default' && pickerDifficulty !== bot.difficulty
+          ? ` → jugará en ${ROOM_BOT_DIFFICULTY_LABELS[pickerDifficulty]}`
+          : '';
+      return `
+        <div class="comp-bot-catalog-row ${isCurrent ? 'is-selected' : ''}" data-testid="online-picker-bot-row-${bot.id}">
+          <div class="comp-bot-catalog-info">
+            <strong class="comp-bot-catalog-name">${escapeHtml(bot.name)}</strong>
+            <span class="comp-bot-catalog-meta">${escapeHtml(diffLabel)} · ${escapeHtml(persLabel)} · ${bot.baseElo} ELO${escapeHtml(overrideNote)}</span>
+          </div>
+          <button
+            type="button"
+            class="btn ${isCurrent ? 'btn-cta' : 'btn-secondary'} comp-bot-toggle-btn"
+            data-pick-seat-bot="${bot.id}"
+            data-pick-seat-id="${targetSeatId}"
+            data-pick-bot-diff="${effectiveDiff}"
+            ${isBusy || usedElsewhere ? 'disabled' : ''}
+          >
+            ${usedElsewhere ? 'En mesa' : isCurrent ? 'Aplicar' : 'Elegir'}
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
 function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySnapshot): string {
   const totalSeats = snapshot.config.playerCount;
   const occupiedCount = snapshot.seats.length;
   const remaining = Math.max(0, totalSeats - occupiedCount);
   const viewerTeam = (((state.viewerSeatId % 2) + 2) % 2) as TeamId;
+  const isTeamMode = totalSeats > 2;
+  const canManageBots = isTeamMode && !state.roomCompetitionContext;
+  const hostSeat = snapshot.seats.find((s) => s.isHost && !s.isBot);
+  const isViewerHost = hostSeat ? hostSeat.seatId === state.viewerSeatId : false;
+  const botCount = snapshot.seats.filter((s) => Boolean(s.isBot)).length;
+  const humanCount = occupiedCount - botCount;
   const canNativeShare = true;
 
-  const counterText =
-    remaining === 0
-      ? '¡Mesa completa! Repartiendo cartas…'
-      : remaining === 1
-        ? `${occupiedCount} de ${totalSeats} en la mesa · Falta 1 jugador`
-        : `${occupiedCount} de ${totalSeats} en la mesa · Faltan ${remaining} jugadores`;
+  const pickerState: OnlineRoomBotPickerUiState = state.roomBotPicker ?? {
+    quickDifficulty: 'dificil',
+    pickerSeatId: null,
+    pickerDifficulty: 'bot_default',
+    searchQuery: '',
+    filterDifficulty: 'all',
+  };
+
+  let counterText: string;
+  if (remaining === 0) {
+    if (botCount > 0) {
+      const playersLabel = humanCount === 1 ? '1 jugador' : `${humanCount} jugadores`;
+      const botsLabel = botCount === 1 ? '1 bot' : `${botCount} bots`;
+      counterText = `¡Mesa lista! · ${playersLabel} y ${botsLabel}`;
+    } else {
+      counterText = '¡Mesa completa! Repartiendo cartas…';
+    }
+  } else if (remaining === 1) {
+    counterText = `${occupiedCount} de ${totalSeats} en la mesa · Falta 1 jugador`;
+  } else {
+    counterText = `${occupiedCount} de ${totalSeats} en la mesa · Faltan ${remaining} jugadores`;
+  }
 
   const chairsHtml = Array.from({ length: totalSeats }, (_, seatId) => {
     const seat = snapshot.seats.find((s) => s.seatId === seatId);
     const isSelf = seatId === state.viewerSeatId;
-    const isTeamMode = totalSeats > 2;
     const seatTeam = (seatId % 2) as TeamId;
     const teamTag = isTeamMode
       ? seatTeam === viewerTeam
@@ -201,6 +370,18 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
       : '';
 
     if (!seat) {
+      const addBotBtnHtml =
+        canManageBots && isViewerHost
+          ? `
+            <button
+              type="button"
+              class="btn btn-secondary online-chair-mini-btn"
+              data-testid="online-seat-add-bot-${seatId}"
+              data-open-bot-picker="${seatId}"
+              ${state.isBusy ? 'disabled' : ''}
+            >+ Elegir bot</button>
+          `
+          : '';
       return `
         <div class="online-chair-card is-empty ${teamClass}" data-testid="online-seat-${seatId}">
           <div class="online-chair-top">
@@ -208,6 +389,56 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
             <span class="online-chair-num">#${seatId + 1}</span>
           </div>
           <span class="online-chair-name is-waiting">Esperando jugador…</span>
+          ${addBotBtnHtml}
+        </div>
+      `;
+    }
+
+    if (seat.isBot) {
+      const seatDiff: RoomBotDifficulty = seat.botDifficulty ?? 'normal';
+      const hostBotControlsHtml =
+        canManageBots && isViewerHost
+          ? `
+            <div class="online-chair-bot-controls">
+              <select
+                class="comp-select-input online-chair-select"
+                data-testid="online-seat-bot-diff-${seatId}"
+                data-seat-bot-diff="${seatId}"
+                data-seat-bot-id="${escapeHtml(seat.botId ?? '')}"
+                aria-label="Dificultad de ${escapeHtml(seat.displayName)}"
+                ${state.isBusy ? 'disabled' : ''}
+              >
+                ${renderDifficultySelectOptions(seatDiff)}
+              </select>
+              <div class="online-chair-bot-actions">
+                <button
+                  type="button"
+                  class="btn btn-secondary online-chair-mini-btn"
+                  data-testid="online-seat-change-bot-${seatId}"
+                  data-open-bot-picker="${seatId}"
+                  ${state.isBusy ? 'disabled' : ''}
+                >Cambiar bot</button>
+                <button
+                  type="button"
+                  class="btn btn-danger online-chair-remove-btn"
+                  data-testid="online-seat-remove-bot-${seatId}"
+                  data-remove-seat-bot="${seatId}"
+                  aria-label="Quitar bot de silla ${seatId + 1}"
+                  ${state.isBusy ? 'disabled' : ''}
+                >✕</button>
+              </div>
+            </div>
+          `
+          : '';
+      return `
+        <div class="online-chair-card is-occupied is-bot ${teamClass}" data-testid="online-seat-${seatId}">
+          <div class="online-chair-top">
+            <span class="online-chair-team">${teamTag}</span>
+            <span class="online-chair-num">#${seatId + 1}</span>
+          </div>
+          <strong class="online-chair-name">${escapeHtml(seat.displayName)}</strong>
+          <div class="online-chair-badges">${renderRoomDifficultyBadge(seatDiff)}</div>
+          ${hostBotControlsHtml}
         </div>
       `;
     }
@@ -230,6 +461,150 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
       </div>
     `;
   }).join('');
+
+  const waitingBotsToolbarHtml =
+    canManageBots && isViewerHost
+      ? `
+        <div class="online-bots-toolbar" data-testid="online-waiting-bots-toolbar">
+          <label class="sr-only" for="online-waiting-quick-diff">Dificultad para bots</label>
+          <select
+            id="online-waiting-quick-diff"
+            class="comp-select-input online-bots-quick-diff"
+            data-testid="online-waiting-quick-diff"
+            aria-label="Dificultad para completar con bots"
+            ${state.isBusy ? 'disabled' : ''}
+          >
+            ${renderDifficultySelectOptions(pickerState.quickDifficulty)}
+          </select>
+          <button
+            type="button"
+            class="btn btn-secondary comp-quick-btn"
+            data-testid="online-fill-bots-btn"
+            ${state.isBusy || remaining === 0 ? 'disabled' : ''}
+          >
+            Completar libres (${remaining})
+          </button>
+          ${
+            botCount > 0
+              ? `<button type="button" class="btn btn-secondary comp-quick-btn" data-testid="online-clear-bots-btn" ${state.isBusy ? 'disabled' : ''}>Quitar bots</button>`
+              : ''
+          }
+        </div>
+      `
+      : '';
+
+  const pickerTargetSeat =
+    pickerState.pickerSeatId !== null
+      ? snapshot.seats.find((s) => s.seatId === pickerState.pickerSeatId) ?? null
+      : null;
+  const canShowPicker =
+    canManageBots &&
+    isViewerHost &&
+    pickerState.pickerSeatId !== null &&
+    pickerState.pickerSeatId >= 0 &&
+    pickerState.pickerSeatId < totalSeats &&
+    (!pickerTargetSeat || Boolean(pickerTargetSeat.isBot));
+
+  let seatPickerHtml = '';
+  if (canShowPicker && pickerState.pickerSeatId !== null) {
+    const targetSeatId = pickerState.pickerSeatId;
+    const targetTeam = (((targetSeatId % 2) + 2) % 2) as TeamId;
+    const targetTeamTag = targetTeam === viewerTeam ? 'Nosotros' : 'Ellos';
+    const filterPills = [
+      `<button type="button" class="seg-btn comp-filter-pill ${pickerState.filterDifficulty === 'all' ? 'is-selected' : ''}" data-picker-filter="all">Todos</button>`,
+      ...ROOM_BOT_DIFFICULTIES.map(
+        (d) =>
+          `<button type="button" class="seg-btn comp-filter-pill ${pickerState.filterDifficulty === d ? 'is-selected' : ''}" data-picker-filter="${d}">${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[d])}</button>`,
+      ),
+    ].join('');
+
+    const pickerDiffOptions = [
+      `<option value="bot_default" ${pickerState.pickerDifficulty === 'bot_default' ? 'selected' : ''}>Nivel propio del bot</option>`,
+      ...ROOM_BOT_DIFFICULTIES.map(
+        (d) =>
+          `<option value="${d}" ${pickerState.pickerDifficulty === d ? 'selected' : ''}>Forzar: ${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[d])}</option>`,
+      ),
+    ].join('');
+
+    seatPickerHtml = `
+      <section class="comp-bot-picker online-seat-bot-picker" data-testid="online-seat-bot-picker">
+        <div class="comp-picker-head">
+          <strong class="comp-picker-count">
+            Bot para ${targetTeamTag} · Silla #${targetSeatId + 1}
+          </strong>
+          <button type="button" class="comp-link-btn" data-testid="online-close-bot-picker-btn" ${state.isBusy ? 'disabled' : ''}>
+            Cerrar
+          </button>
+        </div>
+
+        <div class="online-picker-controls">
+          <select
+            class="comp-select-input"
+            data-testid="online-picker-diff"
+            aria-label="Dificultad al elegir bot"
+            ${state.isBusy ? 'disabled' : ''}
+          >
+            ${pickerDiffOptions}
+          </select>
+          <button
+            type="button"
+            class="btn btn-secondary comp-quick-btn"
+            data-testid="online-picker-random-bot-btn"
+            data-pick-random-seat="${targetSeatId}"
+            ${state.isBusy ? 'disabled' : ''}
+          >
+            Bot aleatorio
+          </button>
+        </div>
+
+        <div class="comp-search-wrap">
+          <input
+            type="search"
+            class="online-text-input comp-bot-search-input"
+            data-testid="online-picker-search"
+            value="${escapeHtml(pickerState.searchQuery)}"
+            placeholder="Buscar entre los 63 bots…"
+            aria-label="Buscar bot por nombre"
+            ${state.isBusy ? 'disabled' : ''}
+          />
+        </div>
+
+        <div class="comp-filter-row" role="group" aria-label="Filtrar bots por dificultad">
+          ${filterPills}
+        </div>
+
+        <div class="comp-bot-catalog-list" data-testid="online-picker-catalog-list">
+          ${renderPickerCatalogRows({
+            snapshot,
+            targetSeatId,
+            pickerDifficulty: pickerState.pickerDifficulty,
+            filterDifficulty: pickerState.filterDifficulty,
+            searchQuery: pickerState.searchQuery,
+            isBusy: state.isBusy,
+          })}
+        </div>
+      </section>
+    `;
+  }
+
+  const guestReadyNoticeHtml =
+    canManageBots && !isViewerHost && remaining === 0 && botCount > 0
+      ? `<p class="online-rules-note" data-testid="online-guest-waiting-host-note" role="status">Mesa lista · Esperando que el anfitrión inicie la partida…</p>`
+      : '';
+
+  const startMatchBtnHtml =
+    canManageBots && isViewerHost && remaining === 0 && botCount > 0
+      ? `
+        <button
+          type="button"
+          class="btn btn-cta online-start-match-btn"
+          data-testid="online-start-match-btn"
+          ${state.isBusy ? 'disabled' : ''}
+        >
+          ${state.isBusy ? escapeHtml(state.busyLabel ?? 'Iniciando partida…') : 'Iniciar partida'}
+        </button>
+      `
+      : '';
 
   const compBadgeHtml = state.roomCompetitionContext
     ? `<div class="comp-room-context-badge" data-testid="online-room-competition-badge">${state.roomCompetitionContext.kind === 'tournament' ? 'Torneo' : 'Liga'} · ${escapeHtml(state.roomCompetitionContext.name)}</div>`
@@ -272,15 +647,22 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
         ${escapeHtml(counterText)}
       </div>
 
+      ${waitingBotsToolbarHtml}
+
       <div class="online-seats-grid is-count-${totalSeats}" data-testid="online-seats-grid">
         ${chairsHtml}
       </div>
+
+      ${seatPickerHtml}
+      ${guestReadyNoticeHtml}
 
       ${
         state.errorMessage
           ? `<p class="online-error-banner" data-testid="online-error-banner" role="alert">${escapeHtml(state.errorMessage)}</p>`
           : ''
       }
+
+      ${startMatchBtnHtml}
 
       <button
         type="button"
@@ -291,6 +673,135 @@ function renderWaitingRoomBody(state: OnlineLobbyUiState, snapshot: RoomLobbySna
         ${state.isBusy ? escapeHtml(state.busyLabel ?? 'Saliendo…') : 'Salir de la sala'}
       </button>
     </section>
+  `;
+}
+
+function renderCreateInitialBotsSection(state: OnlineLobbyUiState): string {
+  const { playerCount } = state.createConfig;
+  if (playerCount <= 2) {
+    return '';
+  }
+
+  const initialBots = state.createInitialBots ?? [];
+  const quickDiff = state.createQuickBotDifficulty ?? 'dificil';
+  const assignedBySeat = new Map<number, RoomInitialBotSeat>();
+  const usedBotIdsBySeat = new Map<number, string>();
+  for (const b of initialBots) {
+    assignedBySeat.set(b.seatId, b);
+    if (b.botId) {
+      usedBotIdsBySeat.set(b.seatId, b.botId);
+    }
+  }
+
+  const seatRowsHtml = Array.from({ length: playerCount - 1 }, (_, idx) => {
+    const seatId = (idx + 1) as SeatId;
+    const isNosotros = seatId % 2 === 0;
+    const teamTag = isNosotros ? 'Nosotros' : 'Ellos';
+    const assigned = assignedBySeat.get(seatId);
+
+    if (!assigned) {
+      return `
+        <div class="online-draft-seat-row is-free" data-testid="online-draft-seat-${seatId}">
+          <div class="online-draft-seat-meta">
+            <span class="online-chair-team">#${seatId + 1} · ${teamTag}</span>
+            <span class="online-draft-free-label">Libre (amigo o elegir en sala)</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-secondary online-chair-mini-btn"
+            data-testid="online-draft-add-bot-${seatId}"
+            data-draft-add-bot="${seatId}"
+            ${state.isBusy ? 'disabled' : ''}
+          >+ Bot</button>
+        </div>
+      `;
+    }
+
+    const botOptionsHtml = [
+      `<option value="__auto__" ${!assigned.botId ? 'selected' : ''}>Bot aleatorio (${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[assigned.difficulty])})</option>`,
+      ...ONLINE_BOT_CATALOG.map((bot) => {
+        const usedByOther = Array.from(usedBotIdsBySeat.entries()).some(
+          ([otherSeat, otherBotId]) => otherSeat !== seatId && otherBotId === bot.id,
+        );
+        return `<option value="${bot.id}" ${assigned.botId === bot.id ? 'selected' : ''} ${usedByOther ? 'disabled' : ''}>${escapeHtml(bot.name)} (${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[bot.difficulty])})</option>`;
+      }),
+    ].join('');
+
+    return `
+      <div class="online-draft-seat-row is-bot" data-testid="online-draft-seat-${seatId}">
+        <div class="online-draft-seat-meta">
+          <span class="online-chair-team">#${seatId + 1} · ${teamTag}</span>
+          <button
+            type="button"
+            class="btn btn-danger online-chair-remove-btn"
+            data-testid="online-draft-remove-bot-${seatId}"
+            data-draft-remove-bot="${seatId}"
+            aria-label="Liberar silla ${seatId + 1}"
+            ${state.isBusy ? 'disabled' : ''}
+          >✕</button>
+        </div>
+        <div class="online-draft-seat-controls">
+          <select
+            class="comp-select-input"
+            data-testid="online-draft-bot-id-${seatId}"
+            data-draft-bot-id="${seatId}"
+            aria-label="Bot para silla ${seatId + 1}"
+            ${state.isBusy ? 'disabled' : ''}
+          >
+            ${botOptionsHtml}
+          </select>
+          <select
+            class="comp-select-input"
+            data-testid="online-draft-bot-diff-${seatId}"
+            data-draft-bot-diff="${seatId}"
+            aria-label="Dificultad del bot en silla ${seatId + 1}"
+            ${state.isBusy ? 'disabled' : ''}
+          >
+            ${renderDifficultySelectOptions(assigned.difficulty)}
+          </select>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <fieldset class="setup-field quick-section online-create-bots-section" data-testid="online-create-bots-section">
+      <legend>Bots en la mesa (opcional)</legend>
+      <span class="field-hint">Dejá sillas libres para amigos o preasigná bots y su dificultad (también podés editarlos en la sala de espera).</span>
+      <div class="online-bots-toolbar">
+        <select
+          id="online-create-quick-diff"
+          class="comp-select-input online-bots-quick-diff"
+          data-testid="online-create-quick-diff"
+          aria-label="Dificultad rápida para bots"
+          ${state.isBusy ? 'disabled' : ''}
+        >
+          ${renderDifficultySelectOptions(quickDiff)}
+        </select>
+        <button
+          type="button"
+          class="btn btn-secondary comp-quick-btn"
+          data-testid="online-create-fill-rivals-btn"
+          ${state.isBusy ? 'disabled' : ''}
+        >
+          Rellenar rivales (Ellos)
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary comp-quick-btn"
+          data-testid="online-create-fill-all-btn"
+          ${state.isBusy ? 'disabled' : ''}
+        >
+          Rellenar todas
+        </button>
+        ${
+          initialBots.length > 0
+            ? `<button type="button" class="comp-link-btn" data-testid="online-create-clear-bots-btn" ${state.isBusy ? 'disabled' : ''}>Limpiar</button>`
+            : ''
+        }
+      </div>
+      <div class="online-draft-bots-list">${seatRowsHtml}</div>
+    </fieldset>
   `;
 }
 
@@ -332,6 +843,8 @@ function renderCreateTabBody(state: OnlineLobbyUiState): string {
         florOff: 'online-flor-off',
         florOn: 'online-flor-on',
       })}
+
+      ${renderCreateInitialBotsSection(state)}
 
       <p class="online-rules-note">
         En salas online de equipos, responde siempre el Pie activo de cada mano.
@@ -588,6 +1101,119 @@ export function renderOnlineLobbyView(
       });
     });
 
+    container.querySelector('[data-testid="online-waiting-quick-diff"]')?.addEventListener('change', (e) => {
+      const sel = e.currentTarget as HTMLSelectElement;
+      callbacks.onChangeWaitingQuickBotDifficulty?.(sel.value as RoomBotDifficulty);
+    });
+
+    container.querySelector('[data-testid="online-fill-bots-btn"]')?.addEventListener('click', () => {
+      const sel = container.querySelector<HTMLSelectElement>('[data-testid="online-waiting-quick-diff"]');
+      const diff = (sel?.value as RoomBotDifficulty | undefined) ?? state.roomBotPicker?.quickDifficulty ?? 'dificil';
+      callbacks.onFillWaitingBots?.(diff);
+    });
+
+    container.querySelector('[data-testid="online-clear-bots-btn"]')?.addEventListener('click', () => {
+      callbacks.onClearWaitingBots?.();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-open-bot-picker]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seatId = Number(btn.dataset.openBotPicker);
+        if (Number.isInteger(seatId)) {
+          callbacks.onOpenSeatBotPicker?.(seatId as SeatId);
+        }
+      });
+    });
+
+    container.querySelectorAll<HTMLSelectElement>('[data-seat-bot-diff]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const seatId = Number(sel.dataset.seatBotDiff);
+        const botId = sel.dataset.seatBotId?.trim() || undefined;
+        if (Number.isInteger(seatId)) {
+          callbacks.onAssignSeatBot?.(seatId as SeatId, sel.value as RoomBotDifficulty, botId);
+        }
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-remove-seat-bot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seatId = Number(btn.dataset.removeSeatBot);
+        if (Number.isInteger(seatId)) {
+          callbacks.onRemoveSeatBot?.(seatId as SeatId);
+        }
+      });
+    });
+
+    container.querySelector('[data-testid="online-close-bot-picker-btn"]')?.addEventListener('click', () => {
+      callbacks.onOpenSeatBotPicker?.(null);
+    });
+
+    container.querySelector('[data-testid="online-picker-diff"]')?.addEventListener('change', (e) => {
+      const sel = e.currentTarget as HTMLSelectElement;
+      callbacks.onChangeSeatPickerFilter?.({
+        pickerDifficulty: sel.value as RoomBotDifficulty | 'bot_default',
+      });
+    });
+
+    container.querySelector('[data-testid="online-picker-random-bot-btn"]')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      const seatId = Number(btn.dataset.pickRandomSeat);
+      const pickerDiff = state.roomBotPicker?.pickerDifficulty ?? 'bot_default';
+      const resolvedDiff: RoomBotDifficulty =
+        pickerDiff === 'bot_default'
+          ? state.roomBotPicker?.quickDifficulty ?? 'dificil'
+          : pickerDiff;
+      if (Number.isInteger(seatId)) {
+        callbacks.onAssignSeatBot?.(seatId as SeatId, resolvedDiff);
+      }
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-picker-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const f = btn.dataset.pickerFilter as 'all' | RoomBotDifficulty | undefined;
+        if (f) {
+          callbacks.onChangeSeatPickerFilter?.({ filterDifficulty: f });
+        }
+      });
+    });
+
+    const wirePickerRows = (): void => {
+      container.querySelectorAll<HTMLButtonElement>('[data-pick-seat-bot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const botId = btn.dataset.pickSeatBot;
+          const seatId = Number(btn.dataset.pickSeatId);
+          const diff = btn.dataset.pickBotDiff as RoomBotDifficulty | undefined;
+          if (botId && Number.isInteger(seatId) && diff) {
+            callbacks.onAssignSeatBot?.(seatId as SeatId, diff, botId);
+          }
+        });
+      });
+    };
+    wirePickerRows();
+
+    const pickerSearchInput = container.querySelector<HTMLInputElement>('[data-testid="online-picker-search"]');
+    pickerSearchInput?.addEventListener('input', () => {
+      const q = pickerSearchInput.value;
+      callbacks.onChangeSeatPickerFilter?.({ searchQuery: q });
+      const targetSeatId = state.roomBotPicker?.pickerSeatId;
+      const listEl = container.querySelector<HTMLElement>('[data-testid="online-picker-catalog-list"]');
+      if (listEl && targetSeatId !== null && targetSeatId !== undefined) {
+        listEl.innerHTML = renderPickerCatalogRows({
+          snapshot: waitingSnapshot,
+          targetSeatId,
+          pickerDifficulty: state.roomBotPicker?.pickerDifficulty ?? 'bot_default',
+          filterDifficulty: state.roomBotPicker?.filterDifficulty ?? 'all',
+          searchQuery: q,
+          isBusy: state.isBusy,
+        });
+        wirePickerRows();
+      }
+    });
+
+    container.querySelector('[data-testid="online-start-match-btn"]')?.addEventListener('click', () => {
+      callbacks.onStartRoomMatch?.();
+    });
+
     container
       .querySelector('[data-testid="online-leave-lobby-btn"]')
       ?.addEventListener('click', () => {
@@ -638,6 +1264,87 @@ export function renderOnlineLobbyView(
         florOn: 'online-flor-on',
       },
     );
+
+    const createQuickDiff = state.createQuickBotDifficulty ?? 'dificil';
+    const currentInitialBots = state.createInitialBots ?? [];
+
+    container.querySelector('[data-testid="online-create-quick-diff"]')?.addEventListener('change', (e) => {
+      const sel = e.currentTarget as HTMLSelectElement;
+      callbacks.onChangeCreateQuickBotDifficulty?.(sel.value as RoomBotDifficulty);
+    });
+
+    container.querySelector('[data-testid="online-create-fill-rivals-btn"]')?.addEventListener('click', () => {
+      const sel = container.querySelector<HTMLSelectElement>('[data-testid="online-create-quick-diff"]');
+      const diff = (sel?.value as RoomBotDifficulty | undefined) ?? createQuickDiff;
+      callbacks.onFillInitialBots?.('rivals', diff);
+    });
+
+    container.querySelector('[data-testid="online-create-fill-all-btn"]')?.addEventListener('click', () => {
+      const sel = container.querySelector<HTMLSelectElement>('[data-testid="online-create-quick-diff"]');
+      const diff = (sel?.value as RoomBotDifficulty | undefined) ?? createQuickDiff;
+      callbacks.onFillInitialBots?.('all', diff);
+    });
+
+    container.querySelector('[data-testid="online-create-clear-bots-btn"]')?.addEventListener('click', () => {
+      callbacks.onClearInitialBots?.();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-draft-add-bot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seatId = Number(btn.dataset.draftAddBot);
+        if (!Number.isInteger(seatId)) return;
+        const usedIds = new Set(currentInitialBots.map((b) => b.botId).filter(Boolean));
+        const candidate =
+          ONLINE_BOT_CATALOG.find((b) => b.difficulty === createQuickDiff && !usedIds.has(b.id)) ??
+          ONLINE_BOT_CATALOG.find((b) => !usedIds.has(b.id)) ??
+          ONLINE_BOT_CATALOG[0];
+        callbacks.onSetInitialBotSeat?.(seatId as SeatId, {
+          difficulty: createQuickDiff,
+          ...(candidate ? { botId: candidate.id } : {}),
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-draft-remove-bot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seatId = Number(btn.dataset.draftRemoveBot);
+        if (Number.isInteger(seatId)) {
+          callbacks.onSetInitialBotSeat?.(seatId as SeatId, null);
+        }
+      });
+    });
+
+    container.querySelectorAll<HTMLSelectElement>('[data-draft-bot-id]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const seatId = Number(sel.dataset.draftBotId);
+        if (!Number.isInteger(seatId)) return;
+        const val = sel.value;
+        const existing = currentInitialBots.find((b) => b.seatId === seatId);
+        if (val === '__auto__') {
+          callbacks.onSetInitialBotSeat?.(seatId as SeatId, {
+            difficulty: existing?.difficulty ?? createQuickDiff,
+          });
+          return;
+        }
+        const preset = getOnlineBotById(val);
+        callbacks.onSetInitialBotSeat?.(seatId as SeatId, {
+          difficulty: preset?.difficulty ?? existing?.difficulty ?? createQuickDiff,
+          botId: val,
+        });
+      });
+    });
+
+    container.querySelectorAll<HTMLSelectElement>('[data-draft-bot-diff]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const seatId = Number(sel.dataset.draftBotDiff);
+        if (!Number.isInteger(seatId)) return;
+        const existing = currentInitialBots.find((b) => b.seatId === seatId);
+        callbacks.onSetInitialBotSeat?.(seatId as SeatId, {
+          difficulty: sel.value as RoomBotDifficulty,
+          ...(existing?.botId ? { botId: existing.botId } : {}),
+        });
+      });
+    });
 
     container
       .querySelector('[data-testid="online-create-submit-btn"]')

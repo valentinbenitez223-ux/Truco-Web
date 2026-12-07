@@ -15,6 +15,7 @@ import {
   applyAction,
   createMatch,
   DEFAULT_RULES_CONFIG,
+  DomainEvent,
   getLegalActions,
   IllegalActionError,
   MatchState,
@@ -26,12 +27,19 @@ import {
   TransitionResult,
 } from './engine/index.ts';
 import {
+  getOnlineBotById,
+  ONLINE_BOT_CATALOG,
+  type OnlineBotPreset,
+} from './engine/competition-protocol.ts';
+import {
   DISPLAY_NAME_MAX_LENGTH,
   isRoomTeamSignalId,
   MAX_SIGNALS_PER_SEAT_PER_HAND,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   ROOM_ERROR_HTTP_STATUS,
+  RoomBotDifficulty,
+  RoomBotPersonality,
   RoomConfig,
   RoomErrorCode,
   RoomErrorPayload,
@@ -41,6 +49,15 @@ import {
   RoomStatus,
   RoomTeamSignal,
 } from './engine/protocol.ts';
+import { createAiAgent } from './ai/agent.ts';
+import { computePartnerInitialSignals } from './ai/public-meta.ts';
+import {
+  toPublicAiEvents,
+  type DifficultyId,
+  type PersonalityId,
+  type PublicAiEvent,
+  type TeamSignalId,
+} from './ai/types.ts';
 import type { RoomRow, RoomSeatRow, RoomSeatViewRow, SeatViewWrite } from './room-store.ts';
 
 export type RandomBytes = (length: number) => Uint8Array;
@@ -168,6 +185,66 @@ export function pickSeat(
   return free[0] ?? null;
 }
 
+export function botSyntheticUserId(seatId: SeatId): string {
+  return `00000000-0000-4000-8000-${String(seatId).padStart(12, '0')}`;
+}
+
+export interface ResolvedRoomBot {
+  readonly botId: string;
+  readonly displayName: string;
+  readonly difficulty: RoomBotDifficulty;
+  readonly personality: RoomBotPersonality;
+}
+
+export function resolveBotForSeat(
+  difficulty: RoomBotDifficulty,
+  requestedBotId: string | undefined,
+  existingSeats: readonly Pick<RoomSeatRow, 'seat_id' | 'is_bot' | 'bot_id'>[],
+  targetSeatId: SeatId,
+  randomBytes: RandomBytes,
+): ResolvedRoomBot {
+  const usedBotIds = new Set<string>();
+  for (const s of existingSeats) {
+    if (s.seat_id !== targetSeatId && s.is_bot && s.bot_id) {
+      usedBotIds.add(s.bot_id);
+    }
+  }
+
+  let preset: OnlineBotPreset | null = null;
+  if (requestedBotId !== undefined && requestedBotId !== '') {
+    preset = getOnlineBotById(requestedBotId);
+    if (!preset) {
+      throw new RoomServiceError('INVALID_REQUEST', 'El bot seleccionado no existe');
+    }
+    if (usedBotIds.has(preset.id)) {
+      throw new RoomServiceError(
+        'INVALID_REQUEST',
+        'Ese bot ya está asignado en otra silla de esta mesa',
+      );
+    }
+  } else {
+    const sameDiffPool = ONLINE_BOT_CATALOG.filter(
+      (b) => b.difficulty === difficulty && !usedBotIds.has(b.id),
+    );
+    const freePool = ONLINE_BOT_CATALOG.filter((b) => !usedBotIds.has(b.id));
+    const pool =
+      sameDiffPool.length > 0
+        ? sameDiffPool
+        : freePool.length > 0
+          ? freePool
+          : ONLINE_BOT_CATALOG;
+    const rand = seedFromRandomBytes(randomBytes);
+    preset = pool[rand % pool.length] ?? ONLINE_BOT_CATALOG[0]!;
+  }
+
+  return {
+    botId: preset.id,
+    displayName: sanitizeDisplayName(preset.name, `Bot ${targetSeatId + 1}`),
+    difficulty,
+    personality: preset.personality as RoomBotPersonality,
+  };
+}
+
 export function toLobbySnapshot(room: RoomRow, seats: readonly RoomSeatRow[]): RoomLobbySnapshot {
   return {
     roomId: room.id,
@@ -178,13 +255,24 @@ export function toLobbySnapshot(room: RoomRow, seats: readonly RoomSeatRow[]): R
     seats: seats
       .slice()
       .sort((a, b) => a.seat_id - b.seat_id)
-      .map((seat) => ({
-        seatId: seat.seat_id,
-        teamId: teamOfSeat(seat.seat_id),
-        displayName: seat.display_name,
-        connected: seat.connected,
-        isHost: seat.user_id === room.host_user_id,
-      })),
+      .map((seat) => {
+        const isBot = Boolean(seat.is_bot);
+        return {
+          seatId: seat.seat_id,
+          teamId: teamOfSeat(seat.seat_id),
+          displayName: seat.display_name,
+          connected: isBot ? true : seat.connected,
+          isHost: !isBot && seat.user_id === room.host_user_id,
+          ...(isBot
+            ? {
+                isBot: true,
+                botId: seat.bot_id ?? null,
+                botDifficulty: seat.bot_difficulty ?? null,
+                botPersonality: seat.bot_personality ?? null,
+              }
+            : {}),
+        };
+      }),
   };
 }
 
@@ -210,11 +298,184 @@ export function projectEventsForSeat(events: readonly RoomEvent[]): RoomEvent[] 
   return toPlainJson(events.slice());
 }
 
+export type TeamSignalsByTeam = Partial<Record<TeamId, readonly RoomTeamSignal[]>>;
+
+/**
+ * Generates initial honest team signals strictly from each bot seat's own
+ * `toPlayerObservation` hand (Zero-Cheating) in 2v2 and 3v3 normal hands.
+ */
+export function buildInitialBotTeamSignalsForHand(
+  state: MatchState,
+  seats: readonly RoomSeatRow[],
+  sentAt: string,
+  seedBase: number,
+): TeamSignalsByTeam {
+  if (
+    state.config.playerCount <= 2 ||
+    state.handMode === 'PICA_PICA' ||
+    state.phase === 'MATCH_OVER' ||
+    state.phase === 'HAND_OVER'
+  ) {
+    return {};
+  }
+  const team0: RoomTeamSignal[] = [];
+  const team1: RoomTeamSignal[] = [];
+  for (let seatId = 0; seatId < state.config.playerCount; seatId += 1) {
+    const seat = seats.find((s) => s.seat_id === seatId);
+    if (!seat || !seat.is_bot) {
+      continue;
+    }
+    const obs = toPlayerObservation(state, seatId);
+    const botSeed =
+      ((seedBase >>> 0) ^
+        Math.imul(state.handNumber, 0x9e3779b1) ^
+        Math.imul(seatId, 0x85ebca6b)) >>>
+      0;
+    const signals = computePartnerInitialSignals(obs.myHand, state.config, botSeed);
+    const team = teamOfSeat(seatId);
+    const bucket = team === 0 ? team0 : team1;
+    for (const sig of signals) {
+      bucket.push({
+        seatId,
+        teamId: team,
+        signal: sig,
+        handNumber: state.handNumber,
+        sentAt,
+      });
+    }
+  }
+  const out: Partial<Record<TeamId, readonly RoomTeamSignal[]>> = {};
+  if (team0.length > 0) {
+    out[0] = team0;
+  }
+  if (team1.length > 0) {
+    out[1] = team1;
+  }
+  return out;
+}
+
+export interface AdvanceBotTurnsResult {
+  readonly state: MatchState;
+  readonly events: readonly DomainEvent[];
+  readonly stepsTaken: number;
+}
+
+/**
+ * Advances all consecutive turns belonging to bot seats using Zero-Cheating
+ * `PlayerObservation` projections until a human seat acts, `HAND_OVER`, or `MATCH_OVER`.
+ */
+export function advanceBotTurns(
+  initialState: MatchState,
+  initialEvents: readonly DomainEvent[],
+  seats: readonly RoomSeatRow[],
+  seedBase: number,
+  teamSignalsByTeam: TeamSignalsByTeam = {},
+  options: {
+    readonly maxSteps?: number;
+    readonly deadlineMs?: number;
+  } = {},
+): AdvanceBotTurnsResult {
+  const maxSteps = options.maxSteps ?? 64;
+  const deadlineMs = options.deadlineMs ?? 25;
+  const seatBySeatId = new Map<number, RoomSeatRow>();
+  for (const s of seats) {
+    seatBySeatId.set(s.seat_id, s);
+  }
+
+  let curState = initialState;
+  const accumulatedEvents: DomainEvent[] = initialEvents.slice();
+  const hasHandStarted = initialEvents.some(
+    (e) => e.type === 'HAND_STARTED' && e.handNumber === curState.handNumber,
+  );
+  const publicEvents: PublicAiEvent[] = [
+    ...(hasHandStarted
+      ? []
+      : [
+          {
+            type: 'HAND_STARTED' as const,
+            handNumber: curState.handNumber,
+            manoSeatId: curState.manoSeatId,
+          },
+        ]),
+    ...toPublicAiEvents(initialEvents),
+  ];
+  let stepsTaken = 0;
+
+  while (
+    stepsTaken < maxSteps &&
+    curState.phase !== 'HAND_OVER' &&
+    curState.phase !== 'MATCH_OVER'
+  ) {
+    const legal = getLegalActions(curState);
+    if (legal.length === 0) {
+      break;
+    }
+    const firstLegal = legal[0]!;
+    if (!('seatId' in firstLegal)) {
+      break;
+    }
+    const actingSeatId = firstLegal.seatId;
+    const seatRow = seatBySeatId.get(actingSeatId);
+    if (!seatRow || !seatRow.is_bot) {
+      break;
+    }
+
+    const difficulty: DifficultyId = (seatRow.bot_difficulty ?? 'normal') as DifficultyId;
+    const personality: PersonalityId = (seatRow.bot_personality ?? 'equilibrado') as PersonalityId;
+    const botObs = toPlayerObservation(curState, actingSeatId);
+    const myTeam = teamOfSeat(actingSeatId);
+    const partnerSignals: TeamSignalId[] = (teamSignalsByTeam[myTeam] ?? [])
+      .filter(
+        (sig) =>
+          sig.handNumber === curState.handNumber &&
+          sig.seatId !== actingSeatId &&
+          isRoomTeamSignalId(sig.signal),
+      )
+      .map((sig) => sig.signal as TeamSignalId);
+
+    const agent = createAiAgent({ difficulty, personality });
+    const turnSeed =
+      ((seedBase >>> 0) ^
+        Math.imul(curState.handNumber + 1, 0x9e3779b1) ^
+        Math.imul(stepsTaken + 1, 0x85ebca6b) ^
+        actingSeatId) >>>
+      0;
+    const chosen = agent.decide(botObs, {
+      seed: turnSeed || 1,
+      matchHistoryEvents: publicEvents,
+      partnerSignals,
+      deadlineMs,
+    });
+
+    let stepResult: TransitionResult;
+    try {
+      stepResult = applyRoomAction(curState, actingSeatId, chosen);
+    } catch {
+      stepResult = applyRoomAction(curState, actingSeatId, firstLegal);
+    }
+
+    curState = stepResult.state;
+    accumulatedEvents.push(...stepResult.events);
+    const nextPublic = toPublicAiEvents(stepResult.events);
+    if (nextPublic.length > 0) {
+      publicEvents.push(...nextPublic);
+    }
+    stepsTaken += 1;
+  }
+
+  return {
+    state: curState,
+    events: accumulatedEvents,
+    stepsTaken,
+  };
+}
+
 /** Builds the `N` rows of `room_seat_views` for the current state. */
 export function buildSeatViews(
   state: MatchState,
   events: readonly RoomEvent[],
   seats: readonly Pick<RoomSeatRow, 'seat_id' | 'user_id'>[],
+  teamSignalsByTeam?: TeamSignalsByTeam,
 ): SeatViewWrite[] {
   const views: SeatViewWrite[] = [];
   for (let seatId = 0; seatId < state.config.playerCount; seatId += 1) {
@@ -222,11 +483,16 @@ export function buildSeatViews(
     if (!seat) {
       throw new RoomServiceError('INTERNAL_ERROR', `Seat ${seatId} has no owner`);
     }
+    const team = teamOfSeat(seatId);
+    const teamSignals = teamSignalsByTeam ? teamSignalsByTeam[team] : undefined;
     views.push({
       seat_id: seatId,
       user_id: seat.user_id,
       observation: projectObservation(state, seatId),
       last_events: projectEventsForSeat(events),
+      ...(teamSignalsByTeam !== undefined
+        ? { team_signals: toPlainJson((teamSignals ?? []).slice()) }
+        : {}),
     });
   }
   return views;

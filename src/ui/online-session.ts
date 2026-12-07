@@ -1,6 +1,7 @@
 import type { SeatId, TeamId } from '../engine/index.js';
 import {
   type CompetitionKind,
+  ONLINE_BOT_CATALOG,
   type OnlineBotMatchLaunchInfo,
   type OnlineCompetitionSnapshot,
   type OnlineCompetitionSummary,
@@ -8,7 +9,13 @@ import {
   pickAdditionalBotsForDifficulty,
   pickDefaultLeaguePresetBots,
 } from '../transport/competition-protocol.js';
-import type { RoomConfig, RoomLobbySnapshot } from '../transport/protocol.js';
+import type {
+  RoomBotDifficulty,
+  RoomBotsRequest,
+  RoomConfig,
+  RoomInitialBotSeat,
+  RoomLobbySnapshot,
+} from '../transport/protocol.js';
 import { SupabaseCompetitionClient } from '../transport/supabase-competition-client.js';
 import {
   type RoomAbandonedInfo,
@@ -161,10 +168,17 @@ export class OnlineSessionController {
     targetScore: 30,
     withFlor: false,
   };
+  private createInitialBots: RoomInitialBotSeat[] = [];
+  private createQuickBotDifficulty: RoomBotDifficulty = 'dificil';
   private joinCode = '';
   private preferredTeam: TeamId | null = null;
   private lobbySnapshot: RoomLobbySnapshot | null = null;
   private roomCode: string | null = null;
+  private waitingQuickBotDifficulty: RoomBotDifficulty = 'dificil';
+  private pickerSeatId: SeatId | null = null;
+  private pickerDifficulty: RoomBotDifficulty | 'bot_default' = 'bot_default';
+  private pickerSearchQuery = '';
+  private pickerFilterDifficulty: 'all' | RoomBotDifficulty = 'all';
   private busy = false;
   private busyLabel: string | null = null;
   private errorMessage: string | null = null;
@@ -462,10 +476,19 @@ export class OnlineSessionController {
       tab: this.tab,
       playerName: this.host.getPlayerName(),
       createConfig: this.createConfig,
+      createInitialBots: this.createInitialBots,
+      createQuickBotDifficulty: this.createQuickBotDifficulty,
       joinCode: this.joinCode,
       preferredTeam: this.preferredTeam,
       lobbySnapshot: this.lobbySnapshot,
       viewerSeatId: this.host.getViewerSeatId(),
+      roomBotPicker: {
+        quickDifficulty: this.waitingQuickBotDifficulty,
+        pickerSeatId: this.pickerSeatId,
+        pickerDifficulty: this.pickerDifficulty,
+        searchQuery: this.pickerSearchQuery,
+        filterDifficulty: this.pickerFilterDifficulty,
+      },
       isBusy: this.busy,
       busyLabel: this.busyLabel,
       errorMessage: this.errorMessage,
@@ -519,7 +542,32 @@ export class OnlineSessionController {
         this.host.onUpdatePlayerName(rawName);
       },
       onChangeCreateConfig: (patch) => {
-        this.createConfig = { ...this.createConfig, ...patch };
+        const nextConfig = { ...this.createConfig, ...patch };
+        this.createConfig = nextConfig;
+        if (nextConfig.playerCount <= 2) {
+          this.createInitialBots = [];
+        } else {
+          this.createInitialBots = this.createInitialBots.filter(
+            (b) => b.seatId >= 1 && b.seatId < nextConfig.playerCount,
+          );
+        }
+        this.errorMessage = null;
+        this.host.onRender();
+      },
+      onChangeCreateQuickBotDifficulty: (difficulty) => {
+        this.createQuickBotDifficulty = difficulty;
+        this.errorMessage = null;
+        this.host.onRender();
+      },
+      onSetInitialBotSeat: (seatId, selection) => {
+        this.handleSetInitialBotSeat(seatId, selection);
+      },
+      onFillInitialBots: (scope, difficulty) => {
+        this.createQuickBotDifficulty = difficulty;
+        this.handleFillInitialBots(scope, difficulty);
+      },
+      onClearInitialBots: () => {
+        this.createInitialBots = [];
         this.errorMessage = null;
         this.host.onRender();
       },
@@ -543,6 +591,83 @@ export class OnlineSessionController {
       },
       onLeaveRoom: () => {
         this.handleLeaveLobby();
+      },
+      onChangeWaitingQuickBotDifficulty: (difficulty) => {
+        this.waitingQuickBotDifficulty = difficulty;
+        this.host.onRender();
+      },
+      onFillWaitingBots: (difficulty) => {
+        this.waitingQuickBotDifficulty = difficulty;
+        const roomId = this.lobbySnapshot?.roomId ?? this.transport?.getRoomId();
+        if (!roomId) return;
+        void this.handleManageRoomBots(
+          { op: 'fill_bots', roomId, difficulty },
+          'Agregando bots…',
+        );
+      },
+      onClearWaitingBots: () => {
+        const roomId = this.lobbySnapshot?.roomId ?? this.transport?.getRoomId();
+        if (!roomId) return;
+        this.pickerSeatId = null;
+        void this.handleManageRoomBots(
+          { op: 'clear_bots', roomId },
+          'Quitando bots…',
+        );
+      },
+      onOpenSeatBotPicker: (seatId) => {
+        this.pickerSeatId = seatId;
+        this.pickerSearchQuery = '';
+        this.pickerFilterDifficulty = 'all';
+        if (seatId !== null) {
+          const existing = this.lobbySnapshot?.seats.find((s) => s.seatId === seatId);
+          this.pickerDifficulty = existing?.isBot && existing.botDifficulty ? existing.botDifficulty : 'bot_default';
+        }
+        this.errorMessage = null;
+        this.host.onRender();
+      },
+      onChangeSeatPickerFilter: (patch) => {
+        const onlySearch = Object.keys(patch).length === 1 && 'searchQuery' in patch;
+        if (patch.pickerDifficulty !== undefined) {
+          this.pickerDifficulty = patch.pickerDifficulty;
+        }
+        if (patch.searchQuery !== undefined) {
+          this.pickerSearchQuery = patch.searchQuery;
+        }
+        if (patch.filterDifficulty !== undefined) {
+          this.pickerFilterDifficulty = patch.filterDifficulty;
+        }
+        if (!onlySearch) {
+          this.host.onRender();
+        }
+      },
+      onAssignSeatBot: (seatId, difficulty, botId) => {
+        const roomId = this.lobbySnapshot?.roomId ?? this.transport?.getRoomId();
+        if (!roomId) return;
+        this.pickerSeatId = null;
+        void this.handleManageRoomBots(
+          { op: 'set_bot', roomId, seatId, difficulty, ...(botId ? { botId } : {}) },
+          'Configurando bot…',
+        );
+      },
+      onRemoveSeatBot: (seatId) => {
+        const roomId = this.lobbySnapshot?.roomId ?? this.transport?.getRoomId();
+        if (!roomId) return;
+        if (this.pickerSeatId === seatId) {
+          this.pickerSeatId = null;
+        }
+        void this.handleManageRoomBots(
+          { op: 'remove_bot', roomId, seatId },
+          'Quitando bot…',
+        );
+      },
+      onStartRoomMatch: () => {
+        const roomId = this.lobbySnapshot?.roomId ?? this.transport?.getRoomId();
+        if (!roomId) return;
+        this.pickerSeatId = null;
+        void this.handleManageRoomBots(
+          { op: 'start_match', roomId },
+          'Iniciando partida…',
+        );
       },
       onCopyFeedback: (message) => {
         this.setCopyFeedback(message);
@@ -822,6 +947,14 @@ export class OnlineSessionController {
     this.lobbyUnsubscribe = instance.subscribeLobby((snapshot) => {
       this.lobbySnapshot = snapshot;
       this.roomCode = snapshot?.code ?? instance.getRoomCode();
+      if (this.pickerSeatId !== null && snapshot) {
+        const occupiedByHuman = snapshot.seats.some(
+          (s) => s.seatId === this.pickerSeatId && !s.isBot,
+        );
+        if (occupiedByHuman) {
+          this.pickerSeatId = null;
+        }
+      }
       if (!this.host.isDisposed() && this.host.getScreen() === 'online') {
         this.host.onRender();
       }
@@ -857,6 +990,9 @@ export class OnlineSessionController {
     }
     this.lobbySnapshot = null;
     this.roomCode = null;
+    this.pickerSeatId = null;
+    this.pickerSearchQuery = '';
+    this.pickerFilterDifficulty = 'all';
     this.connectionStatus = 'idle';
     this.abandoned = null;
     this.submittingAction = false;
@@ -1464,11 +1600,112 @@ export class OnlineSessionController {
   // Classic Room Methods (Mesa)
   // -------------------------------------------------------------------------
 
+  private handleSetInitialBotSeat(
+    seatId: SeatId,
+    selection: { readonly difficulty: RoomBotDifficulty; readonly botId?: string } | null,
+  ): void {
+    if (this.createConfig.playerCount <= 2 || seatId < 1 || seatId >= this.createConfig.playerCount) {
+      return;
+    }
+    const filtered = this.createInitialBots.filter((b) => b.seatId !== seatId);
+    if (!selection) {
+      this.createInitialBots = filtered;
+    } else {
+      const sanitizedFiltered = selection.botId
+        ? filtered.filter((b) => b.botId !== selection.botId)
+        : filtered;
+      this.createInitialBots = [
+        ...sanitizedFiltered,
+        {
+          seatId,
+          difficulty: selection.difficulty,
+          ...(selection.botId ? { botId: selection.botId } : {}),
+        },
+      ].sort((a, b) => a.seatId - b.seatId);
+    }
+    this.errorMessage = null;
+    this.host.onRender();
+  }
+
+  private handleFillInitialBots(scope: 'rivals' | 'all', difficulty: RoomBotDifficulty): void {
+    const count = this.createConfig.playerCount;
+    if (count <= 2) {
+      return;
+    }
+    const next = this.createInitialBots.filter((b) => b.seatId >= 1 && b.seatId < count);
+    const bySeat = new Map<number, RoomInitialBotSeat>(next.map((b) => [b.seatId, b]));
+    const usedIds = new Set<string>(next.map((b) => b.botId).filter((id): id is string => Boolean(id)));
+
+    for (let seatId = 1; seatId < count; seatId += 1) {
+      if (scope === 'rivals' && seatId % 2 === 0) {
+        continue;
+      }
+      if (bySeat.has(seatId)) {
+        continue;
+      }
+      const pick =
+        ONLINE_BOT_CATALOG.find((b) => b.difficulty === difficulty && !usedIds.has(b.id)) ??
+        ONLINE_BOT_CATALOG.find((b) => !usedIds.has(b.id)) ??
+        ONLINE_BOT_CATALOG[0];
+      if (pick) {
+        usedIds.add(pick.id);
+      }
+      bySeat.set(seatId, {
+        seatId: seatId as SeatId,
+        difficulty,
+        ...(pick ? { botId: pick.id } : {}),
+      });
+    }
+    this.createInitialBots = Array.from(bySeat.values()).sort((a, b) => a.seatId - b.seatId);
+    this.errorMessage = null;
+    this.host.onRender();
+  }
+
+  private async handleManageRoomBots(
+    req: RoomBotsRequest,
+    busyLabel: string,
+  ): Promise<void> {
+    if (this.busy || !this.transport) {
+      return;
+    }
+    this.busy = true;
+    this.busyLabel = busyLabel;
+    this.errorMessage = null;
+    this.host.onRender();
+
+    try {
+      const res = await this.transport.manageBots(req);
+      if (this.host.isDisposed()) {
+        return;
+      }
+      if (!res.ok) {
+        this.errorMessage = res.error.message;
+        return;
+      }
+      this.lobbySnapshot = res.data.room;
+      this.roomCode = res.data.room.code;
+      this.errorMessage = null;
+    } catch {
+      if (!this.host.isDisposed()) {
+        this.errorMessage = 'No se pudo actualizar los bots de la mesa.';
+      }
+    } finally {
+      if (!this.host.isDisposed()) {
+        this.busy = false;
+        this.busyLabel = null;
+        if (this.host.getScreen() === 'online') {
+          this.host.onRender();
+        }
+      }
+    }
+  }
+
   private async handleCreateRoom(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.activeRoomCompetition = null;
+    this.pickerSeatId = null;
     this.busy = true;
     this.busyLabel = 'Creando sala…';
     this.errorMessage = null;
@@ -1476,9 +1713,14 @@ export class OnlineSessionController {
 
     try {
       const transport = this.ensureTransport();
+      const initialBots =
+        this.createConfig.playerCount > 2 && this.createInitialBots.length > 0
+          ? this.createInitialBots
+          : undefined;
       const res = await transport.createRoom({
         config: this.createConfig,
         displayName: this.host.getPlayerName(),
+        ...(initialBots ? { initialBots } : {}),
       });
       if (this.host.isDisposed()) {
         return;

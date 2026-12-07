@@ -6,6 +6,7 @@
   },
   "include": [
     "supabase/functions/_shared/engine/**/*.ts",
+    "supabase/functions/_shared/ai/**/*.ts",
     "supabase/functions/_shared/room-store.ts",
     "supabase/functions/_shared/room-logic.ts",
     "supabase/functions/_shared/room-service.ts",

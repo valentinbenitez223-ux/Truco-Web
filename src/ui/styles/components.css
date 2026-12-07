@@ -7931,6 +7931,155 @@
   min-height: 46px;
 }
 
+.online-start-match-btn {
+  width: 100%;
+  min-height: 48px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.online-bots-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.online-bots-quick-diff {
+  flex: 1 1 130px;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.online-chair-card.is-bot {
+  border-color: rgba(240, 195, 81, 0.44);
+  background: linear-gradient(180deg, rgba(22, 30, 22, 0.9) 0%, rgba(12, 16, 12, 0.94) 100%);
+}
+
+.online-chair-bot-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.online-chair-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 8px;
+  font-size: 16px;
+}
+
+.online-chair-bot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.online-chair-mini-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px;
+  font-size: 0.78rem;
+}
+
+.online-chair-remove-btn {
+  flex: 0 0 40px;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+}
+
+.online-seat-bot-picker {
+  margin-top: 4px;
+}
+
+.online-picker-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.online-picker-controls .comp-select-input {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.online-create-bots-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.online-draft-bots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.online-draft-seat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(226, 179, 78, 0.24);
+  background: rgba(12, 18, 15, 0.65);
+}
+
+.online-draft-seat-row.is-free {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-style: dashed;
+}
+
+.online-draft-seat-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.online-draft-seat-row.is-free .online-draft-seat-meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.online-draft-free-label {
+  font-size: 0.78rem;
+  color: rgba(235, 223, 198, 0.66);
+  font-style: italic;
+}
+
+.online-draft-seat-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(112px, 1fr);
+  gap: 8px;
+}
+
+.online-draft-seat-controls .comp-select-input {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 390px) {
+  .online-draft-seat-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Online table status pill & remote dispatch states */
 
 @keyframes onlineConnPulse {

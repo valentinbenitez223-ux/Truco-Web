@@ -9,6 +9,7 @@
  */
 import type { MatchState, SeatId, TeamId } from './engine/index.ts';
 import {
+  isRoomBotDifficulty,
   isTeamId,
   isUuid,
   MAX_TEAM_SIGNALS_KEPT,
@@ -16,15 +17,22 @@ import {
   parseAction,
   parseRoomConfig,
   RoomActionResponse,
+  RoomBotDifficulty,
+  RoomBotPersonality,
+  RoomBotsResponse,
   RoomCreateResponse,
   RoomJoinResponse,
   RoomLeaveResponse,
   RoomSignalResponse,
   RoomStatus,
+  RoomTeamSignal,
 } from './engine/protocol.ts';
 import {
+  advanceBotTurns,
   applyRoomAction,
+  botSyntheticUserId,
   buildAbandonEvents,
+  buildInitialBotTeamSignalsForHand,
   buildSeatViews,
   buildTeamSignal,
   defaultDisplayName,
@@ -32,16 +40,25 @@ import {
   generateRoomCode,
   pickSeat,
   RandomBytes,
+  resolveBotForSeat,
   roomStatusForState,
   RoomServiceError,
   sanitizeDisplayName,
   seedFromRandomBytes,
   signalRecipientSeats,
   startRoomMatch,
+  teamOfSeat,
+  TeamSignalsByTeam,
   toLobbySnapshot,
   toSeatViewPayload,
 } from './room-logic.ts';
-import type { RoomRow, RoomSeatRow, RoomStore } from './room-store.ts';
+import type {
+  RemoveRoomBotOutcome,
+  RoomRow,
+  RoomSeatRow,
+  RoomStore,
+  SetRoomBotOutcome,
+} from './room-store.ts';
 
 export interface RoomCompetitionSettlement {
   readonly competitionId: string;
@@ -90,6 +107,18 @@ function requireRoomId(req: Record<string, unknown>): string {
   return req.roomId.toLowerCase();
 }
 
+function requireSeatIdInRange(rawSeatId: unknown, playerCount: number): SeatId {
+  if (
+    typeof rawSeatId !== 'number' ||
+    !Number.isInteger(rawSeatId) ||
+    rawSeatId < 0 ||
+    rawSeatId >= playerCount
+  ) {
+    throw new RoomServiceError('INVALID_REQUEST', 'seatId inválido para esta mesa');
+  }
+  return rawSeatId as SeatId;
+}
+
 async function loadRoom(store: RoomStore, roomId: string): Promise<RoomRow> {
   const room = await store.findRoomById(roomId);
   if (!room) {
@@ -104,7 +133,7 @@ async function requireMembership(
   userId: string,
 ): Promise<{ readonly seats: readonly RoomSeatRow[]; readonly seat: RoomSeatRow }> {
   const seats = await store.listSeats(room.id);
-  const seat = seats.find((s) => s.user_id === userId);
+  const seat = seats.find((s) => s.user_id === userId && !s.is_bot);
   if (!seat) {
     throw new RoomServiceError('UNAUTHORIZED', 'No pertenecés a esta sala', { httpStatus: 403 });
   }
@@ -138,10 +167,62 @@ async function buildJoinResponse(
   };
 }
 
+async function loadCurrentSignalsByTeam(
+  store: RoomStore,
+  roomId: string,
+  seats: readonly RoomSeatRow[],
+): Promise<TeamSignalsByTeam> {
+  const team0Seat = seats.find((s) => teamOfSeat(s.seat_id) === 0);
+  const team1Seat = seats.find((s) => teamOfSeat(s.seat_id) === 1);
+  const [view0, view1] = await Promise.all([
+    team0Seat ? store.getSeatView(roomId, team0Seat.seat_id) : Promise.resolve(null),
+    team1Seat ? store.getSeatView(roomId, team1Seat.seat_id) : Promise.resolve(null),
+  ]);
+  const out: Partial<Record<TeamId, readonly RoomTeamSignal[]>> = {};
+  if (view0 && view0.team_signals.length > 0) {
+    out[0] = view0.team_signals;
+  }
+  if (view1 && view1.team_signals.length > 0) {
+    out[1] = view1.team_signals;
+  }
+  return out;
+}
+
+async function executeStartRoomMatch(
+  deps: RoomServiceDeps,
+  room: RoomRow,
+  seats: readonly RoomSeatRow[],
+): Promise<boolean> {
+  const seed = seedFromRandomBytes(deps.randomBytes);
+  const { state, events } = startRoomMatch(room.config, seed);
+  const hasBots = seats.some((s) => Boolean(s.is_bot));
+  let finalState = state;
+  let finalEvents = events;
+  let initialSignals: TeamSignalsByTeam | undefined;
+
+  if (hasBots) {
+    const botSignals = buildInitialBotTeamSignalsForHand(state, seats, deps.now(), seed);
+    initialSignals = botSignals;
+    const botTurnSeed = seedFromRandomBytes(deps.randomBytes);
+    const advanced = advanceBotTurns(state, events, seats, botTurnSeed, botSignals);
+    finalState = advanced.state;
+    finalEvents = advanced.events;
+  }
+
+  const commit = await deps.store.commitRoom({
+    roomId: room.id,
+    expectedVersion: room.version,
+    status: roomStatusForState(finalState),
+    fullState: finalState,
+    views: buildSeatViews(finalState, finalEvents, seats, initialSignals),
+    resetSignals: true,
+  });
+  return commit.ok;
+}
+
 /**
- * Starts the match once every seat is taken. Idempotent and race-safe: the
- * commit is a CAS on `rooms.version`, so only one concurrent joiner wins and the
- * others observe `PLAYING` on re-read.
+ * Starts the match once every seat is taken in all-human rooms. Rooms with at least
+ * one bot stay in `WAITING` so the host explicitly triggers `start_match`.
  */
 async function maybeStartMatch(deps: RoomServiceDeps, roomId: string): Promise<void> {
   for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt += 1) {
@@ -153,19 +234,43 @@ async function maybeStartMatch(deps: RoomServiceDeps, roomId: string): Promise<v
     if (seats.length < room.config.playerCount) {
       return;
     }
-    const seed = seedFromRandomBytes(deps.randomBytes);
-    const { state, events } = startRoomMatch(room.config, seed);
-    const commit = await deps.store.commitRoom({
-      roomId,
-      expectedVersion: room.version,
-      status: 'PLAYING',
-      fullState: state,
-      views: buildSeatViews(state, events, seats),
-      resetSignals: true,
-    });
-    if (commit.ok) {
+    if (seats.some((s) => Boolean(s.is_bot))) {
       return;
     }
+    if (await executeStartRoomMatch(deps, room, seats)) {
+      return;
+    }
+  }
+}
+
+function mapSetBotOutcome(outcome: SetRoomBotOutcome): void {
+  switch (outcome) {
+    case 'ok':
+      return;
+    case 'human_occupied':
+      throw new RoomServiceError('ROOM_FULL', 'Esa silla está ocupada por un jugador');
+    case 'bots_not_allowed':
+      throw new RoomServiceError(
+        'INVALID_REQUEST',
+        'Los bots por silla sólo están disponibles en mesas 2 vs 2 y 3 vs 3',
+      );
+    case 'room_not_waiting':
+      throw new RoomServiceError('ROOM_NOT_ACTIVE', 'La partida ya comenzó');
+    case 'room_not_found':
+      throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe');
+  }
+}
+
+function mapRemoveBotOutcome(outcome: RemoveRoomBotOutcome): void {
+  switch (outcome) {
+    case 'ok':
+      return;
+    case 'human_occupied':
+      throw new RoomServiceError('INVALID_REQUEST', 'No podés quitar a un jugador humano');
+    case 'room_not_waiting':
+      throw new RoomServiceError('ROOM_NOT_ACTIVE', 'La partida ya comenzó');
+    case 'room_not_found':
+      throw new RoomServiceError('ROOM_NOT_FOUND', 'La sala no existe');
   }
 }
 
@@ -183,6 +288,67 @@ export const createRoom: RoomHandler<RoomCreateResponse> = async (deps, userId, 
     );
   }
   const hostDisplayName = sanitizeDisplayName(req.displayName, defaultDisplayName(0));
+
+  const resolvedInitialBots: Array<{
+    readonly seatId: SeatId;
+    readonly botId: string;
+    readonly displayName: string;
+    readonly difficulty: RoomBotDifficulty;
+    readonly personality: RoomBotPersonality;
+  }> = [];
+
+  if (req.initialBots !== undefined) {
+    if (!Array.isArray(req.initialBots)) {
+      throw new RoomServiceError('INVALID_REQUEST', 'initialBots debe ser una lista');
+    }
+    if (req.initialBots.length > 0 && config.playerCount <= 2) {
+      throw new RoomServiceError(
+        'INVALID_REQUEST',
+        'Los bots por silla sólo están disponibles en mesas 2 vs 2 y 3 vs 3',
+      );
+    }
+    const seenSeats = new Set<number>();
+    const virtualSeats: Array<Pick<RoomSeatRow, 'seat_id' | 'is_bot' | 'bot_id'>> = [];
+    for (const rawItem of req.initialBots) {
+      const item = asRecord(rawItem);
+      const seatId = item.seatId;
+      if (
+        typeof seatId !== 'number' ||
+        !Number.isInteger(seatId) ||
+        seatId < 1 ||
+        seatId >= config.playerCount
+      ) {
+        throw new RoomServiceError('INVALID_REQUEST', 'seatId inválido en initialBots');
+      }
+      if (seenSeats.has(seatId)) {
+        throw new RoomServiceError('INVALID_REQUEST', 'seatId duplicado en initialBots');
+      }
+      seenSeats.add(seatId);
+      if (!isRoomBotDifficulty(item.difficulty)) {
+        throw new RoomServiceError('INVALID_REQUEST', 'Dificultad de bot inválida');
+      }
+      if (item.botId !== undefined && item.botId !== null && typeof item.botId !== 'string') {
+        throw new RoomServiceError('INVALID_REQUEST', 'botId inválido');
+      }
+      const resolved = resolveBotForSeat(
+        item.difficulty,
+        typeof item.botId === 'string' ? item.botId : undefined,
+        virtualSeats,
+        seatId as SeatId,
+        deps.randomBytes,
+      );
+      resolvedInitialBots.push({
+        seatId: seatId as SeatId,
+        ...resolved,
+      });
+      virtualSeats.push({
+        seat_id: seatId as SeatId,
+        is_bot: true,
+        bot_id: resolved.botId,
+      });
+    }
+  }
+
   const roomId = deps.generateId();
 
   for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt += 1) {
@@ -195,6 +361,18 @@ export const createRoom: RoomHandler<RoomCreateResponse> = async (deps, userId, 
       hostDisplayName,
     });
     if (outcome === 'ok') {
+      for (const bot of resolvedInitialBots) {
+        const botOutcome = await deps.store.setRoomBot({
+          roomId,
+          seatId: bot.seatId,
+          botUserId: botSyntheticUserId(bot.seatId),
+          displayName: bot.displayName,
+          botId: bot.botId,
+          difficulty: bot.difficulty,
+          personality: bot.personality,
+        });
+        mapSetBotOutcome(botOutcome);
+      }
       const room = await loadRoom(deps.store, roomId);
       const seats = await deps.store.listSeats(roomId);
       return { room: toLobbySnapshot(room, seats), seatId: 0 };
@@ -231,7 +409,7 @@ export const joinRoom: RoomHandler<RoomJoinResponse> = async (deps, userId, body
     const seats = await deps.store.listSeats(room.id);
 
     // Idempotent reconnection: same auth.uid() always gets the same seat back.
-    const mine = seats.find((s) => s.user_id === userId);
+    const mine = seats.find((s) => s.user_id === userId && !s.is_bot);
     if (mine) {
       if (!mine.connected) {
         await deps.store.setSeatConnection(room.id, userId, true);
@@ -295,6 +473,193 @@ export const joinRoom: RoomHandler<RoomJoinResponse> = async (deps, userId, body
 };
 
 // ---------------------------------------------------------------------------
+// room-bots
+// ---------------------------------------------------------------------------
+
+export const manageRoomBots: RoomHandler<RoomBotsResponse> = async (deps, userId, body) => {
+  const req = asRecord(body);
+  const roomId = requireRoomId(req);
+  const op = req.op;
+  if (
+    op !== 'set_bot' &&
+    op !== 'fill_bots' &&
+    op !== 'remove_bot' &&
+    op !== 'clear_bots' &&
+    op !== 'start_match'
+  ) {
+    throw new RoomServiceError('INVALID_REQUEST', 'Operación de bots inválida');
+  }
+
+  const room = await loadRoom(deps.store, roomId);
+  const { seats, seat } = await requireMembership(deps.store, room, userId);
+
+  if (room.host_user_id !== userId) {
+    throw new RoomServiceError(
+      'UNAUTHORIZED',
+      'Sólo el anfitrión de la sala puede configurar los bots o iniciar la partida',
+      { httpStatus: 403 },
+    );
+  }
+  if (room.config.playerCount <= 2) {
+    throw new RoomServiceError(
+      'INVALID_REQUEST',
+      'Los bots por silla sólo están disponibles en mesas 2 vs 2 y 3 vs 3',
+    );
+  }
+  if (room.competition_id) {
+    throw new RoomServiceError(
+      'INVALID_REQUEST',
+      'No se pueden agregar bots en salas privadas de torneo o liga',
+    );
+  }
+  if (room.status !== 'WAITING') {
+    throw new RoomServiceError('ROOM_NOT_ACTIVE', `La sala está en estado ${room.status}`);
+  }
+
+  switch (op) {
+    case 'set_bot': {
+      const seatId = requireSeatIdInRange(req.seatId, room.config.playerCount);
+      if (!isRoomBotDifficulty(req.difficulty)) {
+        throw new RoomServiceError('INVALID_REQUEST', 'Dificultad de bot inválida');
+      }
+      if (req.botId !== undefined && req.botId !== null && typeof req.botId !== 'string') {
+        throw new RoomServiceError('INVALID_REQUEST', 'botId inválido');
+      }
+      const occupant = seats.find((s) => s.seat_id === seatId);
+      if (occupant && !occupant.is_bot) {
+        throw new RoomServiceError('ROOM_FULL', 'Esa silla está ocupada por un jugador');
+      }
+      const resolved = resolveBotForSeat(
+        req.difficulty,
+        typeof req.botId === 'string' ? req.botId : undefined,
+        seats,
+        seatId,
+        deps.randomBytes,
+      );
+      const outcome = await deps.store.setRoomBot({
+        roomId,
+        seatId,
+        botUserId: botSyntheticUserId(seatId),
+        displayName: resolved.displayName,
+        botId: resolved.botId,
+        difficulty: resolved.difficulty,
+        personality: resolved.personality,
+      });
+      mapSetBotOutcome(outcome);
+      const updatedRoom = await loadRoom(deps.store, roomId);
+      const updatedSeats = await deps.store.listSeats(roomId);
+      return { room: toLobbySnapshot(updatedRoom, updatedSeats), view: null };
+    }
+
+    case 'fill_bots': {
+      if (!isRoomBotDifficulty(req.difficulty)) {
+        throw new RoomServiceError('INVALID_REQUEST', 'Dificultad de bot inválida');
+      }
+      let teamFilter: TeamId | undefined;
+      if (req.teamId !== undefined && req.teamId !== null) {
+        if (!isTeamId(req.teamId)) {
+          throw new RoomServiceError('INVALID_REQUEST', 'teamId inválido');
+        }
+        teamFilter = req.teamId;
+      }
+
+      const currentSeats = seats.slice();
+      const occupiedSeatIds = new Set(currentSeats.map((s) => s.seat_id));
+      for (let seatId = 0; seatId < room.config.playerCount; seatId += 1) {
+        if (occupiedSeatIds.has(seatId)) {
+          continue;
+        }
+        if (teamFilter !== undefined && teamOfSeat(seatId) !== teamFilter) {
+          continue;
+        }
+        const resolved = resolveBotForSeat(
+          req.difficulty,
+          undefined,
+          currentSeats,
+          seatId as SeatId,
+          deps.randomBytes,
+        );
+        const outcome = await deps.store.setRoomBot({
+          roomId,
+          seatId: seatId as SeatId,
+          botUserId: botSyntheticUserId(seatId as SeatId),
+          displayName: resolved.displayName,
+          botId: resolved.botId,
+          difficulty: resolved.difficulty,
+          personality: resolved.personality,
+        });
+        if (outcome === 'ok') {
+          currentSeats.push({
+            room_id: roomId,
+            seat_id: seatId as SeatId,
+            user_id: botSyntheticUserId(seatId as SeatId),
+            display_name: resolved.displayName,
+            connected: true,
+            last_seen_at: deps.now(),
+            is_bot: true,
+            bot_id: resolved.botId,
+            bot_difficulty: resolved.difficulty,
+            bot_personality: resolved.personality,
+          });
+        } else if (outcome !== 'human_occupied') {
+          mapSetBotOutcome(outcome);
+        }
+      }
+      const updatedRoom = await loadRoom(deps.store, roomId);
+      const updatedSeats = await deps.store.listSeats(roomId);
+      return { room: toLobbySnapshot(updatedRoom, updatedSeats), view: null };
+    }
+
+    case 'remove_bot': {
+      const seatId = requireSeatIdInRange(req.seatId, room.config.playerCount);
+      const outcome = await deps.store.removeRoomBot(roomId, seatId);
+      mapRemoveBotOutcome(outcome);
+      const updatedRoom = await loadRoom(deps.store, roomId);
+      const updatedSeats = await deps.store.listSeats(roomId);
+      return { room: toLobbySnapshot(updatedRoom, updatedSeats), view: null };
+    }
+
+    case 'clear_bots': {
+      const outcome = await deps.store.removeRoomBot(roomId, null);
+      mapRemoveBotOutcome(outcome);
+      const updatedRoom = await loadRoom(deps.store, roomId);
+      const updatedSeats = await deps.store.listSeats(roomId);
+      return { room: toLobbySnapshot(updatedRoom, updatedSeats), view: null };
+    }
+
+    case 'start_match': {
+      for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt += 1) {
+        const latestRoom = attempt === 0 ? room : await loadRoom(deps.store, roomId);
+        if (latestRoom.status !== 'WAITING') {
+          throw new RoomServiceError(
+            'ROOM_NOT_ACTIVE',
+            `La sala está en estado ${latestRoom.status}`,
+          );
+        }
+        const latestSeats = await deps.store.listSeats(roomId);
+        if (latestSeats.length < latestRoom.config.playerCount) {
+          throw new RoomServiceError(
+            'INVALID_REQUEST',
+            'Faltan jugadores o bots para completar la mesa',
+          );
+        }
+        const committed = await executeStartRoomMatch(deps, latestRoom, latestSeats);
+        if (committed) {
+          const updatedRoom = await loadRoom(deps.store, roomId);
+          const updatedSeats = await deps.store.listSeats(roomId);
+          const viewRow = await deps.store.getSeatView(roomId, seat.seat_id);
+          return {
+            room: toLobbySnapshot(updatedRoom, updatedSeats),
+            view: viewRow ? toSeatViewPayload(viewRow) : null,
+          };
+        }
+      }
+      throw new RoomServiceError('VERSION_CONFLICT', 'La sala cambió al iniciar, reintentá');
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------
 // room-action
 // ---------------------------------------------------------------------------
 
@@ -328,15 +693,51 @@ export const submitAction: RoomHandler<RoomActionResponse> = async (deps, userId
     }
 
     const result = applyRoomAction(state, seat.seat_id, action);
-    const views = buildSeatViews(result.state, result.events, seats);
-    const status = roomStatusForState(result.state);
+    const hasBots = seats.some((s) => Boolean(s.is_bot));
+    const handChanged = didHandChange(state, result.state);
+
+    let finalState = result.state;
+    let finalEvents = result.events;
+    let nextSignalsByTeam: TeamSignalsByTeam | undefined;
+
+    if (hasBots) {
+      let signalsForBots: TeamSignalsByTeam;
+      if (handChanged) {
+        const signalSeed = seedFromRandomBytes(deps.randomBytes);
+        signalsForBots = buildInitialBotTeamSignalsForHand(
+          result.state,
+          seats,
+          deps.now(),
+          signalSeed,
+        );
+        nextSignalsByTeam = signalsForBots;
+      } else if (room.config.playerCount > 2 && result.state.handMode !== 'PICA_PICA') {
+        signalsForBots = await loadCurrentSignalsByTeam(deps.store, roomId, seats);
+      } else {
+        signalsForBots = {};
+      }
+
+      const botTurnSeed = seedFromRandomBytes(deps.randomBytes);
+      const advanced = advanceBotTurns(
+        result.state,
+        result.events,
+        seats,
+        botTurnSeed,
+        signalsForBots,
+      );
+      finalState = advanced.state;
+      finalEvents = advanced.events;
+    }
+
+    const views = buildSeatViews(finalState, finalEvents, seats, nextSignalsByTeam);
+    const status = roomStatusForState(finalState);
     const commit = await deps.store.commitRoom({
       roomId,
       expectedVersion: room.version,
       status,
-      fullState: result.state,
+      fullState: finalState,
       views,
-      resetSignals: didHandChange(state, result.state),
+      resetSignals: handChanged,
       actor: { userId, connected: true },
     });
 
@@ -353,7 +754,7 @@ export const submitAction: RoomHandler<RoomActionResponse> = async (deps, userId
             matchId: room.competition_match_id,
             roomId,
             seats,
-            state: result.state,
+            state: finalState,
             status: 'FINISHED',
           });
         } catch {
@@ -370,6 +771,7 @@ export const submitAction: RoomHandler<RoomActionResponse> = async (deps, userId
         version: commit.version,
         observation: own.observation,
         events: own.last_events,
+        ...(own.team_signals && own.team_signals.length > 0 ? { teamSignals: own.team_signals } : {}),
       };
     }
 

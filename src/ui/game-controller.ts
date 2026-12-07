@@ -2469,6 +2469,14 @@ export class GameController {
       return false;
     }
 
+    if (
+      nextObs.handMode === 'PICA_PICA' &&
+      events.some((e) => e.type === 'HAND_ENDED') &&
+      !declEvents.some((e) => e.seatId === this.viewerSeatId)
+    ) {
+      return false;
+    }
+
     // Track the current best score's team so a teammate raising their own team's score
     // is never labeled "X son mejores".
     let bestTeam: 0 | 1 | null = null;
