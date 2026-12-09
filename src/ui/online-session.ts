@@ -23,6 +23,7 @@ import {
 } from '../transport/supabase-transport.js';
 import type { TransportUpdate } from '../transport/types.js';
 import { escapeHtml } from './html-escape.js';
+import { type CommsSummaryState, OnlineCommsController } from './online-comms.js';
 import {
   type OnlineCompetitionUiState,
   type OnlineLeagueDraft,
@@ -51,6 +52,7 @@ import type { OnlineTableUiState } from './table-view.js';
 
 export interface OnlineSessionHost {
   getScreenRoot(): HTMLElement;
+  getCommsRoot?(): HTMLElement | null;
   getScreen(): string;
   getPlayerName(): string;
   getViewerSeatId(): SeatId;
@@ -94,6 +96,35 @@ export function patchTableOnlineConnection(
   const textEl = pill.querySelector<HTMLElement>('.online-conn-text');
   if (textEl) {
     textEl.textContent = connected ? 'En línea' : 'Reconectando…';
+  }
+  return true;
+}
+
+/**
+ * Lightweight in-place DOM patch for table top-bar chat & voice indicator button.
+ */
+export function patchTableChatButton(
+  container: HTMLElement,
+  summary: CommsSummaryState,
+): boolean {
+  const btn = container.querySelector<HTMLButtonElement>('[data-testid="table-chat-btn"]');
+  if (!btn) {
+    return false;
+  }
+  btn.classList.toggle('is-chat-open', summary.chatOpen);
+  btn.classList.toggle('is-voice-active', summary.voiceActive);
+  btn.classList.toggle('is-voice-ringing', summary.voiceIncoming);
+  btn.setAttribute('aria-pressed', summary.chatOpen ? 'true' : 'false');
+  btn.setAttribute(
+    'aria-label',
+    summary.chatOpen
+      ? 'Cerrar chat en vivo'
+      : `Abrir chat en vivo${summary.unreadCount > 0 ? ` (${summary.unreadCount} sin leer)` : ''}`,
+  );
+  const badge = btn.querySelector<HTMLElement>('[data-testid="table-chat-badge"]');
+  if (badge) {
+    badge.textContent = summary.unreadCount > 99 ? '99+' : String(summary.unreadCount);
+    badge.classList.toggle('is-hidden', summary.unreadCount <= 0);
   }
   return true;
 }
@@ -160,6 +191,7 @@ export class OnlineSessionController {
   private transport: SupabaseMatchTransport | null = null;
   private lobbyUnsubscribe: (() => void) | null = null;
   private competitionClient: SupabaseCompetitionClient | null = null;
+  private comms: OnlineCommsController | null = null;
 
   private section: OnlineScreenSection = 'room';
   private tab: OnlineLobbyTab = 'create';
@@ -800,6 +832,9 @@ export class OnlineSessionController {
   }
 
   public handleEscapeKey(): boolean {
+    if (this.comms?.handleEscapeKey()) {
+      return true;
+    }
     if (this.busy || this.lobbySnapshot) {
       return false;
     }
@@ -810,6 +845,14 @@ export class OnlineSessionController {
     this.leaveAndDetach(false);
     this.host.onCloseToMenu();
     return true;
+  }
+
+  public handleCommsEscapeKey(): boolean {
+    return this.comms?.handleEscapeKey() ?? false;
+  }
+
+  public syncScreen(screen: string): void {
+    this.comms?.setScreen(screen);
   }
 
   public handleConnectionStatus(
@@ -823,6 +866,10 @@ export class OnlineSessionController {
         : this.lobbySnapshot || hasObservation
           ? 'reconnecting'
           : 'idle';
+
+    if (update.connected) {
+      void this.comms?.resyncHistory();
+    }
 
     if (this.host.getScreen() === 'table') {
       patchTableOnlineConnection(this.host.getScreenRoot(), {
@@ -850,6 +897,7 @@ export class OnlineSessionController {
     this.submittingAction = false;
     this.clearActionError();
     stripOnlineQueryParamsFromUrl();
+    this.syncCommsAttachment();
   }
 
   public setSubmittingAction(submitting: boolean, patchDom = true): void {
@@ -896,12 +944,24 @@ export class OnlineSessionController {
   }
 
   public buildTableUiState(): OnlineTableUiState {
+    const commsSummary = this.comms?.getSummary();
+    const hasRoom = Boolean(this.transport?.getRoomId());
     return {
       roomCode: this.getRoomCode(),
       connectionStatus: this.connectionStatus === 'reconnecting' ? 'reconnecting' : 'connected',
       isSubmittingAction: this.submittingAction,
       actionError: this.actionError,
       abandoned: this.abandoned,
+      chatUnreadCount: commsSummary?.unreadCount ?? 0,
+      chatOpen: commsSummary?.chatOpen ?? false,
+      voiceActive: commsSummary?.voiceActive ?? false,
+      voiceIncoming: commsSummary?.voiceIncoming ?? false,
+      onToggleChat: hasRoom
+        ? () => {
+            this.syncCommsAttachment();
+            this.comms?.toggleChat();
+          }
+        : undefined,
       onBackToOnlineLobby: () => this.host.onReturnToOnlineLobby(),
       onBackToMenu: () => this.host.onBackToMenu(),
     };
@@ -927,6 +987,8 @@ export class OnlineSessionController {
       this.copyTimerId = null;
     }
     this.clearActionError();
+    this.comms?.dispose();
+    this.comms = null;
     this.lobbyUnsubscribe?.();
     this.lobbyUnsubscribe = null;
     if (this.transport) {
@@ -935,6 +997,43 @@ export class OnlineSessionController {
     }
     this.competitionClient?.dispose();
     this.competitionClient = null;
+  }
+
+  private ensureCommsController(): OnlineCommsController {
+    if (!this.comms) {
+      this.comms = new OnlineCommsController({
+        getRoot: () => this.host.getCommsRoot?.() ?? null,
+        onSummaryChange: (summary) => {
+          if (!this.host.isDisposed() && this.host.getScreen() === 'table') {
+            patchTableChatButton(this.host.getScreenRoot(), summary);
+          }
+        },
+      });
+    }
+    return this.comms;
+  }
+
+  private syncCommsAttachment(): void {
+    const transport = this.transport;
+    const roomId = transport?.getRoomId() ?? null;
+    const userId = transport?.getUserId() ?? null;
+    const client = transport?.getClient() ?? null;
+    if (!transport || !roomId || !userId || !client) {
+      this.comms?.detach();
+      return;
+    }
+    const snapshot = this.lobbySnapshot ?? transport.getLobbySnapshot();
+    const code = snapshot?.code ?? this.roomCode ?? transport.getRoomCode() ?? '';
+    this.ensureCommsController().attachRoom({
+      client,
+      roomId,
+      roomCode: code,
+      userId,
+      seatId: this.host.getViewerSeatId(),
+      displayName: this.host.getPlayerName(),
+      seats: snapshot?.seats ?? [],
+      screen: this.host.getScreen(),
+    });
   }
 
   private ensureTransport(): SupabaseMatchTransport {
@@ -955,6 +1054,7 @@ export class OnlineSessionController {
           this.pickerSeatId = null;
         }
       }
+      this.syncCommsAttachment();
       if (!this.host.isDisposed() && this.host.getScreen() === 'online') {
         this.host.onRender();
       }
@@ -976,6 +1076,7 @@ export class OnlineSessionController {
   }
 
   private detachTransportOnly(leaveRemote: boolean): void {
+    this.comms?.detach();
     this.lobbyUnsubscribe?.();
     this.lobbyUnsubscribe = null;
     const prev = this.transport;
@@ -1737,6 +1838,7 @@ export class OnlineSessionController {
       this.roomCode = res.data.room.code;
       this.errorMessage = null;
       stripOnlineQueryParamsFromUrl();
+      this.syncCommsAttachment();
     } catch {
       if (!this.host.isDisposed()) {
         if (!this.transport?.getRoomId()) {
@@ -1809,6 +1911,7 @@ export class OnlineSessionController {
       this.lobbySnapshot = res.data.room;
       this.roomCode = res.data.room.code;
       this.errorMessage = null;
+      this.syncCommsAttachment();
     } catch {
       if (!this.host.isDisposed()) {
         this.detachTransportOnly(false);

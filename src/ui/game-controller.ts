@@ -253,6 +253,7 @@ export class GameController {
   private readonly screenRoot: HTMLElement;
   private readonly modalRoot: HTMLElement;
   private readonly pwaRoot: HTMLElement;
+  private readonly commsRoot: HTMLElement;
   private readonly liveAnnouncer: HTMLElement;
 
   private readonly storage: TrucoStorageAdapter;
@@ -488,6 +489,7 @@ export class GameController {
         <div id="screen-root" class="screen-root"></div>
         <div id="modal-root" class="modal-root"></div>
         <div id="pwa-root" class="pwa-root"></div>
+        <div id="online-comms-root" class="online-comms-root" data-testid="online-comms-root"></div>
         <div
           id="live-announcer"
           data-testid="live-announcer"
@@ -502,6 +504,7 @@ export class GameController {
     this.screenRoot = this.root.querySelector('#screen-root')!;
     this.modalRoot = this.root.querySelector('#modal-root')!;
     this.pwaRoot = this.root.querySelector('#pwa-root')!;
+    this.commsRoot = this.root.querySelector('#online-comms-root')!;
     this.liveAnnouncer = this.root.querySelector('#live-announcer')!;
 
     this.applyThemeAttribute();
@@ -1201,6 +1204,7 @@ export class GameController {
         if (!this.onlineSession) {
           this.onlineSession = new mod.OnlineSessionController({
             getScreenRoot: () => this.screenRoot,
+            getCommsRoot: () => this.commsRoot,
             getScreen: () => this.screen,
             getPlayerName: () => this.league.humanDisplayName,
             getViewerSeatId: () => this.viewerSeatId,
@@ -4399,6 +4403,10 @@ export class GameController {
         this.setSignalsPopoverOpenInPlace(false);
         return;
       }
+      if (this.onlineSession?.handleCommsEscapeKey()) {
+        event.preventDefault();
+        return;
+      }
       if (this.mazoConfirmArmed) {
         event.preventDefault();
         this.clearMazoArmed();
@@ -5199,6 +5207,7 @@ export class GameController {
 
     this.renderModalLayer();
     this.renderPwaLayer();
+    this.onlineSession?.syncScreen(this.screen);
   }
 
   public dispose(): void {

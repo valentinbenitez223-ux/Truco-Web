@@ -343,6 +343,14 @@ export class SupabaseMatchTransport implements MatchTransport {
     return this.roomId;
   }
 
+  public getUserId(): string | null {
+    return this.userId;
+  }
+
+  public getClient(): SupabaseClientLike | null {
+    return this.client;
+  }
+
   public getRoomCode(): string | null {
     return this.roomCode;
   }

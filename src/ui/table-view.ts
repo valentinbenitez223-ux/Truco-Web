@@ -70,6 +70,11 @@ export interface OnlineTableUiState {
     readonly byName: string;
     readonly playerWon: boolean;
   } | null;
+  readonly chatUnreadCount?: number;
+  readonly chatOpen?: boolean;
+  readonly voiceActive?: boolean;
+  readonly voiceIncoming?: boolean;
+  readonly onToggleChat?: () => void;
   readonly onBackToOnlineLobby?: () => void;
   readonly onBackToMenu?: () => void;
 }
@@ -93,6 +98,14 @@ export interface TableCallbacks {
 
 const signalsMediaCleanup = new WeakMap<HTMLElement, () => void>();
 const signalsOutsideCleanup = new WeakMap<HTMLElement, () => void>();
+
+function renderChatTopbarIconSvg(): string {
+  return `
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+    </svg>
+  `;
+}
 
 function renderSpeakerIconSvg(soundEnabled: boolean): string {
   if (soundEnabled) {
@@ -1303,6 +1316,17 @@ export function renderTableView(
   const onlineRoomChipHtml = onlineState?.roomCode
     ? `<span class="meta-chip online-room-chip" data-testid="online-table-room-chip">Sala ${escapeHtml(onlineState.roomCode)}</span>`
     : '';
+  const chatUnread = Math.max(0, onlineState?.chatUnreadCount ?? 0);
+  const onlineChatBtnHtml = onlineState?.onToggleChat
+    ? `<button
+        type="button"
+        class="icon-btn online-chat-topbar-btn ${onlineState.chatOpen ? 'is-chat-open' : ''} ${onlineState.voiceActive ? 'is-voice-active' : ''} ${onlineState.voiceIncoming ? 'is-voice-ringing' : ''}"
+        data-testid="table-chat-btn"
+        aria-label="${onlineState.chatOpen ? 'Cerrar chat en vivo' : `Abrir chat en vivo${chatUnread > 0 ? ` (${chatUnread} sin leer)` : ''}`}"
+        aria-pressed="${onlineState.chatOpen ? 'true' : 'false'}"
+        title="Chat y voz en vivo"
+      >${renderChatTopbarIconSvg()}<span class="online-chat-topbar-badge ${chatUnread > 0 ? '' : 'is-hidden'}" data-testid="table-chat-badge">${chatUnread > 99 ? '99+' : chatUnread}</span><span class="online-chat-voice-dot" aria-hidden="true"></span></button>`
+    : '';
   const onlineAbandonedControlsHtml = onlineState?.abandoned
     ? `
       <div class="online-abandoned-card art-deco-double" data-testid="online-abandoned-banner" role="alert">
@@ -1358,6 +1382,7 @@ export function renderTableView(
           </div>
           <div class="top-bar-actions">
             ${!isMobileSignals ? signalsBtnHtml : ''}
+            ${onlineChatBtnHtml}
             <button
               type="button"
               class="icon-btn ${soundEnabled ? '' : 'is-muted'}"
@@ -1527,6 +1552,10 @@ export function renderTableView(
         callbacks.onSendTeamSignal?.(sig);
       }
     });
+  });
+  container.querySelector('[data-testid="table-chat-btn"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onlineState?.onToggleChat?.();
   });
   container.querySelector('[data-testid="quick-mute-btn"]')?.addEventListener('click', () => {
     callbacks.onToggleMute();
