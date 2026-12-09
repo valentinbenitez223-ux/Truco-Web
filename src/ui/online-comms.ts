@@ -181,6 +181,8 @@ export class OnlineCommsController {
 
   private voiceManager: OnlineVoiceRtcManager | null = null;
   private voiceSnapshot: VoiceRtcSnapshot = IDLE_VOICE_SNAPSHOT;
+  private voiceBarMinimized = false;
+  private lastVoiceCallId: string | null = null;
   private voiceCallTimerId: ReturnType<typeof setInterval> | null = null;
   private readonly remoteAudioElements = new Map<string, HTMLAudioElement>();
   private disposed = false;
@@ -252,6 +254,14 @@ export class OnlineCommsController {
       localName: this.displayName,
       sendSignal: (ev) => this.sendBroadcast(ev),
       onStateChange: (snapshot) => {
+        if (
+          snapshot.phase === 'idle' ||
+          snapshot.phase === 'ringing_incoming' ||
+          (snapshot.callId !== null && snapshot.callId !== this.lastVoiceCallId)
+        ) {
+          this.voiceBarMinimized = false;
+        }
+        this.lastVoiceCallId = snapshot.callId;
         this.voiceSnapshot = snapshot;
         this.syncVoiceCallTimer();
         this.renderOverlay();
@@ -389,6 +399,14 @@ export class OnlineCommsController {
         input.focus();
       }
     }
+  }
+
+  public setVoiceBarMinimized(minimized: boolean): void {
+    if (this.voiceBarMinimized === minimized) {
+      return;
+    }
+    this.voiceBarMinimized = minimized;
+    this.renderOverlay();
   }
 
   public handleEscapeKey(): boolean {
@@ -882,10 +900,15 @@ export class OnlineCommsController {
     this.sendingText = false;
     this.sendingAudio = false;
     this.errorBanner = null;
+    this.voiceBarMinimized = false;
+    this.lastVoiceCallId = null;
 
     const root = this.getRoot();
     if (root) {
       root.innerHTML = '';
+      (root as { parentElement?: HTMLElement | null }).parentElement?.removeAttribute?.(
+        'data-voice-float',
+      );
     }
     this.emitSummary();
   }
@@ -1193,6 +1216,7 @@ export class OnlineCommsController {
       previewToast: this.previewToast,
       errorBanner: this.errorBanner,
       voice: this.voiceSnapshot,
+      voiceBarMinimized: this.voiceBarMinimized,
       recordingSupported: this.isRecordingSupportedFn(),
       voiceSupported: this.isVoiceSupportedFn(),
     };
@@ -1245,6 +1269,9 @@ export class OnlineCommsController {
       onToggleVoiceDeafen: () => this.voiceManager?.toggleDeafen(),
       onResumeVoiceAudio: () => {
         void this.voiceManager?.resumeBlockedAudio();
+      },
+      onToggleVoiceMinimize: (minimized) => {
+        this.setVoiceBarMinimized(minimized !== undefined ? minimized : !this.voiceBarMinimized);
       },
       onDismissPreviewToast: () => {
         this.clearPreviewToast();

@@ -14,6 +14,8 @@ import {
 } from '../../src/transport/comms-protocol.js';
 import { OnlineCommsController } from '../../src/ui/online-comms.js';
 import {
+  getTableVoiceFloatMode,
+  mountOrPatchOnlineCommsView,
   renderOnlineCommsHtml,
   type OnlineCommsUiState,
 } from '../../src/ui/online-comms-view.js';
@@ -699,5 +701,130 @@ describe('u33 — Protocolo comms, WebRTC voice manager, controlador y UI segura
     expect(html).toContain('data-testid="voice-accept-btn"');
     expect(html).toContain('data-testid="voice-decline-btn"');
     expect(html).toContain('Rival está escribiendo…');
+  });
+
+  it('sincroniza data-voice-float en la app-shell y permite minimizar/restaurar la barra de voz en mesa', () => {
+    const shellAttrs = new Map<string, string>();
+    const fakeShell = {
+      setAttribute(name: string, value: string) {
+        shellAttrs.set(name, value);
+      },
+      removeAttribute(name: string) {
+        shellAttrs.delete(name);
+      },
+    } as unknown as HTMLElement;
+    const fakeContainer = {
+      innerHTML: '',
+      parentElement: fakeShell,
+      querySelector: () => null,
+    } as unknown as HTMLElement;
+
+    const baseState: OnlineCommsUiState = {
+      visible: true,
+      screen: 'table',
+      roomCode: 'P5B7',
+      viewerSeatId: 0,
+      viewerUserId: 'u0',
+      humanCount: 2,
+      chatOpen: false,
+      unreadCount: 0,
+      messages: [],
+      sendingText: false,
+      sendingAudio: false,
+      recording: { active: false, elapsedMs: 0, bars: [] },
+      audioPlayback: {
+        messageId: null,
+        loadingId: null,
+        playing: false,
+        currentMs: 0,
+        durationMs: 0,
+        errorId: null,
+      },
+      remoteActivities: [],
+      previewToast: null,
+      errorBanner: null,
+      voice: {
+        phase: 'active',
+        callId: 'call-1',
+        incomingRequest: null,
+        outgoingRequest: null,
+        participants: [],
+        localMuted: false,
+        remoteDeafened: false,
+        localSpeaking: false,
+        connectedAtMs: Date.now(),
+        statusNotice: null,
+        autoplayBlocked: false,
+      },
+      voiceBarMinimized: false,
+      recordingSupported: true,
+      voiceSupported: true,
+    };
+
+    const noopCallbacks = {
+      onToggleChat: () => undefined,
+      onSendText: () => undefined,
+      onTypingActivity: () => undefined,
+      onStartRecording: () => undefined,
+      onStopAndSendRecording: () => undefined,
+      onCancelRecording: () => undefined,
+      onTogglePlayAudio: () => undefined,
+      onSeekAudio: () => undefined,
+      onRequestVoiceCall: () => undefined,
+      onCancelVoiceRequest: () => undefined,
+      onAcceptVoiceRequest: () => undefined,
+      onDeclineVoiceRequest: () => undefined,
+      onLeaveVoiceCall: () => undefined,
+      onToggleVoiceMute: () => undefined,
+      onToggleVoiceDeafen: () => undefined,
+      onResumeVoiceAudio: () => undefined,
+      onToggleVoiceMinimize: () => undefined,
+      onDismissPreviewToast: () => undefined,
+      onDismissError: () => undefined,
+    };
+
+    // Llamada activa en mesa con chat cerrado -> 'bar' y botón de minimizar en barra flotante
+    expect(getTableVoiceFloatMode(baseState)).toBe('bar');
+    mountOrPatchOnlineCommsView(fakeContainer, baseState, noopCallbacks);
+    expect(shellAttrs.get('data-voice-float')).toBe('bar');
+    const activeHtml = renderOnlineCommsHtml(baseState);
+    expect(activeHtml).toContain('data-comms-screen="table"');
+    expect(activeHtml).toContain('data-testid="voice-floating-pill"');
+    expect(activeHtml).toContain('data-testid="voice-minimize-btn"');
+
+    // Al minimizar barra flotante -> se libera la mesa y aparece botón restaurar dentro del popup
+    const minimizedClosed: OnlineCommsUiState = { ...baseState, voiceBarMinimized: true };
+    expect(getTableVoiceFloatMode(minimizedClosed)).toBe('none');
+    mountOrPatchOnlineCommsView(fakeContainer, minimizedClosed, noopCallbacks);
+    expect(shellAttrs.has('data-voice-float')).toBe(false);
+    expect(renderOnlineCommsHtml(minimizedClosed)).not.toContain('data-testid="voice-floating-pill"');
+    expect(renderOnlineCommsHtml({ ...minimizedClosed, chatOpen: true })).toContain(
+      'data-testid="voice-restore-btn"',
+    );
+
+    // Invitación entrante en mesa -> 'incoming'
+    const incomingState: OnlineCommsUiState = {
+      ...baseState,
+      voice: {
+        ...baseState.voice,
+        phase: 'ringing_incoming',
+        incomingRequest: {
+          callId: 'call-2',
+          fromUserId: 'u1',
+          fromSeatId: 1,
+          fromName: 'Rival',
+          receivedAtMs: Date.now(),
+        },
+      },
+    };
+    expect(getTableVoiceFloatMode(incomingState)).toBe('incoming');
+    mountOrPatchOnlineCommsView(fakeContainer, incomingState, noopCallbacks);
+    expect(shellAttrs.get('data-voice-float')).toBe('incoming');
+
+    // Con chat abierto o fuera de la pantalla 'table' o invisible -> 'none'
+    expect(getTableVoiceFloatMode({ ...incomingState, chatOpen: true })).toBe('none');
+    expect(getTableVoiceFloatMode({ ...incomingState, screen: 'online' })).toBe('none');
+    mountOrPatchOnlineCommsView(fakeContainer, { ...incomingState, visible: false }, noopCallbacks);
+    expect(shellAttrs.has('data-voice-float')).toBe(false);
   });
 });

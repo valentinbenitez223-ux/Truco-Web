@@ -56,6 +56,7 @@ export interface OnlineCommsUiState {
   readonly previewToast: OnlineCommsPreviewToast | null;
   readonly errorBanner: string | null;
   readonly voice: VoiceRtcSnapshot;
+  readonly voiceBarMinimized?: boolean;
   readonly recordingSupported: boolean;
   readonly voiceSupported: boolean;
 }
@@ -77,6 +78,7 @@ export interface OnlineCommsCallbacks {
   readonly onToggleVoiceMute: () => void;
   readonly onToggleVoiceDeafen: () => void;
   readonly onResumeVoiceAudio: () => void;
+  readonly onToggleVoiceMinimize?: (minimized?: boolean) => void;
   readonly onDismissPreviewToast: () => void;
   readonly onDismissError: () => void;
 }
@@ -127,6 +129,44 @@ function renderPlayPauseIconSvg(playing: boolean, size = 15): string {
 
 function renderSendIconSvg(size = 18): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>`;
+}
+
+function renderChevronUpIconSvg(size = 14): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg>`;
+}
+
+export function getTableVoiceFloatMode(state: OnlineCommsUiState): 'none' | 'bar' | 'incoming' {
+  if (!state.visible || state.chatOpen || state.screen !== 'table') {
+    return 'none';
+  }
+  if (state.voice.phase === 'ringing_incoming' && state.voice.incomingRequest !== null) {
+    return 'incoming';
+  }
+  if (state.voiceBarMinimized) {
+    return 'none';
+  }
+  if (
+    state.voice.phase === 'active' ||
+    state.voice.phase === 'connecting' ||
+    state.voice.phase === 'requesting_outgoing' ||
+    Boolean(state.voice.statusNotice)
+  ) {
+    return 'bar';
+  }
+  return 'none';
+}
+
+function syncAppShellVoiceFloatAttr(container: HTMLElement, state: OnlineCommsUiState): void {
+  const shell = (container as { parentElement?: HTMLElement | null }).parentElement ?? null;
+  if (!shell || typeof shell.setAttribute !== 'function' || typeof shell.removeAttribute !== 'function') {
+    return;
+  }
+  const mode = getTableVoiceFloatMode(state);
+  if (mode === 'none') {
+    shell.removeAttribute('data-voice-float');
+  } else {
+    shell.setAttribute('data-voice-float', mode);
+  }
 }
 
 function formatCallElapsed(connectedAtMs: number | null): string {
@@ -231,6 +271,7 @@ function buildVoiceIncomingBannerHtml(
 function buildVoiceActiveControlsHtml(
   voice: VoiceRtcSnapshot,
   insidePopup: boolean,
+  voiceBarMinimized = false,
 ): string {
   if (voice.phase === 'idle' || voice.phase === 'ringing_incoming') {
     if (voice.statusNotice) {
@@ -242,6 +283,29 @@ function buildVoiceActiveControlsHtml(
     }
     return '';
   }
+
+  const restoreBtnHtml =
+    insidePopup && voiceBarMinimized
+      ? `<button
+          type="button"
+          class="btn btn-secondary comms-voice-ctrl-btn is-restore"
+          data-testid="voice-restore-btn"
+          data-comms-action="voice-restore"
+          aria-label="Mostrar barra de voz en la mesa"
+          title="Mostrar barra de voz en la mesa"
+        >Mostrar en mesa</button>`
+      : '';
+
+  const minimizeBtnHtml = !insidePopup
+    ? `<button
+        type="button"
+        class="btn btn-secondary comms-voice-ctrl-btn is-minimize"
+        data-testid="voice-minimize-btn"
+        data-comms-action="voice-minimize"
+        aria-label="Ocultar barra de voz de la mesa"
+        title="Ocultar barra de voz (seguís en llamada)"
+      >${renderChevronUpIconSvg(14)}</button>`
+    : '';
 
   if (voice.phase === 'requesting_outgoing') {
     const targetSummary = voice.outgoingRequest?.targetNames.length
@@ -258,6 +322,7 @@ function buildVoiceActiveControlsHtml(
           <span>Esperando voz de <strong>${escapeHtml(targetSummary)}</strong>…</span>
         </div>
         <div class="comms-voice-controls-row">
+          ${restoreBtnHtml}
           <button
             type="button"
             class="btn btn-secondary comms-voice-ctrl-btn is-hangup"
@@ -265,6 +330,7 @@ function buildVoiceActiveControlsHtml(
             data-comms-action="voice-cancel"
             aria-label="Cancelar solicitud de voz"
           >${renderPhoneOffIconSvg(15)}<span>Cancelar</span></button>
+          ${minimizeBtnHtml}
         </div>
       </div>
     `;
@@ -304,6 +370,7 @@ function buildVoiceActiveControlsHtml(
       ${participantsHtml}
       ${autoplayBtn}
       <div class="comms-voice-controls-row">
+        ${restoreBtnHtml}
         <button
           type="button"
           class="btn btn-secondary comms-voice-ctrl-btn ${voice.localMuted ? 'is-muted' : ''}"
@@ -330,8 +397,9 @@ function buildVoiceActiveControlsHtml(
           aria-label="Colgar chat de voz"
           title="Salir del chat de voz"
         >${renderPhoneOffIconSvg(15)}</button>
+        ${minimizeBtnHtml}
       </div>
-      ${voice.statusNotice ? `<div class="comms-voice-subnotice">${escapeHtml(voice.statusNotice)}</div>` : ''}
+      ${insidePopup && voice.statusNotice ? `<div class="comms-voice-subnotice">${escapeHtml(voice.statusNotice)}</div>` : ''}
     </div>
   `;
 }
@@ -344,7 +412,10 @@ function buildFloatingVoiceHtml(state: OnlineCommsUiState): string {
   if (incoming) {
     return incoming;
   }
-  return buildVoiceActiveControlsHtml(state.voice, false);
+  if (state.voiceBarMinimized) {
+    return '';
+  }
+  return buildVoiceActiveControlsHtml(state.voice, false, false);
 }
 
 function buildPreviewToastHtml(state: OnlineCommsUiState): string {
@@ -504,7 +575,7 @@ function buildVoiceStripHtml(state: OnlineCommsUiState): string {
   if (incoming) {
     return incoming;
   }
-  return buildVoiceActiveControlsHtml(state.voice, true);
+  return buildVoiceActiveControlsHtml(state.voice, true, Boolean(state.voiceBarMinimized));
 }
 
 function buildErrorHtml(state: OnlineCommsUiState): string {
@@ -664,7 +735,7 @@ export function renderOnlineCommsHtml(state: OnlineCommsUiState): string {
     return '';
   }
   return `
-    <div class="online-comms-layer" data-testid="online-comms-layer">
+    <div class="online-comms-layer" data-testid="online-comms-layer" data-comms-screen="${escapeHtml(state.screen)}">
       <div class="online-comms-audio-sink" data-comms-remote-audio-sink aria-hidden="true"></div>
       <div class="online-comms-toast-slot" data-comms-toast-slot>${buildPreviewToastHtml(state)}</div>
       <div class="online-comms-voice-float-slot" data-comms-voice-float-slot>${buildFloatingVoiceHtml(state)}</div>
@@ -690,6 +761,7 @@ export function mountOrPatchOnlineCommsView(
   state: OnlineCommsUiState,
   callbacks: OnlineCommsCallbacks,
 ): void {
+  syncAppShellVoiceFloatAttr(container, state);
   const existingLayer = container.querySelector?.('[data-testid="online-comms-layer"]') ?? null;
   const existingCtx = existingLayer ? MOUNTED_COMMS_CONTEXTS.get(existingLayer) : undefined;
 
@@ -778,6 +850,12 @@ export function mountOrPatchOnlineCommsView(
         case 'voice-resume':
           currentCtx.callbacks.onResumeVoiceAudio();
           break;
+        case 'voice-minimize':
+          currentCtx.callbacks.onToggleVoiceMinimize?.(true);
+          break;
+        case 'voice-restore':
+          currentCtx.callbacks.onToggleVoiceMinimize?.(false);
+          break;
         case 'record-start':
           currentCtx.callbacks.onStartRecording();
           break;
@@ -830,6 +908,7 @@ export function mountOrPatchOnlineCommsView(
 
   existingCtx.callbacks = callbacks;
   existingCtx.state = state;
+  existingLayer.setAttribute?.('data-comms-screen', state.screen);
 
   const toastSlot = existingLayer.querySelector('[data-comms-toast-slot]');
   const voiceFloatSlot = existingLayer.querySelector('[data-comms-voice-float-slot]');
