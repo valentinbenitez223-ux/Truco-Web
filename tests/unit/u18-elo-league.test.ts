@@ -277,4 +277,28 @@ describe('U-18: Elo formula, 64-player roster, H2H, matchmaking & full matchday 
     expect(bot15Rivalries.padre?.wins).toBe(1);
     expect(bot15Rivalries.padre?.losses).toBe(3);
   });
+
+  it('keeps background bot Elos dynamic while preventing runaway inflation over 250 matchdays', () => {
+    let league = createInitialLeagueState(42, 1_700_000_000_000);
+    for (let day = 1; day <= 250; day += 1) {
+      league = recordRankedMatchResult(league, {
+        matchId: `mod-${day}`,
+        opponentId: league.nextOpponentId,
+        playerScore: 15,
+        opponentScore: 10,
+        playerWon: day % 2 === 0,
+        targetScore: 15,
+        nowMs: 1_700_000_000_000 + day * 1000,
+      }).league;
+    }
+    const bots = getSortedStandings(league).filter((p) => !p.isHuman);
+    const meanElo = Math.round(bots.reduce((sum, b) => sum + b.elo, 0) / bots.length);
+    const movedBots = bots.filter((b) => b.elo !== b.baseElo).length;
+
+    expect(movedBots).toBeGreaterThanOrEqual(50);
+    expect(bots[0]!.elo).toBeLessThan(2200);
+    expect(bots[bots.length - 1]!.elo).toBeGreaterThanOrEqual(MIN_ELO);
+    expect(meanElo).toBeGreaterThanOrEqual(1280);
+    expect(meanElo).toBeLessThanOrEqual(1400);
+  }, 15_000);
 });

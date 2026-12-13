@@ -482,7 +482,14 @@ export function renderScorerView(
     if (!input) return;
     input.addEventListener('change', () => {
       const currentCtx = MOUNTED_SCORER_CONTEXTS.get(mountedScreen);
-      currentCtx?.callbacks.onRenameTeam(team, input.value);
+      const cleaned = sanitizeScorerTeamName(
+        input.value,
+        team === 'A' ? 'Nosotros' : 'Ellos',
+      );
+      if (input.value !== cleaned) {
+        input.value = cleaned;
+      }
+      currentCtx?.callbacks.onRenameTeam(team, cleaned);
     });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {

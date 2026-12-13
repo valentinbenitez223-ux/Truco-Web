@@ -19,6 +19,24 @@
   --call-accent-envido-high: #5e7e6e;
   --call-accent-truco: #c8a45d;
   --call-accent-flor: #8b6da8;
+  --call-bg-envido:
+    linear-gradient(180deg, rgba(24, 70, 68, 0.44) 0%, rgba(14, 38, 40, 0.58) 100%),
+    var(--surface-elevated);
+  --call-bg-envido-high:
+    linear-gradient(180deg, rgba(28, 86, 84, 0.52) 0%, rgba(15, 44, 48, 0.66) 100%),
+    var(--surface-elevated);
+  --call-bg-truco:
+    linear-gradient(180deg, rgba(168, 126, 52, 0.22) 0%, rgba(92, 64, 24, 0.26) 100%),
+    var(--surface-elevated);
+  --call-bg-retruco:
+    linear-gradient(180deg, rgba(190, 144, 58, 0.28) 0%, rgba(108, 76, 26, 0.32) 100%),
+    var(--surface-elevated);
+  --call-bg-vale4:
+    linear-gradient(180deg, rgba(214, 164, 62, 0.34) 0%, rgba(124, 86, 28, 0.36) 100%),
+    var(--surface-elevated);
+  --call-bg-mazo: rgba(122, 28, 28, 0.14);
+  --call-border-mazo: rgba(176, 72, 82, 0.52);
+  --call-text-mazo: #d8a3a6;
 
   --bg-outer: #100906;
   --wood-dark: #18110d;
@@ -124,6 +142,14 @@
   --call-accent-envido-high: #7ef2d4;
   --call-accent-truco: #ffe14d;
   --call-accent-flor: #cfa8ff;
+  --call-bg-envido: #0e1318;
+  --call-bg-envido-high: #0e1318;
+  --call-bg-truco: #0e1318;
+  --call-bg-retruco: #0e1318;
+  --call-bg-vale4: #0e1318;
+  --call-bg-mazo: #0e1318;
+  --call-border-mazo: #ffe14d;
+  --call-text-mazo: #ffffff;
 
   --bg-outer: #000000;
   --wood-dark: #000000;

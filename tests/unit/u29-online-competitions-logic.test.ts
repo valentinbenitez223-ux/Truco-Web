@@ -304,6 +304,7 @@ class InMemoryCompRoomStore implements RoomStore {
       return { status: room.status, version: room.version, removed: false };
     }
     const seats = this.seatsByRoom.get(roomId) ?? [];
+    const removedSeat = seats.find((s) => s.user_id === userId && !s.is_bot);
     const remaining = seats.filter((s) => s.user_id !== userId);
     const removed = remaining.length !== seats.length;
     this.seatsByRoom.set(roomId, remaining);
@@ -312,6 +313,9 @@ class InMemoryCompRoomStore implements RoomStore {
     const updated: RoomRow = {
       ...room,
       status,
+      ...(status === 'ABANDONED'
+        ? { abandoned_by_seat_id: removedSeat?.seat_id ?? room.abandoned_by_seat_id ?? null }
+        : {}),
       version: room.version + (removed ? 1 : 0),
       updated_at: ts,
     };
@@ -324,11 +328,18 @@ class InMemoryCompRoomStore implements RoomStore {
     if (!room || room.version !== input.expectedVersion) {
       return { ok: false };
     }
+    const seats = this.seatsByRoom.get(input.roomId) ?? [];
+    const actorSeat = input.actor ? seats.find((s) => s.user_id === input.actor!.userId) : undefined;
+    const abandonedBySeatId =
+      input.status === 'ABANDONED'
+        ? (input.abandonedBySeatId ?? actorSeat?.seat_id ?? room.abandoned_by_seat_id ?? null)
+        : room.abandoned_by_seat_id;
     const ts = this.nextIso();
     const nextVersion = room.version + 1;
     this.rooms.set(input.roomId, {
       ...room,
       status: input.status,
+      ...(abandonedBySeatId !== undefined ? { abandoned_by_seat_id: abandonedBySeatId } : {}),
       full_state: cloneJson(input.fullState),
       version: nextVersion,
       updated_at: ts,
@@ -340,6 +351,13 @@ class InMemoryCompRoomStore implements RoomStore {
     }
     for (const v of input.views) {
       const prev = viewMap.get(v.seat_id);
+      const incomingSignals: readonly RoomTeamSignal[] = v.team_signals ? cloneJson(v.team_signals) : [];
+      const prevSignals: readonly RoomTeamSignal[] = prev ? cloneJson(prev.team_signals) : [];
+      const nextSignals: RoomTeamSignal[] = input.resetSignals
+        ? incomingSignals.slice(-24)
+        : incomingSignals.length > 0
+          ? [...prevSignals, ...incomingSignals].slice(-24)
+          : prevSignals.slice();
       viewMap.set(v.seat_id, {
         room_id: input.roomId,
         seat_id: v.seat_id,
@@ -347,7 +365,7 @@ class InMemoryCompRoomStore implements RoomStore {
         version: nextVersion,
         observation: cloneJson(v.observation),
         last_events: cloneJson(v.last_events),
-        team_signals: input.resetSignals || !prev ? ([] as RoomTeamSignal[]) : cloneJson(prev.team_signals),
+        team_signals: nextSignals,
         updated_at: ts,
       });
     }
@@ -854,5 +872,151 @@ describe('U29 — Online Tournaments (4/8/16 + Leyenda bots) & Online Leagues (E
     }
 
     throw new Error('Expected round-robin league to finish');
+  });
+
+  it('marks linked WAITING rooms ABANDONED when cancelling a challenge and rejects cancellation once PLAYING', async () => {
+    const { compDeps, roomDeps, roomStore } = makeHarness(505);
+    const u0 = userUuid(0);
+    const u1 = userUuid(1);
+
+    const league = await req<{ competition: OnlineCompetitionSnapshot }>(compDeps, u0, {
+      op: 'create',
+      kind: 'league',
+      name: 'Liga Cancelación',
+      displayName: 'Valen',
+      config: { leagueFormat: 'elo', targetScore: 30, withFlor: false },
+      bots: [],
+    });
+    await req(compDeps, u1, { op: 'join', code: league.competition.code, displayName: 'Mati' });
+
+    const ch1 = await req<{
+      competition: OnlineCompetitionSnapshot;
+      match: { id: string };
+      roomId: string;
+      roomCode: string;
+    }>(compDeps, u0, {
+      op: 'create_challenge',
+      competitionId: league.competition.id,
+      opponentParticipantId: humanParticipantId(u1),
+    });
+    expect(ch1.competition.state.activeMatches).toHaveLength(1);
+    expect((await roomStore.findRoomById(ch1.roomId))?.status).toBe('WAITING');
+
+    const cancelled = await req<{ competition: OnlineCompetitionSnapshot }>(compDeps, u0, {
+      op: 'cancel_challenge',
+      competitionId: league.competition.id,
+      matchId: ch1.match.id,
+    });
+    expect(cancelled.competition.state.activeMatches).toHaveLength(0);
+    expect((await roomStore.findRoomById(ch1.roomId))?.status).toBe('ABANDONED');
+
+    const ch2 = await req<{
+      match: { id: string };
+      roomId: string;
+      roomCode: string;
+    }>(compDeps, u0, {
+      op: 'create_challenge',
+      competitionId: league.competition.id,
+      opponentParticipantId: humanParticipantId(u1),
+    });
+    await joinRoom(roomDeps, u1, { code: ch2.roomCode, displayName: 'Mati' });
+    expect((await roomStore.findRoomById(ch2.roomId))?.status).toBe('PLAYING');
+
+    await expect(
+      req(compDeps, u0, {
+        op: 'cancel_challenge',
+        competitionId: league.competition.id,
+        matchId: ch2.match.id,
+      }),
+    ).rejects.toMatchObject({ code: 'ROOM_NOT_ACTIVE' });
+  });
+
+  it('reconcileActiveRoomMatches prefers room.abandoned_by_seat_id before disconnected-seat fallback', async () => {
+    const { compDeps, roomDeps, roomStore } = makeHarness(606);
+    const u0 = userUuid(0);
+    const u1 = userUuid(1);
+
+    const league = await req<{ competition: OnlineCompetitionSnapshot }>(compDeps, u0, {
+      op: 'create',
+      kind: 'league',
+      name: 'Liga Reconciliación',
+      displayName: 'Valen',
+      config: { leagueFormat: 'elo', targetScore: 15, withFlor: false },
+      bots: [],
+    });
+    await req(compDeps, u1, { op: 'join', code: league.competition.code, displayName: 'Mati' });
+
+    // Caso 1: seat 0 aparece desconectado, pero abandoned_by_seat_id === 1 -> gana u0 (seat 0)
+    const ch1 = await req<{
+      match: { id: string };
+      roomId: string;
+      roomCode: string;
+    }>(compDeps, u0, {
+      op: 'create_challenge',
+      competitionId: league.competition.id,
+      opponentParticipantId: humanParticipantId(u1),
+    });
+    await joinRoom(roomDeps, u1, { code: ch1.roomCode, displayName: 'Mati' });
+    const room1 = (await roomStore.findRoomById(ch1.roomId))!;
+    expect(room1.status).toBe('PLAYING');
+
+    const commit1 = await roomStore.commitRoom({
+      roomId: room1.id,
+      expectedVersion: room1.version,
+      status: 'ABANDONED',
+      fullState: room1.full_state,
+      views: [],
+      resetSignals: false,
+      actor: { userId: u0, connected: false },
+      abandonedBySeatId: 1,
+    });
+    expect(commit1.ok).toBe(true);
+
+    const reconciled1 = await req<{ competition: OnlineCompetitionSnapshot }>(compDeps, u0, {
+      op: 'get',
+      competitionId: league.competition.id,
+    });
+    expect(reconciled1.competition.state.activeMatches).toHaveLength(0);
+    const match1 = reconciled1.competition.state.recentMatches.find((m) => m.id === ch1.match.id);
+    expect(match1).toMatchObject({
+      status: 'completed',
+      winnerId: humanParticipantId(u0),
+      settledBy: 'abandon',
+    });
+
+    // Caso 2: sin abandoned_by_seat_id (null), usa el fallback de asiento desconectado
+    const ch2 = await req<{
+      match: { id: string };
+      roomId: string;
+      roomCode: string;
+    }>(compDeps, u0, {
+      op: 'create_challenge',
+      competitionId: league.competition.id,
+      opponentParticipantId: humanParticipantId(u1),
+    });
+    await joinRoom(roomDeps, u1, { code: ch2.roomCode, displayName: 'Mati' });
+    const room2 = (await roomStore.findRoomById(ch2.roomId))!;
+    const commit2 = await roomStore.commitRoom({
+      roomId: room2.id,
+      expectedVersion: room2.version,
+      status: 'ABANDONED',
+      fullState: room2.full_state,
+      views: [],
+      resetSignals: false,
+      abandonedBySeatId: null,
+    });
+    expect(commit2.ok).toBe(true);
+    await roomStore.setSeatConnection(room2.id, u1, false);
+
+    const reconciled2 = await req<{ competition: OnlineCompetitionSnapshot }>(compDeps, u0, {
+      op: 'get',
+      competitionId: league.competition.id,
+    });
+    const match2 = reconciled2.competition.state.recentMatches.find((m) => m.id === ch2.match.id);
+    expect(match2).toMatchObject({
+      status: 'completed',
+      winnerId: humanParticipantId(u0),
+      settledBy: 'abandon',
+    });
   });
 });

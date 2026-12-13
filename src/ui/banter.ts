@@ -248,7 +248,7 @@ const VOICE_BANKS: Readonly<Record<PersonalityId, PersonalityVoiceBank>> = {
     closeEnvidoLost: [
       '¡Qué suerte tuviste ahí!',
       '¡Por uno solo me sacaste!',
-      'Safaste raspando, eh.',
+      'Zafaste raspando, eh.',
       '¡En el Truco te cobro doble!',
       'Mirá vos ese tanto justo.',
     ],
@@ -402,7 +402,7 @@ const VOICE_BANKS: Readonly<Record<PersonalityId, PersonalityVoiceBank>> = {
       '¿Estabas probando? ¡Mirá esto!',
       '¡Si es verso, vení a verlo!',
       '¡Más grande todavía, dale!',
-      '¡Te tiembla el pulso o pagás?',
+      '¿Te tiembla el pulso o pagás?',
       '¡A ver si me sacás la ficha!',
     ],
     envido: [

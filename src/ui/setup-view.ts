@@ -266,7 +266,7 @@ export function renderMainMenuView(
           </div>
           <div class="menu-hero-titles">
             <h1 class="menu-title">Truco Argentino</h1>
-            <p class="menu-subtitle">Mano a mano · Reglamento ASART</p>
+            <p class="menu-subtitle">1v1 · 2v2 · 3v3 · Reglamento ASART</p>
             <div class="menu-hero-divider" aria-hidden="true">${renderHeroDividerSvg()}</div>
           </div>
         </header>
@@ -342,9 +342,14 @@ export function renderMainMenuView(
 
   const nameInput = container.querySelector<HTMLInputElement>('[data-testid="player-name-input"]');
   if (nameInput) {
+    const syncNameCh = (): void => {
+      const len = Math.max(4, Math.min(24, nameInput.value.length + 1));
+      nameInput.style.setProperty('--name-ch', String(len));
+    };
     const commitName = (): void => {
       callbacks.onChangePlayerName(nameInput.value);
     };
+    nameInput.addEventListener('input', syncNameCh);
     nameInput.addEventListener('change', () => {
       if (pointerPending) {
         window.setTimeout(commitName, 50);
@@ -353,6 +358,9 @@ export function renderMainMenuView(
       }
     });
     nameInput.addEventListener('keydown', (e) => {
+      if (e.isComposing) {
+        return;
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         commitName();

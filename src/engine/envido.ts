@@ -122,7 +122,7 @@ export function resolveEnvidoShowdown(
         winnerTeam = seat.teamId;
         updated[cursor] = { ...seat, declaredEnvido: score };
         events.push({ type: 'ENVIDO_SCORE_DECLARED', seatId: cursor, score });
-      } else {
+      } else if (seatCount <= 2 || seat.teamId !== winnerTeam) {
         updated[cursor] = { ...seat, saidSonBuenas: true };
         events.push({ type: 'ENVIDO_SON_BUENAS', seatId: cursor });
       }

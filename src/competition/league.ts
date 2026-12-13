@@ -417,6 +417,35 @@ export interface RecordRankedMatchOutput {
   readonly alreadyProcessed: boolean;
 }
 
+function moderateBackgroundBotParticipant(
+  before: LeagueParticipant,
+  after: LeagueParticipant,
+): LeagueParticipant {
+  const rawDelta = after.elo - before.elo;
+  if (rawDelta === 0) {
+    return after;
+  }
+  const deviation = before.elo - before.baseElo;
+  const absDev = Math.abs(deviation);
+  if (absDev < 50) {
+    return after;
+  }
+  const pullMag = Math.min(8, Math.floor((absDev - 40) * 0.02));
+  if (pullMag <= 0) {
+    return after;
+  }
+  const pull = deviation > 0 ? -pullMag : pullMag;
+  const adjustedDelta =
+    rawDelta > 0 ? Math.max(1, rawDelta + pull) : Math.min(-1, rawDelta + pull);
+  const nextElo = Math.max(MIN_ELO, before.elo + adjustedDelta);
+  return {
+    ...after,
+    elo: nextElo,
+    peakElo: Math.max(before.peakElo, nextElo),
+    lastEloDelta: nextElo - before.elo,
+  };
+}
+
 /**
  * Records a completed Ranked match for the human player, updates Elos & H2H,
  * simulates a full matchday of 31 simultaneous AI-vs-AI matches across the remaining 62 bots
@@ -512,8 +541,14 @@ export function recordRankedMatchResult(
 
     const simRes = simulateBotVsBotMatch(botA, botB, input.targetScore, curRng, input.nowMs);
     curRng = simRes.nextRngState;
-    updates.set(simRes.updatedA.playerId, simRes.updatedA);
-    updates.set(simRes.updatedB.playerId, simRes.updatedB);
+    updates.set(
+      simRes.updatedA.playerId,
+      moderateBackgroundBotParticipant(botA, simRes.updatedA),
+    );
+    updates.set(
+      simRes.updatedB.playerId,
+      moderateBackgroundBotParticipant(botB, simRes.updatedB),
+    );
     curH2h = recordH2HResult(curH2h, botA.playerId, botB.playerId, simRes.winnerId);
     nextLastOpp[botA.playerId] = botB.playerId;
     nextLastOpp[botB.playerId] = botA.playerId;
