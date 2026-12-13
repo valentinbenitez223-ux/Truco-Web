@@ -89,6 +89,17 @@ interface CommsMountContext {
   lastComposerMode: 'idle' | 'recording' | 'sending';
   lastMessageCount: number;
   wasChatOpen: boolean;
+  lastMessagesKey: string;
+  lastAudioProgressKey: string;
+  lastAudioPlaying: boolean;
+  lastVoiceHeaderKey: string;
+  lastVoiceControlsKey: string;
+  lastFloatingVoiceKey: string;
+  lastToastHtml: string;
+  lastFabHtml: string;
+  lastActivityHtml: string;
+  lastErrorHtml: string;
+  lastHumanCount: number;
 }
 
 const MOUNTED_COMMS_CONTEXTS = new WeakMap<Element, CommsMountContext>();
@@ -187,7 +198,7 @@ function buildVoiceHeaderButtonHtml(state: OnlineCommsUiState): string {
     return `
       <span class="comms-voice-header-badge is-${voice.phase}">
         <span class="comms-voice-live-dot" aria-hidden="true"></span>
-        ${escapeHtml(label)}
+        <span data-comms-voice-elapsed-label>${escapeHtml(label)}</span>
       </span>
     `;
   }
@@ -365,7 +376,7 @@ function buildVoiceActiveControlsHtml(
     >
       <div class="comms-voice-pill-meta">
         <span class="comms-voice-live-dot ${voice.localSpeaking ? 'is-speaking' : ''}" aria-hidden="true"></span>
-        <span>${voice.phase === 'active' ? `Voz en vivo · ${formatCallElapsed(voice.connectedAtMs)}` : 'Conectando voz…'}</span>
+        <span data-comms-voice-pill-label>${voice.phase === 'active' ? `Voz en vivo · ${formatCallElapsed(voice.connectedAtMs)}` : 'Conectando voz…'}</span>
       </div>
       ${participantsHtml}
       ${autoplayBtn}
@@ -682,6 +693,10 @@ function buildQuickPhrasesHtml(): string {
   `;
 }
 
+function formatPresenceLabel(humanCount: number): string {
+  return `${humanCount} ${humanCount === 1 ? 'jugador en línea' : 'jugadores en línea'}`;
+}
+
 function buildPopupHtml(state: OnlineCommsUiState): string {
   if (!state.visible || !state.chatOpen) {
     return '';
@@ -697,7 +712,7 @@ function buildPopupHtml(state: OnlineCommsUiState): string {
       <header class="comms-popup-header">
         <div class="comms-popup-title-wrap">
           <strong class="comms-popup-title">Sala ${escapeHtml(state.roomCode)}</strong>
-          <span class="comms-popup-presence">${state.humanCount} ${state.humanCount === 1 ? 'en línea' : 'en línea'}</span>
+          <span class="comms-popup-presence">${formatPresenceLabel(state.humanCount)}</span>
         </div>
         <div class="comms-popup-header-actions">
           <span data-comms-voice-header-slot>${buildVoiceHeaderButtonHtml(state)}</span>
@@ -751,6 +766,165 @@ function getComposerMode(state: OnlineCommsUiState): 'idle' | 'recording' | 'sen
   return 'idle';
 }
 
+function computeMessagesRenderKey(state: OnlineCommsUiState): string {
+  const ids = state.messages.map((m) => m.id).join(',');
+  const { messageId, loadingId, errorId } = state.audioPlayback;
+  return `${state.viewerUserId}|${state.viewerSeatId}|${state.messages.length}|${ids}|${messageId ?? ''}|${loadingId ?? ''}|${errorId ?? ''}`;
+}
+
+function computeAudioProgressKey(playback: OnlineCommsAudioPlaybackUi): string {
+  return `${playback.messageId ?? ''}|${playback.playing ? 1 : 0}|${Math.round(playback.currentMs)}|${Math.round(playback.durationMs)}`;
+}
+
+function computeVoiceHeaderKey(state: OnlineCommsUiState): string {
+  return `${state.voice.phase}|${state.humanCount}|${state.voiceSupported ? 1 : 0}`;
+}
+
+function computeVoiceControlsKey(voice: VoiceRtcSnapshot, voiceBarMinimized: boolean): string {
+  const reqIn = voice.incomingRequest
+    ? `${voice.incomingRequest.callId}:${voice.incomingRequest.fromName}`
+    : '';
+  const reqOut = voice.outgoingRequest
+    ? `${voice.outgoingRequest.callId}:${voice.outgoingRequest.targetNames.join(',')}`
+    : '';
+  const peers = voice.participants
+    .map((p) => `${p.userId}:${p.displayName}:${p.muted ? 1 : 0}:${p.connectionState}`)
+    .join(',');
+  return [
+    voice.phase,
+    voice.callId ?? '',
+    reqIn,
+    reqOut,
+    peers,
+    voice.localMuted ? 1 : 0,
+    voice.remoteDeafened ? 1 : 0,
+    voice.autoplayBlocked ? 1 : 0,
+    voice.statusNotice ?? '',
+    voiceBarMinimized ? 1 : 0,
+  ].join('|');
+}
+
+function computeFloatingVoiceKey(state: OnlineCommsUiState): string {
+  return `${state.visible ? 1 : 0}|${state.chatOpen ? 1 : 0}|${computeVoiceControlsKey(
+    state.voice,
+    Boolean(state.voiceBarMinimized),
+  )}`;
+}
+
+function patchActiveAudioBubbleInPlace(
+  listEl: Element,
+  state: OnlineCommsUiState,
+  prevPlaying: boolean,
+): boolean {
+  const activeId = state.audioPlayback.messageId;
+  if (!activeId) {
+    return true;
+  }
+  const msg = state.messages.find((m) => m.id === activeId && m.kind === 'audio');
+  if (!msg) {
+    return false;
+  }
+  const escapedId = activeId.replace(/["\\]/g, '\\$&');
+  const card = listEl.querySelector?.(`[data-testid="chat-audio-bubble-${escapedId}"]`) ?? null;
+  if (!card) {
+    return false;
+  }
+
+  const isPlaying = state.audioPlayback.playing;
+  const totalMs =
+    state.audioPlayback.durationMs > 0
+      ? state.audioPlayback.durationMs
+      : msg.audioDurationMs ?? 1000;
+  const progress =
+    totalMs > 0 ? Math.max(0, Math.min(1, state.audioPlayback.currentMs / totalMs)) : 0;
+  const displayMs = isPlaying ? state.audioPlayback.currentMs : msg.audioDurationMs ?? totalMs;
+  const ariaNow = String(Math.round(progress * 100));
+
+  card.classList?.toggle('is-playing', isPlaying);
+
+  const playBtn = card.querySelector?.('.comms-audio-play-btn') ?? null;
+  if (playBtn && isPlaying !== prevPlaying) {
+    playBtn.innerHTML = renderPlayPauseIconSvg(isPlaying, 15);
+    playBtn.setAttribute(
+      'aria-label',
+      isPlaying ? 'Pausar nota de audio' : 'Reproducir nota de audio',
+    );
+  }
+
+  const track = card.querySelector?.('.comms-audio-wave-track') ?? null;
+  if (track && track.getAttribute?.('aria-valuenow') !== ariaNow) {
+    track.setAttribute?.('aria-valuenow', ariaNow);
+  }
+
+  const barEls = card.querySelectorAll?.('.comms-wave-bar');
+  if (barEls && barEls.length > 0) {
+    const activeBars = Math.round(progress * barEls.length);
+    for (let i = 0; i < barEls.length; i += 1) {
+      barEls[i]?.classList?.toggle('is-played', i < activeBars);
+    }
+  }
+
+  const durEl = card.querySelector?.('.comms-audio-dur') ?? null;
+  if (durEl) {
+    const nextDur =
+      state.audioPlayback.errorId === activeId ? 'Error' : formatAudioDuration(displayMs);
+    if (durEl.textContent !== nextDur) {
+      durEl.textContent = nextDur;
+    }
+  }
+
+  return true;
+}
+
+function patchVoiceControlsTickInPlace(slot: Element, voice: VoiceRtcSnapshot): boolean {
+  if (voice.phase !== 'active' && voice.phase !== 'connecting') {
+    return true;
+  }
+  const liveDot = slot.querySelector?.('.comms-voice-live-dot') ?? null;
+  if (!liveDot) {
+    return false;
+  }
+  liveDot.classList?.toggle('is-speaking', voice.localSpeaking);
+
+  const labelEl = slot.querySelector?.('[data-comms-voice-pill-label]') ?? null;
+  if (!labelEl) {
+    return false;
+  }
+  const nextLabel =
+    voice.phase === 'active'
+      ? `Voz en vivo · ${formatCallElapsed(voice.connectedAtMs)}`
+      : 'Conectando voz…';
+  if (labelEl.textContent !== nextLabel) {
+    labelEl.textContent = nextLabel;
+  }
+  return true;
+}
+
+function patchRecordingBarInPlace(composerSlot: Element, state: OnlineCommsUiState): boolean {
+  const timerEl = composerSlot.querySelector?.('.comms-rec-timer') ?? null;
+  const barEls = composerSlot.querySelectorAll?.('.comms-rec-bar');
+  const nextBars =
+    state.recording.bars.length > 0 ? state.recording.bars : normalizeWaveform([], 12);
+  if (!timerEl || !barEls || barEls.length !== nextBars.length) {
+    return false;
+  }
+  const nextTimer = `${formatAudioDuration(state.recording.elapsedMs)} / ${formatAudioDuration(VOICE_NOTE_MAX_DURATION_MS)}`;
+  if (timerEl.textContent !== nextTimer) {
+    timerEl.textContent = nextTimer;
+  }
+  for (let i = 0; i < nextBars.length; i += 1) {
+    const barEl = barEls[i] as HTMLElement | undefined;
+    if (!barEl?.style) {
+      return false;
+    }
+    const nextHeight = `${Math.max(18, Math.min(100, nextBars[i]!))}%`;
+    if (barEl.style.height !== nextHeight) {
+      barEl.style.height = nextHeight;
+    }
+  }
+  return true;
+}
+
 function scrollListToBottom(listEl: Element): void {
   const el = listEl as HTMLElement;
   el.scrollTop = el.scrollHeight;
@@ -771,6 +945,11 @@ export function mountOrPatchOnlineCommsView(
       return;
     }
 
+    const toastHtml = buildPreviewToastHtml(state);
+    const fabHtml = buildFloatingFabHtml(state);
+    const activityHtml = state.chatOpen ? buildActivityHtml(state) : '';
+    const errorHtml = state.chatOpen ? buildErrorHtml(state) : '';
+
     container.innerHTML = renderOnlineCommsHtml(state);
     const layer = container.querySelector?.('[data-testid="online-comms-layer"]') ?? null;
     if (!layer) {
@@ -783,6 +962,19 @@ export function mountOrPatchOnlineCommsView(
       lastComposerMode: getComposerMode(state),
       lastMessageCount: state.messages.length,
       wasChatOpen: state.chatOpen,
+      lastMessagesKey: state.chatOpen ? computeMessagesRenderKey(state) : '',
+      lastAudioProgressKey: state.chatOpen ? computeAudioProgressKey(state.audioPlayback) : '',
+      lastAudioPlaying: state.audioPlayback.playing,
+      lastVoiceHeaderKey: state.chatOpen ? computeVoiceHeaderKey(state) : '',
+      lastVoiceControlsKey: state.chatOpen
+        ? computeVoiceControlsKey(state.voice, Boolean(state.voiceBarMinimized))
+        : '',
+      lastFloatingVoiceKey: computeFloatingVoiceKey(state),
+      lastToastHtml: toastHtml,
+      lastFabHtml: fabHtml,
+      lastActivityHtml: activityHtml,
+      lastErrorHtml: errorHtml,
+      lastHumanCount: state.chatOpen ? state.humanCount : -1,
     };
     MOUNTED_COMMS_CONTEXTS.set(layer, ctx);
 
@@ -916,13 +1108,30 @@ export function mountOrPatchOnlineCommsView(
   const popupSlot = existingLayer.querySelector('[data-comms-popup-slot]');
 
   if (toastSlot) {
-    toastSlot.innerHTML = buildPreviewToastHtml(state);
+    const nextToastHtml = buildPreviewToastHtml(state);
+    if (nextToastHtml !== existingCtx.lastToastHtml) {
+      toastSlot.innerHTML = nextToastHtml;
+      existingCtx.lastToastHtml = nextToastHtml;
+    }
   }
+  const nextFloatingVoiceKey = computeFloatingVoiceKey(state);
   if (voiceFloatSlot) {
-    voiceFloatSlot.innerHTML = buildFloatingVoiceHtml(state);
+    if (nextFloatingVoiceKey !== existingCtx.lastFloatingVoiceKey) {
+      voiceFloatSlot.innerHTML = buildFloatingVoiceHtml(state);
+    } else if (state.visible && !state.chatOpen && !state.voiceBarMinimized) {
+      if (!patchVoiceControlsTickInPlace(voiceFloatSlot, state.voice)) {
+        voiceFloatSlot.innerHTML = buildFloatingVoiceHtml(state);
+      }
+    }
   }
+  existingCtx.lastFloatingVoiceKey = nextFloatingVoiceKey;
+
   if (fabSlot) {
-    fabSlot.innerHTML = buildFloatingFabHtml(state);
+    const nextFabHtml = buildFloatingFabHtml(state);
+    if (nextFabHtml !== existingCtx.lastFabHtml) {
+      fabSlot.innerHTML = nextFabHtml;
+      existingCtx.lastFabHtml = nextFabHtml;
+    }
   }
 
   if (!state.visible || !state.chatOpen) {
@@ -932,14 +1141,40 @@ export function mountOrPatchOnlineCommsView(
     existingCtx.wasChatOpen = false;
     existingCtx.lastComposerMode = getComposerMode(state);
     existingCtx.lastMessageCount = state.messages.length;
+    existingCtx.lastMessagesKey = '';
+    existingCtx.lastAudioProgressKey = '';
+    existingCtx.lastAudioPlaying = state.audioPlayback.playing;
+    existingCtx.lastVoiceHeaderKey = '';
+    existingCtx.lastVoiceControlsKey = '';
+    existingCtx.lastActivityHtml = '';
+    existingCtx.lastErrorHtml = '';
+    existingCtx.lastHumanCount = -1;
     return;
   }
+
+  const nextMessagesKey = computeMessagesRenderKey(state);
+  const nextAudioProgressKey = computeAudioProgressKey(state.audioPlayback);
+  const nextVoiceHeaderKey = computeVoiceHeaderKey(state);
+  const nextVoiceControlsKey = computeVoiceControlsKey(
+    state.voice,
+    Boolean(state.voiceBarMinimized),
+  );
+  const nextActivityHtml = buildActivityHtml(state);
+  const nextErrorHtml = buildErrorHtml(state);
 
   if (popupSlot && !existingCtx.wasChatOpen) {
     popupSlot.innerHTML = buildPopupHtml(state);
     existingCtx.wasChatOpen = true;
     existingCtx.lastComposerMode = getComposerMode(state);
     existingCtx.lastMessageCount = state.messages.length;
+    existingCtx.lastMessagesKey = nextMessagesKey;
+    existingCtx.lastAudioProgressKey = nextAudioProgressKey;
+    existingCtx.lastAudioPlaying = state.audioPlayback.playing;
+    existingCtx.lastVoiceHeaderKey = nextVoiceHeaderKey;
+    existingCtx.lastVoiceControlsKey = nextVoiceControlsKey;
+    existingCtx.lastActivityHtml = nextActivityHtml;
+    existingCtx.lastErrorHtml = nextErrorHtml;
+    existingCtx.lastHumanCount = state.humanCount;
     const listEl = popupSlot.querySelector('[data-comms-messages-list]');
     if (listEl) {
       scrollListToBottom(listEl);
@@ -951,51 +1186,91 @@ export function mountOrPatchOnlineCommsView(
     return;
   }
 
-  const headerPresence = popupSlot.querySelector('.comms-popup-presence');
-  if (headerPresence) {
-    headerPresence.textContent = `${state.humanCount} en línea`;
+  if (state.humanCount !== existingCtx.lastHumanCount) {
+    const headerPresence = popupSlot.querySelector('.comms-popup-presence');
+    if (headerPresence) {
+      headerPresence.textContent = formatPresenceLabel(state.humanCount);
+    }
+    existingCtx.lastHumanCount = state.humanCount;
   }
 
   const voiceHeaderSlot = popupSlot.querySelector('[data-comms-voice-header-slot]');
   if (voiceHeaderSlot) {
-    voiceHeaderSlot.innerHTML = buildVoiceHeaderButtonHtml(state);
+    if (nextVoiceHeaderKey !== existingCtx.lastVoiceHeaderKey) {
+      voiceHeaderSlot.innerHTML = buildVoiceHeaderButtonHtml(state);
+    } else if (state.voice.phase === 'active') {
+      const labelEl = voiceHeaderSlot.querySelector?.('[data-comms-voice-elapsed-label]') ?? null;
+      if (!labelEl) {
+        voiceHeaderSlot.innerHTML = buildVoiceHeaderButtonHtml(state);
+      } else {
+        const nextLabel = `En voz · ${formatCallElapsed(state.voice.connectedAtMs)}`;
+        if (labelEl.textContent !== nextLabel) {
+          labelEl.textContent = nextLabel;
+        }
+      }
+    }
   }
+  existingCtx.lastVoiceHeaderKey = nextVoiceHeaderKey;
 
   const voiceStripSlot = popupSlot.querySelector('[data-comms-voice-strip-slot]');
   if (voiceStripSlot) {
-    voiceStripSlot.innerHTML = buildVoiceStripHtml(state);
+    if (nextVoiceControlsKey !== existingCtx.lastVoiceControlsKey) {
+      voiceStripSlot.innerHTML = buildVoiceStripHtml(state);
+    } else if (!patchVoiceControlsTickInPlace(voiceStripSlot, state.voice)) {
+      voiceStripSlot.innerHTML = buildVoiceStripHtml(state);
+    }
   }
+  existingCtx.lastVoiceControlsKey = nextVoiceControlsKey;
 
   const listEl = popupSlot.querySelector('[data-comms-messages-list]');
   if (listEl) {
-    const htmlList = listEl as HTMLElement;
-    const prevScrollTop = htmlList.scrollTop;
-    const distanceFromBottom =
-      htmlList.scrollHeight - prevScrollTop - htmlList.clientHeight;
-    const nearBottom = distanceFromBottom <= 88;
-    const prevCount = existingCtx.lastMessageCount;
-    const lastMsg = state.messages[state.messages.length - 1];
-    const selfSent =
-      state.messages.length > prevCount &&
-      lastMsg !== undefined &&
-      lastMsg.userId === state.viewerUserId;
+    if (nextMessagesKey !== existingCtx.lastMessagesKey) {
+      const htmlList = listEl as HTMLElement;
+      const prevScrollTop = htmlList.scrollTop;
+      const distanceFromBottom =
+        htmlList.scrollHeight - prevScrollTop - htmlList.clientHeight;
+      const nearBottom = distanceFromBottom <= 88;
+      const prevCount = existingCtx.lastMessageCount;
+      const lastMsg = state.messages[state.messages.length - 1];
+      const selfSent =
+        state.messages.length > prevCount &&
+        lastMsg !== undefined &&
+        lastMsg.userId === state.viewerUserId;
 
-    listEl.innerHTML = buildMessagesListHtml(state);
-    if (state.messages.length > prevCount && (nearBottom || selfSent)) {
-      scrollListToBottom(listEl);
-    } else {
-      htmlList.scrollTop = prevScrollTop;
+      listEl.innerHTML = buildMessagesListHtml(state);
+      if (state.messages.length > prevCount && (nearBottom || selfSent)) {
+        scrollListToBottom(listEl);
+      } else {
+        htmlList.scrollTop = prevScrollTop;
+      }
+    } else if (nextAudioProgressKey !== existingCtx.lastAudioProgressKey) {
+      const patched = patchActiveAudioBubbleInPlace(
+        listEl,
+        state,
+        existingCtx.lastAudioPlaying,
+      );
+      if (!patched) {
+        const htmlList = listEl as HTMLElement;
+        const prevScrollTop = htmlList.scrollTop;
+        listEl.innerHTML = buildMessagesListHtml(state);
+        htmlList.scrollTop = prevScrollTop;
+      }
     }
   }
+  existingCtx.lastMessagesKey = nextMessagesKey;
+  existingCtx.lastAudioProgressKey = nextAudioProgressKey;
+  existingCtx.lastAudioPlaying = state.audioPlayback.playing;
 
   const activitySlot = popupSlot.querySelector('[data-comms-activity-slot]');
-  if (activitySlot) {
-    activitySlot.innerHTML = buildActivityHtml(state);
+  if (activitySlot && nextActivityHtml !== existingCtx.lastActivityHtml) {
+    activitySlot.innerHTML = nextActivityHtml;
+    existingCtx.lastActivityHtml = nextActivityHtml;
   }
 
   const errorSlot = popupSlot.querySelector('[data-comms-error-slot]');
-  if (errorSlot) {
-    errorSlot.innerHTML = buildErrorHtml(state);
+  if (errorSlot && nextErrorHtml !== existingCtx.lastErrorHtml) {
+    errorSlot.innerHTML = nextErrorHtml;
+    existingCtx.lastErrorHtml = nextErrorHtml;
   }
 
   const nextComposerMode = getComposerMode(state);
@@ -1004,7 +1279,9 @@ export function mountOrPatchOnlineCommsView(
     if (nextComposerMode !== existingCtx.lastComposerMode) {
       composerSlot.innerHTML = buildComposerHtml(state);
     } else if (nextComposerMode === 'recording') {
-      composerSlot.innerHTML = buildComposerHtml(state);
+      if (!patchRecordingBarInPlace(composerSlot, state)) {
+        composerSlot.innerHTML = buildComposerHtml(state);
+      }
     } else if (nextComposerMode === 'idle') {
       const submitBtn = composerSlot.querySelector<HTMLButtonElement>('[data-testid="online-chat-submit-btn"]');
       if (submitBtn) {

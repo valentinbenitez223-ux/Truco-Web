@@ -119,12 +119,15 @@ export function sanitizeMatchHistoryEntry(raw: unknown): MatchHistoryEntry | nul
     return null;
   }
   const pts = isRecord(raw.pointsByCategory) ? raw.pointsByCategory : {};
+  const rawOpponentName =
+    typeof raw.opponentName === 'string' ? raw.opponentName.trim().slice(0, 64) : '';
   return {
     id: raw.id,
     finishedAt: raw.finishedAt,
     durationMs: nonNegInt(raw.durationMs),
     difficulty: raw.difficulty,
     personality: raw.personality,
+    ...(rawOpponentName ? { opponentName: rawOpponentName } : {}),
     playerScore: nonNegInt(raw.playerScore),
     aiScore: nonNegInt(raw.aiScore),
     winner: raw.winner,

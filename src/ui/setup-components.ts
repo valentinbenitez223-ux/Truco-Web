@@ -61,6 +61,7 @@ export interface MenuTopBarParams {
 export function renderMenuTopBar(params: MenuTopBarParams): string {
   const { playerName, humanElo, humanDivision, isOffline } = params;
   const offlineBadgeHtml = renderOfflineBadge(isOffline);
+  const nameCh = Math.max(4, Math.min(24, playerName.trim().length + 1));
 
   return `
     <header class="menu-top-bar" data-testid="setup-shared-header">
@@ -73,9 +74,12 @@ export function renderMenuTopBar(params: MenuTopBarParams): string {
             maxlength="24"
             class="player-name-input is-header-input"
             data-testid="player-name-input"
+            style="--name-ch:${nameCh}"
             value="${escapeHtml(playerName)}"
             aria-label="Nombre de jugador"
             placeholder="Tu apodo"
+            autocomplete="nickname"
+            enterkeyhint="done"
           />
           <button
             type="button"

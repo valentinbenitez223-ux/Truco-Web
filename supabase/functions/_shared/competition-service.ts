@@ -292,8 +292,17 @@ async function reconcileActiveRoomMatches(
     const seats: readonly RoomSeatRow[] = await deps.roomStore.listSeats(room.id);
     let abandonedBySeatId: number | undefined;
     if (room.status === 'ABANDONED') {
-      const disconnected = seats.find((s) => !s.connected);
-      abandonedBySeatId = disconnected?.seat_id ?? 0;
+      if (
+        typeof room.abandoned_by_seat_id === 'number' &&
+        Number.isInteger(room.abandoned_by_seat_id) &&
+        room.abandoned_by_seat_id >= 0 &&
+        room.abandoned_by_seat_id <= 5
+      ) {
+        abandonedBySeatId = room.abandoned_by_seat_id;
+      } else {
+        const disconnected = seats.find((s) => !s.connected);
+        abandonedBySeatId = disconnected?.seat_id ?? 0;
+      }
     }
     const settled = await settleCompetitionMatchFromRoom(deps, {
       competitionId: latest.id,
@@ -827,6 +836,20 @@ async function handleCancelChallenge(
       const room = await deps.roomStore.findRoomById(active.roomId);
       if (room && room.status === 'PLAYING') {
         throw new RoomServiceError('ROOM_NOT_ACTIVE', 'La partida ya está en juego en la mesa');
+      }
+      if (room && room.status === 'WAITING') {
+        const roomCommit = await deps.roomStore.commitRoom({
+          roomId: room.id,
+          expectedVersion: room.version,
+          status: 'ABANDONED',
+          fullState: null,
+          views: [],
+          resetSignals: false,
+          actor: { userId, connected: false },
+        });
+        if (!roomCommit.ok) {
+          continue;
+        }
       }
     }
 

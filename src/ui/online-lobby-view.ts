@@ -717,14 +717,25 @@ function renderCreateInitialBotsSection(state: OnlineLobbyUiState): string {
       `;
     }
 
+    const groupedBotOptionsHtml = ROOM_BOT_DIFFICULTIES.map((diff) => {
+      const botsInDiff = ONLINE_BOT_CATALOG.filter((bot) => bot.difficulty === diff);
+      if (botsInDiff.length === 0) {
+        return '';
+      }
+      const optionsHtml = botsInDiff
+        .map((bot) => {
+          const usedByOther = Array.from(usedBotIdsBySeat.entries()).some(
+            ([otherSeat, otherBotId]) => otherSeat !== seatId && otherBotId === bot.id,
+          );
+          return `<option value="${bot.id}" ${assigned.botId === bot.id ? 'selected' : ''} ${usedByOther ? 'disabled' : ''}>${escapeHtml(bot.name)} (${bot.baseElo} Elo)</option>`;
+        })
+        .join('');
+      return `<optgroup label="${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[diff])}">${optionsHtml}</optgroup>`;
+    }).join('');
+
     const botOptionsHtml = [
       `<option value="__auto__" ${!assigned.botId ? 'selected' : ''}>Bot aleatorio (${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[assigned.difficulty])})</option>`,
-      ...ONLINE_BOT_CATALOG.map((bot) => {
-        const usedByOther = Array.from(usedBotIdsBySeat.entries()).some(
-          ([otherSeat, otherBotId]) => otherSeat !== seatId && otherBotId === bot.id,
-        );
-        return `<option value="${bot.id}" ${assigned.botId === bot.id ? 'selected' : ''} ${usedByOther ? 'disabled' : ''}>${escapeHtml(bot.name)} (${escapeHtml(ROOM_BOT_DIFFICULTY_LABELS[bot.difficulty])})</option>`;
-      }),
+      groupedBotOptionsHtml,
     ].join('');
 
     return `

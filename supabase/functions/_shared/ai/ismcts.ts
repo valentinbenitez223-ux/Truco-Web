@@ -1,4 +1,4 @@
-import { Action, getTrucoStrength, PlayerObservation, SeatId, TeamId } from '../engine/index.ts';
+import { Action, Card, getTrucoStrength, PlayerObservation, SeatId, TeamId } from '../engine/index.ts';
 import { BeliefDistribution } from './belief-tracker.ts';
 import { buildEffectiveStrengthLookup, computeBlockerContext } from './blockers.ts';
 import { shouldPreferTacticalPardaInTrick0 } from './evaluator.ts';
@@ -410,6 +410,7 @@ export function runIsmcts(
   handPotential: number,
   rng: () => number,
   deadlineOverrideMs?: number,
+  extraDeadCards?: readonly Card[],
 ): Action {
   const rootLegalEngine = obs.legalActions;
   if (rootLegalEngine.length === 1) {
@@ -437,7 +438,7 @@ export function runIsmcts(
   const utilMode: UtilityMode = spec.usesExactEndgame ? 'dp_exact' : 'malas_buenas';
   const oppSeatId = obs.seats.find((s) => s.teamId !== myTeam)!.seatId;
   const oppAtMatchPoint = oppScore >= targetScore - 1;
-  const blockerCtx = spec.usesBlockers ? computeBlockerContext(obs) : null;
+  const blockerCtx = spec.usesBlockers ? computeBlockerContext(obs, extraDeadCards) : null;
   const myEffLookup =
     spec.level >= 7 && blockerCtx
       ? buildEffectiveStrengthLookup(blockerCtx.mySeenLo, blockerCtx.mySeenHi)

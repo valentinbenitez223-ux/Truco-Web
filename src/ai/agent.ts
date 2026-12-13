@@ -446,6 +446,7 @@ export function createAiAgent(config: AiAgentConfig): AiAgent {
               evalData.twoTrickPotential,
               rng,
               ismctsDeadline,
+              extraDeadCards,
             );
           }
         }

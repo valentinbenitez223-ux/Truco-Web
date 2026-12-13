@@ -64,6 +64,7 @@ export interface MatchHistoryEntry {
   readonly durationMs: number;
   readonly difficulty: DifficultyId;
   readonly personality: PersonalityId;
+  readonly opponentName?: string;
   readonly playerScore: number;
   readonly aiScore: number;
   readonly winner: TeamId;

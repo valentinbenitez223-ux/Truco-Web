@@ -197,6 +197,28 @@ export function getTrucoStakeBadge(
   }
 }
 
+function parseOpponentDisplayLabel(label: string): {
+  readonly primary: string;
+  readonly secondary: string | null;
+} {
+  const trimmed = label.trim();
+  const parenMatch = /^(.+?)\s*\(([^()]+)\)$/.exec(trimmed);
+  if (parenMatch) {
+    return {
+      primary: parenMatch[1]!.trim(),
+      secondary: parenMatch[2]!.trim(),
+    };
+  }
+  const eloMatch = /^(.+?)\s*·\s*(\d+\s*Elo)$/i.exec(trimmed);
+  if (eloMatch) {
+    return {
+      primary: eloMatch[1]!.trim(),
+      secondary: eloMatch[2]!.trim(),
+    };
+  }
+  return { primary: trimmed, secondary: null };
+}
+
 function renderTrickColumn(
   trick: TrickState | undefined,
   index: 0 | 1 | 2,
@@ -1075,6 +1097,16 @@ export function renderTableView(
     const thinkingSeatId = teamState?.thinkingSeatId ?? null;
     const bySeatSignals = teamState?.partnerSignalsBySeat ?? {};
 
+    const northBubbleSlotHtml = `${
+      northBubble
+        ? renderSpeechBubbleHtml(northBubble, `seat-bubble-${northSeatId}`, false, false)
+        : ''
+    }${
+      !northBubble && thinkingSeatId === northSeatId && !isResolvingPicaParallel
+        ? renderThinkingHtml({ active: true, text: null }, false)
+        : ''
+    }`.trim();
+
     topZoneHtml = `
       <section
         class="opponent-zone team-north-zone ${isNorthFolded ? 'is-folded' : ''} ${obs.activeSeatId === northSeatId && !isMatchOverFelt && !isResolvingPicaParallel ? 'is-active-turn' : ''}"
@@ -1092,18 +1124,7 @@ export function renderTableView(
         <div class="opp-cards" data-seat-cards="${northSeatId}" aria-label="Cartas de ${escapeHtml(northLabel)}: ${northSeat?.cardsRemaining ?? 0}">
           ${northBacks}
         </div>
-        <div class="bubble-slot">
-          ${
-            northBubble
-              ? renderSpeechBubbleHtml(northBubble, `seat-bubble-${northSeatId}`, false, false)
-              : ''
-          }
-          ${
-            !northBubble && thinkingSeatId === northSeatId && !isResolvingPicaParallel
-              ? renderThinkingHtml({ active: true, text: null }, false)
-              : ''
-          }
-        </div>
+        <div class="bubble-slot">${northBubbleSlotHtml}</div>
       </section>
     `;
 
@@ -1187,6 +1208,16 @@ export function renderTableView(
       })
       .join('');
 
+    const northBubbleSlotHtml = `${
+      northBubble
+        ? renderSpeechBubbleHtml(northBubble, `seat-bubble-${northSeatId}`, true, false)
+        : ''
+    }${
+      !northBubble && thinkingSeatId === northSeatId
+        ? renderThinkingHtml({ active: true, text: null }, false)
+        : ''
+    }`.trim();
+
     topZoneHtml = `
       <section
         class="opponent-zone team-north-zone ${isNorthFolded ? 'is-folded' : ''} ${obs.activeSeatId === northSeatId && !isMatchOverFelt ? 'is-active-turn' : ''}"
@@ -1205,18 +1236,7 @@ export function renderTableView(
         <div class="opp-cards" data-seat-cards="${northSeatId}" aria-label="Cartas de ${escapeHtml(northLabel)}: ${northSeat?.cardsRemaining ?? 0}">
           ${northBacks}
         </div>
-        <div class="bubble-slot">
-          ${
-            northBubble
-              ? renderSpeechBubbleHtml(northBubble, `seat-bubble-${northSeatId}`, true, false)
-              : ''
-          }
-          ${
-            !northBubble && thinkingSeatId === northSeatId
-              ? renderThinkingHtml({ active: true, text: null }, false)
-              : ''
-          }
-        </div>
+        <div class="bubble-slot">${northBubbleSlotHtml}</div>
       </section>
     `;
 
@@ -1256,28 +1276,35 @@ export function renderTableView(
           : escapeHtml(resolvedOppName)
         : 'la IA';
     const oppBubbleResolved = teamState?.seatBubbles[oppSeatId] ?? oppBubble;
+    const oppParts = parseOpponentDisplayLabel(oppDisplayLabel);
+    const oppTagBadgesHtml =
+      modeBadgeHtml || obs.manoSeatId === oppSeatId
+        ? `<div class="opp-tag-badges">${modeBadgeHtml}${obs.manoSeatId === oppSeatId ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}</div>`
+        : '';
+    const oppBubbleSlotHtml = `${
+      oppBubbleResolved
+        ? renderSpeechBubbleHtml(oppBubbleResolved, 'opponent-bubble', false, isOppBubbleFresh)
+        : ''
+    }${renderThinkingHtml(opponentThinking, oppBubbleResolved !== null)}`.trim();
     topZoneHtml = `
       <section
-        class="opponent-zone ${obs.activeSeatId === oppSeatId && !isMatchOverFelt ? 'is-active-turn' : ''}"
+        class="opponent-zone is-duel-zone ${obs.activeSeatId === oppSeatId && !isMatchOverFelt ? 'is-active-turn' : ''}"
         data-testid="opponent-zone"
         data-seat-id="${oppSeatId}"
         aria-label="Zona del rival"
       >
-        <div class="player-tag">
-          ${modeBadgeHtml}
-          <span class="seat-name" data-testid="opponent-label">${escapeHtml(oppDisplayLabel)}</span>
-          ${obs.manoSeatId === oppSeatId ? '<span class="mano-badge" data-testid="mano-badge-ia">MANO</span>' : ''}
+        <div class="player-tag is-duel-tag">
+          <div class="opp-identity-block">
+            <span class="seat-name seat-name-stack" data-testid="opponent-label">
+              <span class="seat-name-primary">${escapeHtml(oppParts.primary)}</span>
+              ${oppParts.secondary ? `<span class="seat-name-secondary">${escapeHtml(oppParts.secondary)}</span>` : ''}
+            </span>
+            ${oppTagBadgesHtml}
+          </div>
         </div>
+        <div class="bubble-slot">${oppBubbleSlotHtml}</div>
         <div class="opp-cards" data-seat-cards="${oppSeatId}" aria-label="Cartas restantes de ${oppAriaActor}: ${seatOpp?.cardsRemaining ?? 0}">
           ${oppBacks}
-        </div>
-        <div class="bubble-slot">
-          ${
-            oppBubbleResolved
-              ? renderSpeechBubbleHtml(oppBubbleResolved, 'opponent-bubble', false, isOppBubbleFresh)
-              : ''
-          }
-          ${renderThinkingHtml(opponentThinking, oppBubbleResolved !== null)}
         </div>
       </section>
     `;
@@ -1687,6 +1714,27 @@ export function patchTableMuteButton(container: HTMLElement, soundEnabled: boole
 }
 
 /**
+ * Lightweight in-place DOM patch for the Mazo confirmation button (preserves running WAAPI animations).
+ */
+export function patchTableMazoButton(container: HTMLElement, armed: boolean): boolean {
+  const btn = container.querySelector<HTMLButtonElement>('[data-testid="action-GO_TO_MAZO"]');
+  if (!btn) {
+    return false;
+  }
+  const labelEl = btn.querySelector<HTMLElement>('.action-btn-label');
+  if (!labelEl) {
+    return false;
+  }
+  btn.classList.toggle('is-armed', armed);
+  btn.setAttribute(
+    'aria-label',
+    armed ? 'Confirmar irse al Mazo (tocá otra vez)' : 'Irse al Mazo',
+  );
+  labelEl.textContent = armed ? '¿Mazo?' : 'Mazo';
+  return true;
+}
+
+/**
  * Lightweight in-place DOM patch for the Signals popover (preserves running WAAPI animations).
  */
 export function patchTableSignalsPopover(
@@ -1751,7 +1799,7 @@ export function patchTableOfflineBadge(container: HTMLElement, isOffline: boolea
   if (!felt) {
     return false;
   }
-  const existing = felt.querySelector<HTMLElement>('[data-testid="offline-badge"]');
+  const existing = felt.querySelector<HTMLElement>('[data-testid="pwa-offline-badge"]');
   if (isOffline && !existing) {
     const decoCorners = felt.querySelector('.felt-deco-corners');
     if (decoCorners) {
@@ -1790,6 +1838,8 @@ export function patchTableThinkingIndicator(
     const html = renderThinkingHtml(opponentThinking, oppBubble !== null);
     if (html) {
       slot.insertAdjacentHTML('beforeend', html);
+    } else if (slot.children.length === 0) {
+      slot.textContent = '';
     }
     return true;
   }
@@ -1799,6 +1849,11 @@ export function patchTableThinkingIndicator(
   const isResolvingPicaParallel = Boolean(teamState?.resolvingPicaPicaParallel);
 
   tableScreen.querySelectorAll('[data-testid="opponent-thinking"]').forEach((el) => el.remove());
+
+  const northSlot = container.querySelector<HTMLElement>('[data-testid="seat-north"] .bubble-slot');
+  if (northSlot && northSlot.children.length === 0) {
+    northSlot.textContent = '';
+  }
 
   if (thinkingSeatId === null || isResolvingPicaParallel) {
     return true;
@@ -1810,8 +1865,7 @@ export function patchTableThinkingIndicator(
       : getSeatAtRelativeOffset(viewerSeatId, 2, 4);
   if (thinkingSeatId === northSeatId) {
     if (!seatBubbles[northSeatId]) {
-      const slot = container.querySelector<HTMLElement>('[data-testid="seat-north"] .bubble-slot');
-      slot?.insertAdjacentHTML('beforeend', renderThinkingHtml({ active: true, text: null }, false));
+      northSlot?.insertAdjacentHTML('beforeend', renderThinkingHtml({ active: true, text: null }, false));
     }
     return true;
   }

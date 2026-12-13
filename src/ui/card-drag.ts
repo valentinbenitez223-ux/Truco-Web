@@ -41,24 +41,22 @@ function isInsideFeltDropZone(
   clientX: number,
   clientY: number,
   dy: number,
-  feltEl: HTMLElement | null,
+  feltRect: DOMRect | null,
+  isMobileViewport: boolean,
 ): boolean {
-  if (!feltEl) {
+  if (!feltRect) {
     return dy <= -MOBILE_SWIPE_UP_PX;
   }
-  const rect = feltEl.getBoundingClientRect();
   const insideFelt =
-    clientX >= rect.left - 8 &&
-    clientX <= rect.right + 8 &&
-    clientY >= rect.top - 4 &&
-    clientY <= rect.bottom + 14;
+    clientX >= feltRect.left - 8 &&
+    clientX <= feltRect.right + 8 &&
+    clientY >= feltRect.top - 4 &&
+    clientY <= feltRect.bottom + 14;
   const mobileSwipeUp =
-    typeof window !== 'undefined' &&
-    window.innerWidth < 768 &&
+    isMobileViewport &&
     dy <= -MOBILE_SWIPE_UP_PX &&
-    clientX >= rect.left - 12 &&
-    clientX <= rect.right + 12 &&
-    clientY >= rect.top - 10;
+    clientX >= feltRect.left - 12 &&
+    clientX <= feltRect.right + 12;
   return insideFelt || mobileSwipeUp;
 }
 
@@ -103,6 +101,8 @@ export function attachHandCardDrag(
       let dragging = false;
       let inDropZone = false;
       let cleanedUp = false;
+      let cachedFeltRect: DOMRect | null = null;
+      let isMobileViewport = false;
 
       const handZone = container.querySelector<HTMLElement>('[data-testid="player-hand-zone"]');
       const feltEl = container.querySelector<HTMLElement>('[data-testid="table-felt"]');
@@ -120,6 +120,7 @@ export function attachHandCardDrag(
           return;
         }
         cleanedUp = true;
+        cachedFeltRect = null;
         window.removeEventListener('pointermove', handleMove);
         window.removeEventListener('pointerup', handleUp);
         window.removeEventListener('pointercancel', handleCancel);
@@ -162,6 +163,8 @@ export function attachHandCardDrag(
             return;
           }
           dragging = true;
+          cachedFeltRect = feltEl ? feltEl.getBoundingClientRect() : null;
+          isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
           btn.classList.add('is-dragging');
           handZone?.classList.add('has-dragging-card');
           feltEl?.classList.add('is-drop-ready');
@@ -178,14 +181,18 @@ export function attachHandCardDrag(
 
         applyTransform(currentDx, currentDy, tiltDeg);
 
-        inDropZone = isInsideFeltDropZone(
+        const nextInDropZone = isInsideFeltDropZone(
           moveEvent.clientX,
           moveEvent.clientY,
           currentDy,
-          feltEl,
+          cachedFeltRect,
+          isMobileViewport,
         );
-        feltEl?.classList.toggle('is-drop-armed', inDropZone);
-        currentTrickCol?.classList.toggle('is-drop-target', inDropZone);
+        if (nextInDropZone !== inDropZone) {
+          inDropZone = nextInDropZone;
+          feltEl?.classList.toggle('is-drop-armed', inDropZone);
+          currentTrickCol?.classList.toggle('is-drop-target', inDropZone);
+        }
       };
 
       const finishGesture = (endEvent: PointerEvent, allowDropPlay: boolean): void => {
@@ -197,7 +204,13 @@ export function attachHandCardDrag(
         const canDropPlay =
           allowDropPlay &&
           dragging &&
-          isInsideFeltDropZone(endEvent.clientX, endEvent.clientY, currentDy, feltEl);
+          isInsideFeltDropZone(
+            endEvent.clientX,
+            endEvent.clientY,
+            currentDy,
+            cachedFeltRect,
+            isMobileViewport,
+          );
 
         if (!dragging) {
           detachChromeAndListeners(true);
