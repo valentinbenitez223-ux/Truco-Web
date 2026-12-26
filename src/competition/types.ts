@@ -153,6 +153,7 @@ export interface TournamentState {
   readonly humanPlacement: TournamentPlacement | null;
   readonly humanBonusElo: number;
   readonly humanBonusCredited: boolean;
+  readonly secondChanceUsed?: boolean;
   readonly championId: string | null;
   readonly championName: string | null;
   readonly processedMatchIds: readonly string[];

@@ -711,3 +711,91 @@ export function simulateRemainingTournament(
     league: curLeague,
   };
 }
+
+/**
+ * Grants a one-time PvE repechaje ("Segunda oportunidad") after losing in Round 1.
+ * Resets the human's round-0 match to 'ready' and clears the opponent's slot in round 1.
+ */
+export function applyFirstRoundSecondChance(
+  tournament: TournamentState,
+  nowMs: number,
+): TournamentState | null {
+  if (
+    tournament.status !== 'eliminated_pending' ||
+    tournament.humanEliminatedRound !== 0 ||
+    tournament.secondChanceUsed === true
+  ) {
+    return null;
+  }
+
+  const r0 = tournament.rounds[0];
+  if (!r0) {
+    return null;
+  }
+
+  const humanSlotIdx = r0.matches.findIndex(
+    (m) =>
+      m.status === 'completed' &&
+      (m.playerAId === tournament.humanPlayerId || m.playerBId === tournament.humanPlayerId),
+  );
+  if (humanSlotIdx < 0) {
+    return null;
+  }
+
+  const roundsCopy = tournament.rounds.map((r) => ({ ...r, matches: r.matches.slice() }));
+  const r0Matches = roundsCopy[0]!.matches.slice();
+  const slot = r0Matches[humanSlotIdx]!;
+
+  r0Matches[humanSlotIdx] = {
+    ...slot,
+    status: 'ready',
+    scoreA: null,
+    scoreB: null,
+    handsPlayed: null,
+    winnerId: null,
+    eloDeltaA: null,
+    eloDeltaB: null,
+  };
+  roundsCopy[0] = { ...roundsCopy[0]!, matches: r0Matches };
+
+  if (roundsCopy.length > 1) {
+    const r1 = roundsCopy[1]!;
+    const r1Matches = r1.matches.slice();
+    const targetMatchIdx = Math.floor(slot.matchIndex / 2);
+    const isSlotA = slot.matchIndex % 2 === 0;
+    const nextSlot = r1Matches[targetMatchIdx];
+    if (nextSlot && nextSlot.status !== 'completed') {
+      r1Matches[targetMatchIdx] = isSlotA
+        ? {
+            ...nextSlot,
+            playerAId: null,
+            playerAName: 'Por definir',
+            playerASeed: null,
+            playerAEloAtMatch: null,
+            playerAIsHuman: false,
+            status: 'waiting',
+          }
+        : {
+            ...nextSlot,
+            playerBId: null,
+            playerBName: 'Por definir',
+            playerBSeed: null,
+            playerBEloAtMatch: null,
+            playerBIsHuman: false,
+            status: 'waiting',
+          };
+      roundsCopy[1] = { ...r1, matches: r1Matches };
+    }
+  }
+
+  return {
+    ...tournament,
+    status: 'in_progress',
+    currentRoundIndex: 0,
+    rounds: roundsCopy,
+    humanEliminatedRound: null,
+    humanPlacement: null,
+    secondChanceUsed: true,
+    updatedAt: nowMs,
+  };
+}

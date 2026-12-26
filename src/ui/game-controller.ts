@@ -26,6 +26,7 @@ import { AiWorkerClient } from '../ai/worker-client.js';
 import { SoundEngine } from '../audio/sound-engine.js';
 import {
   ActiveMatchContext,
+  applyFirstRoundSecondChance,
   CompetitivePostMatchReport,
   createInitialLeagueState,
   createTournament,
@@ -41,6 +42,8 @@ import {
   TournamentState,
   updateHumanDisplayName,
 } from '../competition/index.js';
+import type { AdUiStateSnapshot } from '../ads/types.js';
+import type { AppEventBus, AppMatchMode } from '../events/app-events.js';
 import { createNoopPwaController, PwaController } from '../pwa/register-sw.js';
 import {
   ActiveMatchSnapshot,
@@ -178,10 +181,32 @@ export interface UrlSetupOverrides {
   readonly initialLigaCode?: string | null;
 }
 
+export interface GameAdBridge {
+  onMatchOverTransition(isQuickPve: boolean): void;
+  getTournamentSecondChanceOffer(
+    tournament: TournamentState,
+  ): { readonly available: boolean; readonly isFreeRescue: boolean } | null;
+  requestTournamentSecondChance(): Promise<boolean>;
+  getCosmeticOffer(): {
+    readonly available: boolean;
+    readonly offerLabel: string;
+    readonly activeLabel: string | null;
+    readonly remainingMinutes: number;
+  } | null;
+  requestCosmeticUnlock(): Promise<boolean>;
+  onOfferShown?(placement: string, format?: 'interstitial' | 'rewarded'): void;
+}
+
 export interface ControllerOptions {
   readonly storage: TrucoStorageAdapter;
   readonly sound: SoundEngine;
   readonly pwa?: PwaController;
+  readonly eventBus?: AppEventBus;
+  readonly adBridge?: GameAdBridge;
+  readonly resolveQuickPveMatchAi?: (
+    selectedDifficulty: DifficultyId,
+    selectedPersonality: PersonalityId,
+  ) => { readonly difficulty: DifficultyId; readonly personality: PersonalityId };
   readonly transport?: MatchTransport;
   readonly initialPreferences: UserPreferences;
   readonly initialStats: StatsSummary;
@@ -259,6 +284,12 @@ export class GameController {
   private readonly storage: TrucoStorageAdapter;
   private readonly sound: SoundEngine;
   private readonly pwa: PwaController;
+  private readonly eventBus: AppEventBus | null;
+  private readonly adBridge: GameAdBridge | null;
+  private adOfferBusy = false;
+  private lastNotifiedAdOfferKey: string | null = null;
+  private readonly resolveQuickPveMatchAi: ControllerOptions['resolveQuickPveMatchAi'];
+  private lastEmittedMatchEndKey: string | null = null;
   private readonly defaultLocalTransport: LocalMatchTransport | null;
   private activeTransport: MatchTransport;
   private transportUnsubscribe: (() => void) | null = null;
@@ -436,6 +467,9 @@ export class GameController {
     this.storage = options.storage;
     this.sound = options.sound;
     this.pwa = options.pwa ?? createNoopPwaController();
+    this.eventBus = options.eventBus ?? null;
+    this.adBridge = options.adBridge ?? null;
+    this.resolveQuickPveMatchAi = options.resolveQuickPveMatchAi;
     this.seedOverride = options.urlOverrides.initialSeed;
     this.aiClient = new AiWorkerClient();
     this.defaultLocalTransport =
@@ -949,6 +983,7 @@ export class GameController {
     this.lastObservedState = this.transport.getObservation();
     this.currentMatchId = snapshot.matchId;
     this.matchStartedAt = snapshot.startedAt;
+    this.lastEmittedMatchEndKey = null;
     this.lastUsedSeed = snapshot.matchSeed;
     this.aiTurnCounter = snapshot.aiTurnCounter;
     this.botRngState = snapshot.botRngState;
@@ -1863,6 +1898,46 @@ export class GameController {
     };
   }
 
+  public getAdUiState(): AdUiStateSnapshot {
+    const obs = this.transport.getObservation();
+    if (this.screen === 'match_over') {
+      return { isHandActive: false, moment: 'match_over' };
+    }
+    if (
+      this.screen === 'tournament' &&
+      this.activeTournament &&
+      this.activeTournament.status === 'eliminated_pending'
+    ) {
+      return { isHandActive: false, moment: 'tournament_elimination' };
+    }
+    if (
+      this.screen === 'setup' ||
+      this.screen === 'ranked' ||
+      this.screen === 'tournaments' ||
+      this.screen === 'tournament'
+    ) {
+      return { isHandActive: false, moment: 'lobby' };
+    }
+    const isHandActive =
+      this.screen === 'table' && obs !== null && obs.phase !== 'MATCH_OVER';
+    if (isHandActive) {
+      return { isHandActive: true, moment: 'active_hand' };
+    }
+    return { isHandActive: false, moment: 'other' };
+  }
+
+  private resolveAppMatchMode(): AppMatchMode {
+    if (this.activeOnlineBotMatch !== null) {
+      return this.activeOnlineBotMatch.competitionKind === 'tournament' ? 'tournament' : 'pve';
+    }
+    if (this.transport.kind === 'remote') {
+      return this.onlineSession?.getActiveRoomCompetitionKind() === 'tournament'
+        ? 'tournament'
+        : 'pvp';
+    }
+    return this.activeMatchContext.mode === 'tournament' ? 'tournament' : 'pve';
+  }
+
   private launchTableMatch(
     rules: RulesConfig,
     aiDifficulty: DifficultyId,
@@ -1890,6 +1965,7 @@ export class GameController {
     this.lastObservedState = this.transport.getObservation();
     this.currentMatchId = generateMatchId(seed);
     this.matchStartedAt = Date.now();
+    this.lastEmittedMatchEndKey = null;
     this.activeOnlineBotMatch = onlineBotMatch;
     if (!onlineBotMatch) {
       this.pausedMatch = null;
@@ -1898,6 +1974,15 @@ export class GameController {
     this.matchAiConfig = { difficulty: aiDifficulty, personality: aiPersonality };
     this.lastCompetitiveReport = null;
     this.competitionSaved = false;
+
+    this.eventBus?.emit('match:start', {
+      mode: this.resolveAppMatchMode(),
+      botTier: aiDifficulty,
+      matchId: this.currentMatchId,
+      playerCount: effectiveRules.playerCount,
+      targetScore: effectiveRules.targetScore,
+      withFlor: effectiveRules.withFlor,
+    });
 
     this.aiTurnCounter = 0;
     this.botRngState = (seed ^ 0x9e3779b9) >>> 0 || 1;
@@ -1967,10 +2052,13 @@ export class GameController {
     const withFlor = useQuickModalTarget ? this.quickMatchWithFlor : this.config.withFlor;
     const playerCount = useQuickModalTarget ? this.quickMatchPlayerCount : 2;
     const chosenPersonality = this.resolveQuickMatchPersonality();
+    const effectiveAi = this.resolveQuickPveMatchAi
+      ? this.resolveQuickPveMatchAi(this.settings.difficulty, chosenPersonality)
+      : { difficulty: this.settings.difficulty, personality: chosenPersonality };
     this.launchTableMatch(
       { ...this.config, targetScore, withFlor, playerCount },
-      this.settings.difficulty,
-      chosenPersonality,
+      effectiveAi.difficulty,
+      effectiveAi.personality,
       { mode: 'quick' },
     );
   }
@@ -1982,10 +2070,13 @@ export class GameController {
     }
     const exactConfig: RulesConfig = { ...this.matchState.config };
     const chosenPersonality = this.resolveQuickMatchPersonality();
+    const effectiveAi = this.resolveQuickPveMatchAi
+      ? this.resolveQuickPveMatchAi(this.settings.difficulty, chosenPersonality)
+      : { difficulty: this.settings.difficulty, personality: chosenPersonality };
     this.launchTableMatch(
       exactConfig,
-      this.settings.difficulty,
-      chosenPersonality,
+      effectiveAi.difficulty,
+      effectiveAi.personality,
       { mode: 'quick' },
     );
   }
@@ -2379,7 +2470,41 @@ export class GameController {
     this.finalizeMatchOver(curObs);
   }
 
-  private finalizeMatchOver(finalObs: PlayerObservation): void {
+  private emitMatchEndEvent(finalObs: PlayerObservation): void {
+    if (!this.eventBus || finalObs.matchWinner === null) {
+      return;
+    }
+    const myTeam = this.viewerTeamId;
+    const oppTeam = getOpposingViewerTeamId(this.viewerSeatId);
+    const playerScore = finalObs.teams[myTeam].score;
+    const opponentScore = finalObs.teams[oppTeam].score;
+    const dedupKey =
+      this.currentMatchId ??
+      `remote_${finalObs.handNumber}_${playerScore}_${opponentScore}_${finalObs.matchWinner}`;
+    if (this.lastEmittedMatchEndKey === dedupKey) {
+      return;
+    }
+    this.lastEmittedMatchEndKey = dedupKey;
+
+    const playerWon = finalObs.matchWinner === myTeam;
+    const durationSec =
+      this.matchStartedAt > 0 ? Math.max(0, Math.round((Date.now() - this.matchStartedAt) / 1000)) : 0;
+    const currentStreak = playerWon ? this.stats.currentStreak + 1 : 0;
+
+    this.eventBus.emit('match:end', {
+      mode: this.resolveAppMatchMode(),
+      botTier: this.transport.kind === 'remote' ? null : this.matchAiConfig.difficulty,
+      matchId: this.currentMatchId,
+      result: playerWon ? 'win' : 'loss',
+      playerScore,
+      opponentScore,
+      scoreMargin: playerScore - opponentScore,
+      durationSec,
+      currentStreak,
+    });
+  }
+
+  private finalizeMatchOver(finalObs: PlayerObservation, emitLifecycleEvent = true): void {
     this.clearTimers();
     this.turnGeneration += 1;
     this.activeModal = 'none';
@@ -2396,6 +2521,9 @@ export class GameController {
           finalObs.teams[oppTeam].score,
           Math.max(1, this.matchBreakdown.handsPlayed),
         );
+      }
+      if (emitLifecycleEvent) {
+        this.emitMatchEndEvent(finalObs);
       }
       this.screen = 'match_over';
       this.render();
@@ -2424,9 +2552,14 @@ export class GameController {
       this.lastCompetitiveReport = null;
     }
 
+    if (emitLifecycleEvent) {
+      this.emitMatchEndEvent(finalObs);
+    }
+
     this.screen = 'match_over';
     if (this.localTransport !== null) {
       this.enqueueRecordFinishedMatch(finalObs);
+      this.adBridge?.onMatchOverTransition(this.activeMatchContext.mode === 'quick');
     }
     this.render();
   }
@@ -3042,13 +3175,23 @@ export class GameController {
       }
       if (update.observation.phase === 'MATCH_OVER') {
         if (update.source === 'restore') {
-          this.finalizeMatchOver(update.observation);
+          this.finalizeMatchOver(update.observation, false);
         } else {
           this.screen = 'match_over';
           this.beginMatchOverClimax(update.observation, true);
         }
         return;
       }
+      this.matchStartedAt = Date.now();
+      this.lastEmittedMatchEndKey = null;
+      this.eventBus?.emit('match:start', {
+        mode: this.resolveAppMatchMode(),
+        botTier: null,
+        matchId: null,
+        playerCount: update.observation.config.playerCount,
+        targetScore: update.observation.config.targetScore,
+        withFlor: update.observation.config.withFlor,
+      });
       this.screen = 'table';
       if (update.events.length > 0) {
         this.ingestEvents(update.events, update.observation.handNumber);
@@ -4725,6 +4868,14 @@ export class GameController {
     cancelActiveAnimations();
     const pwaState = this.pwa.getState();
     if (this.screen === 'setup') {
+      const rawCosmetic = this.adBridge?.getCosmeticOffer() ?? null;
+      if (rawCosmetic?.available && !rawCosmetic.activeLabel) {
+        const key = 'lobby_cosmetic_preview_1h';
+        if (this.lastNotifiedAdOfferKey !== key) {
+          this.lastNotifiedAdOfferKey = key;
+          this.adBridge?.onOfferShown?.(key, 'rewarded');
+        }
+      }
       renderMainMenuView(
         this.screenRoot,
         this.settings,
@@ -4758,6 +4909,30 @@ export class GameController {
               this.render();
             }
           },
+          ...(rawCosmetic
+            ? {
+                cosmeticOffer: {
+                  ...rawCosmetic,
+                  busy: this.adOfferBusy,
+                  onUnlockCosmetic: () => {
+                    if (this.adOfferBusy || !this.adBridge) {
+                      return;
+                    }
+                    this.adOfferBusy = true;
+                    this.render();
+                    void this.adBridge
+                      .requestCosmeticUnlock()
+                      .catch(() => false)
+                      .finally(() => {
+                        this.adOfferBusy = false;
+                        if (!this.disposed) {
+                          this.render();
+                        }
+                      });
+                  },
+                },
+              }
+            : {}),
         },
         this.getMainMenuOnlineStatus(),
       );
@@ -5031,9 +5206,19 @@ export class GameController {
         this.screenRoot.innerHTML = '<div class="lazy-view-loading" role="status">Cargando…</div>';
         this.ensureTournamentViewLoaded();
       } else {
+        const currentTournament = this.activeTournament;
+        const rawSecondChance =
+          this.adBridge?.getTournamentSecondChanceOffer(currentTournament) ?? null;
+        if (rawSecondChance?.available) {
+          const key = `tournament_r1_second_chance:${currentTournament.tournamentId}`;
+          if (this.lastNotifiedAdOfferKey !== key) {
+            this.lastNotifiedAdOfferKey = key;
+            this.adBridge?.onOfferShown?.('tournament_r1_second_chance', 'rewarded');
+          }
+        }
         tournamentMod.renderTournamentView(
           this.screenRoot,
-          this.activeTournament,
+          currentTournament,
           this.selectedBracketRound,
           this.selectedBracketMatchId,
           {
@@ -5068,6 +5253,44 @@ export class GameController {
               this.tournamentConfirmState = 'none';
               this.render();
             },
+            ...(rawSecondChance
+              ? {
+                  secondChanceOffer: {
+                    ...rawSecondChance,
+                    busy: this.adOfferBusy,
+                    onAccept: () => {
+                      if (this.adOfferBusy || !this.adBridge || !this.activeTournament) {
+                        return;
+                      }
+                      this.adOfferBusy = true;
+                      this.render();
+                      void this.adBridge
+                        .requestTournamentSecondChance()
+                        .then((granted) => {
+                          if (!granted || !this.activeTournament || this.disposed) {
+                            return;
+                          }
+                          const revived = applyFirstRoundSecondChance(
+                            this.activeTournament,
+                            Date.now(),
+                          );
+                          if (revived) {
+                            this.activeTournament = revived;
+                            this.selectedBracketRound = 0;
+                            this.enqueuePersistTournament();
+                          }
+                        })
+                        .catch(() => undefined)
+                        .finally(() => {
+                          this.adOfferBusy = false;
+                          if (!this.disposed) {
+                            this.render();
+                          }
+                        });
+                    },
+                  },
+                }
+              : {}),
           },
           this.tournamentConfirmState === 'discard',
         );
@@ -5190,10 +5413,22 @@ export class GameController {
         this.matchBreakdown,
         this.stats,
         {
-          onRematch: () => this.startRematch(),
+          onRematch: () => {
+            this.eventBus?.emit('rematch:click', {
+              mode: this.resolveAppMatchMode(),
+              source: 'match_over',
+            });
+            this.startRematch();
+          },
           onOpenStats: () => this.openModal('stats'),
           onBackToMenu: () => this.backToMenu(),
-          onNextRankedMatch: () => this.startRankedMatch(),
+          onNextRankedMatch: () => {
+            this.eventBus?.emit('rematch:click', {
+              mode: this.resolveAppMatchMode(),
+              source: 'next_ranked',
+            });
+            this.startRankedMatch();
+          },
           onViewStandings: () => this.backToMenu('ranked'),
           onReturnToBracket: () => this.openTournamentScreen(),
         },

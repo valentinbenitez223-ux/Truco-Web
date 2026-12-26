@@ -19,6 +19,12 @@ export interface TournamentViewCallbacks {
   readonly onRequestAbandon?: () => void;
   readonly onConfirmAbandon?: () => void;
   readonly onCancelAbandon?: () => void;
+  readonly secondChanceOffer?: {
+    readonly available: boolean;
+    readonly isFreeRescue: boolean;
+    readonly busy?: boolean;
+    readonly onAccept: () => void;
+  };
 }
 
 const PLACEMENT_LABELS: Readonly<Record<TournamentPlacement, string>> = {
@@ -186,6 +192,29 @@ export function renderTournamentView(
       tournament.humanBonusElo > 0
         ? `<span class="tourn-status-pill is-bonus">+${tournament.humanBonusElo} Elo · ${placementLabel}</span>`
         : `<span class="tourn-status-pill is-eliminated">${placementLabel}</span>`;
+    const showSecondChance =
+      tournament.humanEliminatedRound === 0 &&
+      tournament.secondChanceUsed !== true &&
+      callbacks.secondChanceOffer?.available === true;
+    const secondChanceCta = callbacks.secondChanceOffer?.isFreeRescue
+      ? 'Revivir gratis (1/día)'
+      : 'Ver aviso · Revivir';
+    const secondChanceHtml = showSecondChance
+      ? `
+        <div class="reward-offer-plaque" data-testid="tournament-second-chance-offer">
+          <div class="reward-offer-copy">
+            <span class="reward-offer-badge">◆ Segunda oportunidad</span>
+            <span class="reward-offer-title">Repechaje en primera ronda (solo PvE)</span>
+          </div>
+          <button
+            type="button"
+            class="reward-offer-btn"
+            data-testid="tournament-second-chance-btn"
+            ${callbacks.secondChanceOffer?.busy ? 'disabled' : ''}
+          >${secondChanceCta}</button>
+        </div>
+      `
+      : '';
     heroActionHtml = `
       <section class="tourn-hero-banner is-eliminated" aria-label="Eliminado de la copa">
         <div class="tourn-matchup-copy">
@@ -195,6 +224,7 @@ export function renderTournamentView(
           </div>
           <strong class="tourn-hero-headline">Simulá las llaves restantes para coronar al campeón o empezá una nueva copa.</strong>
         </div>
+        ${secondChanceHtml}
         <div class="tourn-action-pair">
           <button type="button" class="btn btn-cta tourn-cta-btn" data-testid="simulate-remaining-btn">
             Simular resto del torneo
@@ -337,6 +367,11 @@ export function renderTournamentView(
     .querySelector('[data-testid="simulate-remaining-btn"]')
     ?.addEventListener('click', () => {
       callbacks.onSimulateRemaining();
+    });
+  container
+    .querySelector('[data-testid="tournament-second-chance-btn"]')
+    ?.addEventListener('click', () => {
+      callbacks.secondChanceOffer?.onAccept();
     });
   container.querySelector('[data-testid="finish-tournament-btn"]')?.addEventListener('click', () => {
     callbacks.onFinishTournament();

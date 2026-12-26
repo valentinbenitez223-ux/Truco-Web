@@ -51,6 +51,14 @@ export interface MainMenuCallbacks {
   readonly onOpenStats: () => void;
   readonly onResumeMatch: () => void;
   readonly onChangePlayerName: (name: string) => void;
+  readonly cosmeticOffer?: {
+    readonly available: boolean;
+    readonly offerLabel: string;
+    readonly activeLabel: string | null;
+    readonly remainingMinutes: number;
+    readonly busy?: boolean;
+    readonly onUnlockCosmetic: () => void;
+  };
 }
 
 export interface RankedViewCallbacks {
@@ -313,6 +321,28 @@ export function renderMainMenuView(
               <span class="menu-btn-ornament" aria-hidden="true">◆</span>
             </button>
           </nav>
+          ${
+            callbacks.cosmeticOffer &&
+            (callbacks.cosmeticOffer.available || callbacks.cosmeticOffer.activeLabel)
+              ? `
+                <div class="reward-offer-strip" data-testid="cosmetic-unlock-strip">
+                  <button
+                    type="button"
+                    class="reward-offer-btn ${callbacks.cosmeticOffer.activeLabel ? 'is-active' : ''}"
+                    data-testid="cosmetic-unlock-offer-btn"
+                    ${callbacks.cosmeticOffer.busy || (!callbacks.cosmeticOffer.available && Boolean(callbacks.cosmeticOffer.activeLabel)) ? 'disabled' : ''}
+                  >
+                    <span aria-hidden="true">◆</span>
+                    <span>${
+                      callbacks.cosmeticOffer.activeLabel
+                        ? `${escapeHtml(callbacks.cosmeticOffer.activeLabel)} · ${callbacks.cosmeticOffer.remainingMinutes} min`
+                        : escapeHtml(callbacks.cosmeticOffer.offerLabel)
+                    }</span>
+                  </button>
+                </div>
+              `
+              : ''
+          }
         </div>
       </div>
     </main>
@@ -401,6 +431,11 @@ export function renderMainMenuView(
   });
   container.querySelector('[data-testid="setup-settings-btn"]')?.addEventListener('click', () => {
     callbacks.onOpenSettings();
+  });
+  container.querySelector('[data-testid="cosmetic-unlock-offer-btn"]')?.addEventListener('click', () => {
+    if (callbacks.cosmeticOffer?.available) {
+      callbacks.cosmeticOffer.onUnlockCosmetic();
+    }
   });
 }
 

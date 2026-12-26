@@ -12,6 +12,8 @@
     "supabase/functions/_shared/room-service.ts",
     "supabase/functions/_shared/competition-store.ts",
     "supabase/functions/_shared/competition-logic.ts",
-    "supabase/functions/_shared/competition-service.ts"
+    "supabase/functions/_shared/competition-service.ts",
+    "supabase/functions/_shared/bandit-logic.ts",
+    "supabase/functions/_shared/bandit-service.ts"
   ]
 }

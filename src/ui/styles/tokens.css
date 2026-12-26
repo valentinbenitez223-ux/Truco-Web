@@ -111,6 +111,29 @@
   --deco-panel-bg: rgba(16, 9, 6, 0.86);
 }
 
+/* Temporary 1h cosmetic felt & card-back previews (overridden by high-contrast) */
+:root[data-cosmetic-theme='bordeaux_club'] {
+  --felt-center: #4a1924;
+  --felt-mid: #321019;
+  --felt-edge: #1c070d;
+  --felt-bg: #4a1924;
+  --felt-bg-edge: #1c070d;
+  --felt-border: rgba(240, 195, 81, 0.45);
+  --card-back-bg: #3b121b;
+  --card-back-pattern: #f0c351;
+}
+
+:root[data-cosmetic-theme='dorado_criollo'] {
+  --felt-center: #163a36;
+  --felt-mid: #0d2624;
+  --felt-edge: #061413;
+  --felt-bg: #163a36;
+  --felt-bg-edge: #061413;
+  --felt-border: rgba(246, 220, 141, 0.56);
+  --card-back-bg: #2a210f;
+  --card-back-pattern: #f6dc8d;
+}
+
 :root[data-contrast='high'] {
   --ebony-ground: #000000;
   --surface-ebony: #080a0c;

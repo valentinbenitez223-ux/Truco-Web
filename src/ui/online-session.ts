@@ -385,6 +385,10 @@ export class OnlineSessionController {
     this.section = 'room';
   }
 
+  public getActiveRoomCompetitionKind(): CompetitionKind | null {
+    return this.activeRoomCompetition?.kind ?? null;
+  }
+
   public buildMatchOverInfo(
     rivalLabel: string | null,
     onBackToOnlineLobby: () => void,
