@@ -1809,6 +1809,190 @@
   }
 }
 
+/* Interactive Tutorial Overlay */
+.rl-tut-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.rl-tut-layer[hidden] {
+  display: none;
+}
+
+.rl-tut-card {
+  position: absolute;
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  margin-inline: auto;
+  max-width: 360px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1.5px solid #f6dc8d;
+  background: linear-gradient(180deg, rgba(28, 20, 14, 0.97) 0%, rgba(14, 10, 7, 0.97) 100%);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.74);
+  color: #f8f1df;
+  pointer-events: auto;
+  will-change: transform, opacity;
+}
+
+.rl-tut-card.is-pos-top {
+  top: calc(max(6px, env(safe-area-inset-top)) + 54px);
+}
+
+.rl-tut-card.is-pos-middle {
+  top: calc(max(6px, env(safe-area-inset-top)) + 178px);
+}
+
+.rl-tut-card.is-pos-bottom {
+  bottom: calc(max(10px, env(safe-area-inset-bottom)) + 10px);
+}
+
+.rl-tut-card.is-entering {
+  animation: rlTutCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rl-tut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.rl-tut-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rl-tut-step-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ecc565 0%, #c08a22 100%);
+  color: #1c1104;
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.rl-tut-title {
+  margin: 0;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #ffe399;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rl-tut-skip {
+  flex: 0 0 auto;
+  min-width: 60px;
+  min-height: 44px;
+  margin: -8px -6px -8px 0;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: #dfd0b0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rl-tut-body {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.32;
+  color: #f3e8cf;
+}
+
+.rl-tut-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.rl-tut-cta {
+  width: 100%;
+  min-height: 44px;
+  font-size: 0.84rem;
+}
+
+/* Non-blocking golden highlight ring for tutorial target elements */
+.rl-tut-highlight {
+  position: relative;
+  z-index: 32;
+  outline: 2px solid #ffe08a;
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
+.rl-tut-highlight::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  border: 2px solid rgba(255, 224, 138, 0.85);
+  pointer-events: none;
+  animation: rlTutHighlightPulse 1.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes rlTutCardIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes rlTutHighlightPulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.015);
+  }
+}
+
+@media (max-width: 400px) {
+  .rl-header {
+    gap: 4px;
+    padding-inline: max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-right));
+  }
+
+  .rl-header-btn {
+    padding: 0 7px;
+    font-size: 0.72rem;
+    min-width: 40px;
+  }
+
+  .rl-header-btn.is-ghost {
+    padding: 0 6px;
+  }
+
+  .rl-stage-label {
+    font-size: 0.72rem;
+  }
+
+  .rl-tut-card.is-pos-middle {
+    top: calc(max(6px, env(safe-area-inset-top)) + 162px);
+  }
+}
+
 @media (max-height: 680px) {
   .rl-scoreboard {
     margin-top: 4px;
@@ -1875,7 +2059,9 @@
   .rl-error-bar,
   .rl-victory-rays,
   .rl-particle,
-  .rl-confetti {
+  .rl-confetti,
+  .rl-tut-card.is-entering,
+  .rl-tut-highlight::before {
     animation: none;
   }
 

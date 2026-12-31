@@ -43,6 +43,12 @@ import {
   type TrickModalDraft,
   type VisualPhase,
 } from './roguelike-view.js';
+import {
+  RoguelikeTutorialOverlay,
+  createTutorialPracticeRun,
+  shouldAutoStartTutorial,
+  writeTutorialDone,
+} from './roguelike-tutorial.js';
 
 export { type VisualPhase };
 
@@ -253,6 +259,8 @@ export class RoguelikeController {
   private readonly onExitToMenu: () => void;
 
   private mountRoot: HTMLElement | null = null;
+  private tutLayer: HTMLElement | null = null;
+  private tutorial: RoguelikeTutorialOverlay | null = null;
   private deckDialog: HTMLDialogElement | null = null;
   private trickDialog: HTMLDialogElement | null = null;
   private newRunDialog: HTMLDialogElement | null = null;
@@ -260,6 +268,14 @@ export class RoguelikeController {
   private run: RunState;
   private meta: RoguelikeMeta;
   private runBestHandScore = 0;
+
+  private savedRealSession: {
+    readonly run: RunState;
+    readonly displayedScreen: DisplayedScreen;
+    readonly runBestHandScore: number;
+    readonly selectedCardUids: readonly string[];
+    readonly inspectedJokerUid: string | null;
+  } | null = null;
 
   private displayedScreen: DisplayedScreen = 'table';
   private visualPhase: VisualPhase = 'idle';
@@ -280,6 +296,7 @@ export class RoguelikeController {
   private readonly activeAnimations = new Set<Animation>();
   private errorTimer: number | null = null;
   private disposed = false;
+  private readonly autoStartTutorialOnMount: boolean;
 
   public constructor(options: RoguelikeControllerOptions) {
     this.container = options.container;
@@ -288,6 +305,7 @@ export class RoguelikeController {
 
     this.meta = readMeta();
     const saved = readSavedRun();
+    this.autoStartTutorialOnMount = shouldAutoStartTutorial(saved);
     if (saved) {
       this.run = saved;
       this.runBestHandScore = this.meta.activeRunBestHand ?? 0;
@@ -315,12 +333,17 @@ export class RoguelikeController {
   public mount(): void {
     this.container.innerHTML = `
       <div class="rl-mount-root"></div>
+      <div class="rl-tut-layer" hidden></div>
       <dialog id="rl-deck-dialog" class="rl-dialog" closedby="any" aria-labelledby="rl-deck-dialog-title"></dialog>
       <dialog id="rl-trick-dialog" class="rl-dialog" closedby="any" aria-labelledby="rl-trick-dialog-title"></dialog>
       <dialog id="rl-new-run-dialog" class="rl-dialog" closedby="any" aria-labelledby="rl-new-run-dialog-title"></dialog>
     `;
 
     this.mountRoot = this.container.querySelector<HTMLElement>('.rl-mount-root');
+    this.tutLayer = this.container.querySelector<HTMLElement>('.rl-tut-layer');
+    if (this.tutLayer) {
+      this.tutorial = new RoguelikeTutorialOverlay({ layerEl: this.tutLayer });
+    }
     this.deckDialog = this.container.querySelector<HTMLDialogElement>('#rl-deck-dialog');
     this.trickDialog = this.container.querySelector<HTMLDialogElement>('#rl-trick-dialog');
     this.newRunDialog = this.container.querySelector<HTMLDialogElement>('#rl-new-run-dialog');
@@ -335,12 +358,18 @@ export class RoguelikeController {
     }
 
     this.container.addEventListener('click', this.handleClick);
-    this.render();
+    if (this.autoStartTutorialOnMount) {
+      this.beginTutorialSession();
+    } else {
+      this.render();
+    }
   }
 
   public dispose(): void {
     this.disposed = true;
     this.cancelAllMotion();
+    this.tutorial?.dispose();
+    this.tutorial = null;
     if (this.errorTimer !== null) {
       window.clearTimeout(this.errorTimer);
       this.errorTimer = null;
@@ -357,6 +386,7 @@ export class RoguelikeController {
     this.container.removeEventListener('click', this.handleClick);
     this.container.innerHTML = '';
     this.mountRoot = null;
+    this.tutLayer = null;
     this.deckDialog = null;
     this.trickDialog = null;
     this.newRunDialog = null;
@@ -604,11 +634,77 @@ export class RoguelikeController {
   }
 
   private persistActiveRun(): void {
+    // Never overwrite the player's real saved run while practicing inside the tutorial.
+    if (this.tutorial?.isActive()) {
+      return;
+    }
     if (this.run.phase === 'RUN_WON' || this.run.phase === 'RUN_LOST') {
       removeLocalStorageItem(RUN_STORAGE_KEY);
       return;
     }
     writeLocalStorageItem(RUN_STORAGE_KEY, serializeRunState(this.run));
+  }
+
+  private beginTutorialSession(): void {
+    if (!this.tutorial || this.tutorial.isActive()) {
+      return;
+    }
+    this.cancelAllMotion();
+    this.savedRealSession = {
+      run: this.run,
+      displayedScreen: this.displayedScreen,
+      runBestHandScore: this.runBestHandScore,
+      selectedCardUids: this.selectedCardUids,
+      inspectedJokerUid: this.inspectedJokerUid,
+    };
+    this.run = createTutorialPracticeRun();
+    this.displayedScreen = 'table';
+    this.visualPhase = 'idle';
+    this.selectedCardUids = [];
+    this.newlyDealtUids = [];
+    this.inspectedJokerUid = null;
+    this.justBoughtJokerUid = null;
+    this.scoringSnapshot = null;
+    this.stageClearOverlay = null;
+    this.errorMessage = null;
+    this.tutorial.start();
+    this.render();
+  }
+
+  private endTutorialSession(markDone: boolean, skipTransition = false): void {
+    if (!this.tutorial) {
+      return;
+    }
+    this.cancelAllMotion();
+    if (markDone) {
+      writeTutorialDone(true);
+    }
+    this.tutorial.close();
+    const restored = this.savedRealSession;
+    this.savedRealSession = null;
+    if (restored) {
+      this.run = restored.run;
+      this.runBestHandScore = restored.runBestHandScore;
+      this.selectedCardUids = restored.selectedCardUids;
+      this.inspectedJokerUid = restored.inspectedJokerUid;
+    }
+    this.newlyDealtUids = [];
+    this.justBoughtJokerUid = null;
+    this.scoringSnapshot = null;
+    this.stageClearOverlay = null;
+    this.errorMessage = null;
+    const targetScreen = restored
+      ? restored.displayedScreen
+      : screenForRunPhase(this.run.phase);
+    const targetPhase: VisualPhase =
+      targetScreen === 'run_over' ? 'run_end' : 'idle';
+    if (skipTransition) {
+      this.displayedScreen = targetScreen;
+      this.visualPhase = targetPhase;
+      this.render();
+    } else {
+      void this.transitionToScreen(targetScreen, targetPhase);
+    }
   }
 
   private showError(message: string): void {
@@ -644,6 +740,7 @@ export class RoguelikeController {
     if (!this.mountRoot || this.disposed) {
       return;
     }
+    const tutState = this.tutorial?.getState();
     this.mountRoot.innerHTML = renderRoguelikeMain({
       title: ROGUELIKE_MODE_TITLE,
       run: this.run,
@@ -658,7 +755,10 @@ export class RoguelikeController {
       scoringSnapshot: this.scoringSnapshot,
       stageClearOverlay: this.stageClearOverlay,
       errorMessage: this.errorMessage,
+      tutorialStep: tutState?.active ? tutState.step : null,
+      tutorialStep3Completed: tutState?.step3Completed ?? false,
     });
+    this.tutorial?.syncDom(this.mountRoot);
   }
 
   private patchSelectionInPlace(): void {
@@ -867,6 +967,10 @@ export class RoguelikeController {
       .filter((c) => !prevHandUids.has(c.uid))
       .map((c) => c.uid);
     await this.playDealChoreography(newlyDrawn, token);
+    if (this.isCurrent(token) && this.tutorial?.isActive()) {
+      this.tutorial.dispatch({ type: 'DISCARD_COMPLETED' });
+      this.render();
+    }
   }
 
   private updateEnviteTagInPlace(jokerUid: string, accumulated: number): void {
@@ -1303,6 +1407,13 @@ export class RoguelikeController {
     // Post-scoring celebration / screen hold (NEVER jump in 1 ms!)
     this.scoringSnapshot = null;
 
+    if (this.tutorial?.isActive()) {
+      this.tutorial.dispatch({ type: 'HAND_CASCADE_FINISHED' });
+      this.visualPhase = 'idle';
+      this.render();
+      return;
+    }
+
     if (this.run.phase === 'SHOP' && this.run.lastStageReward) {
       await this.waitMs(350, token, false);
       if (!this.isCurrent(token)) return;
@@ -1413,22 +1524,26 @@ export class RoguelikeController {
     this.selectedCardUids = [];
     this.inspectedJokerUid = null;
 
-    const handScore = nextRun.stage.lastEvaluation?.finalScore ?? 0;
-    if (handScore > this.runBestHandScore) {
-      this.runBestHandScore = handScore;
-    }
+    if (this.tutorial?.isActive()) {
+      this.tutorial.dispatch({ type: 'HAND_CASCADE_STARTED' });
+    } else {
+      const handScore = nextRun.stage.lastEvaluation?.finalScore ?? 0;
+      if (handScore > this.runBestHandScore) {
+        this.runBestHandScore = handScore;
+      }
 
-    const isRunEnded =
-      nextRun.phase === 'RUN_WON' || nextRun.phase === 'RUN_LOST';
-    this.meta = {
-      bestScore: Math.max(this.meta.bestScore, this.runBestHandScore),
-      highestMesa: Math.max(this.meta.highestMesa, nextRun.stage.definition.mesa),
-      runsWon: this.meta.runsWon + (nextRun.phase === 'RUN_WON' ? 1 : 0),
-      runsPlayed: this.meta.runsPlayed + (isRunEnded ? 1 : 0),
-      activeRunBestHand: isRunEnded ? 0 : this.runBestHandScore,
-    };
-    this.persistActiveRun();
-    writeMeta(this.meta);
+      const isRunEnded =
+        nextRun.phase === 'RUN_WON' || nextRun.phase === 'RUN_LOST';
+      this.meta = {
+        bestScore: Math.max(this.meta.bestScore, this.runBestHandScore),
+        highestMesa: Math.max(this.meta.highestMesa, nextRun.stage.definition.mesa),
+        runsWon: this.meta.runsWon + (nextRun.phase === 'RUN_WON' ? 1 : 0),
+        runsPlayed: this.meta.runsPlayed + (isRunEnded ? 1 : 0),
+        activeRunBestHand: isRunEnded ? 0 : this.runBestHandScore,
+      };
+      this.persistActiveRun();
+      writeMeta(this.meta);
+    }
 
     void this.runScoringCascade(prevRun, [c0, c1, c2]);
   }
@@ -1481,7 +1596,11 @@ export class RoguelikeController {
 
     // Block mutating gameplay actions while choreography is running.
     const alwaysAllowed =
-      action === 'back-menu' || action === 'new-run-open' || action === 'new-run-confirm' || action === 'open-deck';
+      action === 'back-menu' ||
+      action === 'new-run-open' ||
+      action === 'new-run-confirm' ||
+      action === 'open-deck' ||
+      action === 'tut-skip';
     const stageClearAllowed = action === 'go-to-shop' && this.visualPhase === 'stage_clear';
     const idleOrEnd = this.visualPhase === 'idle' || this.visualPhase === 'run_end';
     if (!alwaysAllowed && !stageClearAllowed && !idleOrEnd) {
@@ -1491,9 +1610,51 @@ export class RoguelikeController {
     try {
       switch (action) {
         case 'back-menu':
-          this.persistActiveRun();
+          if (this.tutorial?.isActive()) {
+            this.endTutorialSession(false, true);
+          } else {
+            this.persistActiveRun();
+          }
           this.onExitToMenu();
           break;
+
+        case 'open-tutorial':
+          this.beginTutorialSession();
+          break;
+
+        case 'tut-skip':
+          this.tutorial?.dispatch({ type: 'SKIP_CLICKED' });
+          this.endTutorialSession(true);
+          break;
+
+        case 'tut-finish':
+          this.tutorial?.dispatch({ type: 'FINISH_CLICKED' });
+          this.sound.play('call_accept');
+          this.endTutorialSession(true);
+          break;
+
+        case 'tut-next': {
+          if (!this.tutorial?.isActive()) {
+            break;
+          }
+          const prevStep = this.tutorial.getState().step;
+          this.tutorial.dispatch({ type: 'NEXT_CLICKED' });
+          if (prevStep === 3 && this.tutorial.getState().step === 4) {
+            const prevHandUids = new Set(this.run.stage.hand.map((c) => c.uid));
+            if (this.run.phase === 'AWAITING_DRAW') {
+              this.run = drawHand(this.run);
+            }
+            const newlyDrawn = this.run.stage.hand
+              .filter((c) => !prevHandUids.has(c.uid))
+              .map((c) => c.uid);
+            const token = this.animToken;
+            void this.playDealChoreography(newlyDrawn, token);
+          } else {
+            this.sound.play('score_tick', 1);
+            this.render();
+          }
+          break;
+        }
 
         case 'new-run-open':
           if (
@@ -1552,7 +1713,16 @@ export class RoguelikeController {
             .filter((c) => !prevHandUids.has(c.uid))
             .map((c) => c.uid);
           const token = this.animToken;
-          void this.playDealChoreography(newlyDrawn, token);
+          void this.playDealChoreography(newlyDrawn, token).then(() => {
+            if (
+              this.isCurrent(token) &&
+              this.tutorial?.isActive() &&
+              this.tutorial.getState().step === 1
+            ) {
+              this.tutorial.dispatch({ type: 'DREW_INITIAL_HAND' });
+              this.render();
+            }
+          });
           break;
         }
 
@@ -1569,7 +1739,16 @@ export class RoguelikeController {
           } else if (this.selectedCardUids.length < 3) {
             this.selectedCardUids = [...this.selectedCardUids, uid];
           }
-          this.patchSelectionInPlace();
+          if (
+            this.tutorial?.isActive() &&
+            this.tutorial.getState().step === 2 &&
+            this.selectedCardUids.length === 3
+          ) {
+            this.tutorial.dispatch({ type: 'SELECTED_COUNT_CHANGED', count: 3 });
+            this.render();
+          } else {
+            this.patchSelectionInPlace();
+          }
           break;
         }
 

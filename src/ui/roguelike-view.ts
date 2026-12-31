@@ -83,6 +83,8 @@ export interface RoguelikeRenderState {
   readonly scoringSnapshot: ScoringTableSnapshot | null;
   readonly stageClearOverlay: StageClearOverlayState | null;
   readonly errorMessage: string | null;
+  readonly tutorialStep?: 1 | 2 | 3 | 4 | 5 | null;
+  readonly tutorialStep3Completed?: boolean;
 }
 
 const STAGE_KIND_LABELS: Readonly<Record<StageKind, string>> = {
@@ -295,6 +297,7 @@ function renderHeader(
   chips: number,
   drawCount: number,
   showNewRunBtn: boolean,
+  showTutorialBtn = false,
 ): string {
   return `
     <header class="rl-header">
@@ -311,6 +314,18 @@ function renderHeader(
           data-rl-action="open-deck"
           aria-label="Ver mazo (${drawCount} cartas en mazo)"
         >Mazo (${drawCount})</button>
+        ${
+          showTutorialBtn
+            ? `<button
+                type="button"
+                class="rl-header-btn is-ghost"
+                data-testid="rl-tutorial-btn"
+                data-rl-action="open-tutorial"
+                aria-label="Tutorial interactivo"
+                title="Tutorial"
+              >?</button>`
+            : ''
+        }
         ${
           showNewRunBtn
             ? `<button
@@ -597,14 +612,22 @@ function renderTableScreen(view: RoguelikeRenderState): string {
   const trucoThreshold = Math.round(definition.targetScore * 0.4);
 
   const selectedCount = selectedCardUids.length;
+  const tutorialStep = view.tutorialStep ?? null;
+  const inTutorial = tutorialStep !== null;
   const canInteractHand =
-    !isScoringOrOverlay && visualPhase === 'idle' && run.phase === 'PLAYING';
-  const canPlay = canInteractHand && selectedCount === 3;
+    !isScoringOrOverlay &&
+    visualPhase === 'idle' &&
+    run.phase === 'PLAYING' &&
+    tutorialStep !== 5;
+  const canPlay =
+    canInteractHand && selectedCount === 3 && tutorialStep !== 4;
   const canDiscard =
     canInteractHand &&
     selectedCount >= 1 &&
     selectedCount <= 3 &&
-    stage.discardsRemaining > 0;
+    stage.discardsRemaining > 0 &&
+    tutorialStep !== 2 &&
+    tutorialStep !== 3;
 
   let centerHtml = '';
   if (scoringSnapshot) {
@@ -628,6 +651,7 @@ function renderTableScreen(view: RoguelikeRenderState): string {
             class="rl-btn rl-btn-crimson"
             data-testid="rl-call-truco-btn"
             data-rl-action="call-truco"
+            ${tutorialStep === 1 ? 'disabled' : ''}
           >Cantar Truco (×2 / 0)</button>
           <button
             type="button"
@@ -648,10 +672,11 @@ function renderTableScreen(view: RoguelikeRenderState): string {
     <main class="rl-screen" data-testid="rl-table-screen">
       ${renderHeader(
         '<button type="button" class="rl-header-btn" data-testid="rl-back-menu-btn" data-rl-action="back-menu">← Menú</button>',
-        `Mesa ${definition.mesa}/6 · ${kindLabel}`,
+        inTutorial ? 'Práctica · Mesa 1/6' : `Mesa ${definition.mesa}/6 · ${kindLabel}`,
         chipsDisplay,
         stage.drawPile.length,
-        true,
+        !inTutorial,
+        !inTutorial,
       )}
       ${errorMessage ? `<div class="rl-error-bar" role="alert">${escapeHtml(errorMessage)}</div>` : ''}
       ${
@@ -833,6 +858,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
         'El Boliche',
         run.chips,
         run.deck.length,
+        true,
         true,
       )}
       ${errorMessage ? `<div class="rl-error-bar" role="alert">${escapeHtml(errorMessage)}</div>` : ''}
