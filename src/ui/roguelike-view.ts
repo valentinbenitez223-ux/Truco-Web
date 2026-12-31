@@ -14,11 +14,11 @@ import {
   getJokerSellValue,
   type CardSeal,
   type DeckTrickId,
-  type HandEvaluation,
   type JokerInstance,
   type RoguelikeCard,
   type RunState,
   type StageKind,
+  type StageRewardBreakdown,
   type Suit,
 } from '../roguelike/index.js';
 import {
@@ -28,6 +28,17 @@ import {
 } from './card-svg.js';
 import { escapeHtml } from './html-escape.js';
 
+export type VisualPhase =
+  | 'idle'
+  | 'dealing'
+  | 'discarding'
+  | 'scoring'
+  | 'stage_clear'
+  | 'transitioning'
+  | 'run_end';
+
+export type DisplayedScreen = 'table' | 'shop' | 'run_over';
+
 export interface RoguelikeMeta {
   readonly bestScore: number;
   readonly highestMesa: number;
@@ -36,25 +47,19 @@ export interface RoguelikeMeta {
   readonly activeRunBestHand?: number;
 }
 
-export interface CascadeFrame {
-  readonly caption: string;
-  readonly tantos: number;
-  readonly multi: number;
-  readonly subtotal: number | null;
-  readonly finalScore: number | null;
-  readonly activeCardIndex: 0 | 1 | 2 | null;
-  readonly trucoBanner: {
-    readonly succeeded: boolean;
-    readonly text: string;
-  } | null;
-  readonly chipsNote: string | null;
+export interface ScoringTableSnapshot {
+  readonly playedCards: readonly [RoguelikeCard, RoguelikeCard, RoguelikeCard];
+  readonly prevStageScore: number;
+  readonly prevChips: number;
+  readonly categoryName: string;
+  readonly categoryLevel: number;
+  readonly initialTantos: number;
+  readonly initialMulti: number;
 }
 
-export interface CascadeViewState {
-  readonly evaluation: HandEvaluation;
-  readonly playedCards: readonly [RoguelikeCard, RoguelikeCard, RoguelikeCard];
-  readonly frame: CascadeFrame;
-  readonly stageScoreDisplay: number;
+export interface StageClearOverlayState {
+  readonly reward: StageRewardBreakdown;
+  readonly canProceed: boolean;
 }
 
 export interface TrickModalDraft {
@@ -69,9 +74,14 @@ export interface RoguelikeRenderState {
   readonly run: RunState;
   readonly meta: RoguelikeMeta;
   readonly runBestHandScore: number;
+  readonly displayedScreen: DisplayedScreen;
+  readonly visualPhase: VisualPhase;
   readonly selectedCardUids: readonly string[];
+  readonly newlyDealtUids: readonly string[];
   readonly inspectedJokerUid: string | null;
-  readonly cascade: CascadeViewState | null;
+  readonly justBoughtJokerUid: string | null;
+  readonly scoringSnapshot: ScoringTableSnapshot | null;
+  readonly stageClearOverlay: StageClearOverlayState | null;
   readonly errorMessage: string | null;
 }
 
@@ -88,6 +98,57 @@ const SUIT_SHORT_SYMBOL: Readonly<Record<Suit, string>> = {
   copa: '♥',
 };
 
+const PARTICLE_VECTORS: readonly {
+  readonly x: number;
+  readonly y: number;
+  readonly rot: number;
+  readonly delay: number;
+  readonly emerald?: boolean;
+}[] = [
+  { x: -135, y: -115, rot: 210, delay: 0 },
+  { x: -90, y: -150, rot: -160, delay: 30, emerald: true },
+  { x: -20, y: -165, rot: 140, delay: 50 },
+  { x: 60, y: -155, rot: -220, delay: 20, emerald: true },
+  { x: 132, y: -110, rot: 190, delay: 40 },
+  { x: 155, y: -30, rot: -130, delay: 70 },
+  { x: 140, y: 60, rot: 240, delay: 35, emerald: true },
+  { x: 85, y: 120, rot: -175, delay: 65 },
+  { x: 10, y: 140, rot: 155, delay: 45 },
+  { x: -75, y: 125, rot: -200, delay: 55, emerald: true },
+  { x: -140, y: 65, rot: 185, delay: 25 },
+  { x: -152, y: -25, rot: -150, delay: 60 },
+];
+
+const CONFETTI_SPECS: readonly {
+  readonly x: string;
+  readonly drift: string;
+  readonly dur: string;
+  readonly delay: number;
+  readonly tone: '' | ' is-emerald' | ' is-crimson';
+}[] = [
+  { x: '8%', drift: '22px', dur: '3.2s', delay: 0, tone: '' },
+  { x: '16%', drift: '-18px', dur: '3.8s', delay: 420, tone: ' is-emerald' },
+  { x: '24%', drift: '14px', dur: '2.9s', delay: 900, tone: '' },
+  { x: '33%', drift: '-24px', dur: '3.5s', delay: 180, tone: ' is-crimson' },
+  { x: '42%', drift: '20px', dur: '3.1s', delay: 650, tone: '' },
+  { x: '50%', drift: '-14px', dur: '3.7s', delay: 1100, tone: ' is-emerald' },
+  { x: '58%', drift: '26px', dur: '3.0s', delay: 300, tone: '' },
+  { x: '66%', drift: '-20px', dur: '3.4s', delay: 780, tone: ' is-crimson' },
+  { x: '75%', drift: '16px', dur: '3.6s', delay: 140, tone: '' },
+  { x: '84%', drift: '-18px', dur: '3.0s', delay: 520, tone: ' is-emerald' },
+  { x: '92%', drift: '-22px', dur: '3.5s', delay: 860, tone: '' },
+  { x: '28%', drift: '28px', dur: '4.0s', delay: 1300, tone: ' is-emerald' },
+  { x: '62%', drift: '-26px', dur: '3.9s', delay: 1450, tone: '' },
+  { x: '47%', drift: '12px', dur: '3.3s', delay: 1620, tone: ' is-crimson' },
+];
+
+export function formatMultiValue(value: number): string {
+  if (Number.isInteger(value)) {
+    return String(value);
+  }
+  return Number(value.toFixed(2)).toString();
+}
+
 function toClassicCard(card: RoguelikeCard): Card {
   return {
     id: `${card.rank}_${card.suit}` as CardId,
@@ -96,15 +157,12 @@ function toClassicCard(card: RoguelikeCard): Card {
   };
 }
 
-function getJokerLiveSummary(
-  joker: JokerInstance,
-  run: RunState,
-): string {
+function getJokerLiveSummary(joker: JokerInstance, run: RunState): string {
   switch (joker.id) {
     case 'envite':
       return `Acumulado actual: +${joker.accumulatedMulti} Multi`;
     case 'mano_de_hierro':
-      return `Ahora mismo: +${joker.accumulatedMulti + run.stage.discardsRemaining * 3} Multi (${run.stage.discardsRemaining} desc.)`;
+      return `Ahora mismo: +${run.stage.discardsRemaining * 3} Multi (${run.stage.discardsRemaining} desc.)`;
     case 'el_payador':
       if (run.chips >= 30) return `Activo: ×2.5 Multi (${run.chips} fichas)`;
       if (run.chips >= 15) return `Activo: ×1.5 Multi (${run.chips} fichas)`;
@@ -127,6 +185,7 @@ function getJokerLiveSummary(
 function renderJokerBar(
   run: RunState,
   inspectedJokerUid: string | null,
+  justBoughtJokerUid: string | null,
 ): string {
   const slotsHtml: string[] = [];
   for (let i = 0; i < MAX_JOKER_SLOTS; i += 1) {
@@ -142,16 +201,17 @@ function renderJokerBar(
     const def = JOKER_BY_ID[joker.id];
     const rarityClass = def.rarity === 'RARE' ? 'is-rare' : 'is-common';
     const isSelected = joker.uid === inspectedJokerUid;
+    const isJustBought = joker.uid === justBoughtJokerUid;
     const tagHtml =
       joker.id === 'envite' && joker.accumulatedMulti > 0
-        ? `<span class="rl-joker-slot-tag">+${joker.accumulatedMulti}M</span>`
+        ? `<span class="rl-joker-slot-tag" data-rl-joker-tag="${escapeHtml(joker.uid)}">+${joker.accumulatedMulti}M</span>`
         : joker.id === 'el_payador' && run.chips >= 15
-          ? `<span class="rl-joker-slot-tag">×${run.chips >= 30 ? '2.5' : '1.5'}</span>`
+          ? `<span class="rl-joker-slot-tag" data-rl-joker-tag="${escapeHtml(joker.uid)}">×${run.chips >= 30 ? '2.5' : '1.5'}</span>`
           : '';
     slotsHtml.push(`
       <button
         type="button"
-        class="rl-joker-slot is-equipped ${rarityClass}${isSelected ? ' is-selected' : ''}"
+        class="rl-joker-slot is-equipped ${rarityClass}${isSelected ? ' is-selected' : ''}${isJustBought ? ' is-just-bought' : ''}"
         data-testid="rl-joker-slot-${i}"
         data-rl-action="inspect-joker"
         data-joker-uid="${escapeHtml(joker.uid)}"
@@ -241,7 +301,7 @@ function renderHeader(
       ${leftBtnHtml}
       <div class="rl-header-center">
         <span class="rl-stage-label" data-testid="rl-stage-label">${escapeHtml(titleText)}</span>
-        <span class="rl-chips-badge" data-testid="rl-chips-badge">🪙 ${chips}</span>
+        <span class="rl-chips-badge" data-testid="rl-chips-badge">🪙 <span data-rl-el="chips-num">${chips}</span></span>
       </div>
       <div class="rl-header-right">
         <button
@@ -268,14 +328,16 @@ function renderHeader(
   `;
 }
 
-function renderSelectionPreview(view: RoguelikeRenderState): string {
-  const { run, selectedCardUids } = view;
+export function renderSelectionPreviewHtml(
+  run: RunState,
+  selectedCardUids: readonly string[],
+): string {
   const handByUid = new Map(run.stage.hand.map((c) => [c.uid, c]));
   const c0 = selectedCardUids[0] ? handByUid.get(selectedCardUids[0]) : undefined;
   const c1 = selectedCardUids[1] ? handByUid.get(selectedCardUids[1]) : undefined;
   const c2 = selectedCardUids[2] ? handByUid.get(selectedCardUids[2]) : undefined;
   if (!c0 || !c1 || !c2) {
-    return '';
+    return renderIdleCenterHtml(run);
   }
 
   const sieteBravoActive = run.jokers.some((j) => j.id === 'siete_bravo');
@@ -296,7 +358,7 @@ function renderSelectionPreview(view: RoguelikeRenderState): string {
       <div class="rl-formula-row">
         <span class="rl-pill-tantos">${tantos}</span>
         <span class="rl-formula-op">×</span>
-        <span class="rl-pill-multi">${multi}</span>
+        <span class="rl-pill-multi">${formatMultiValue(multi)}</span>
       </div>
       ${
         detected.downgradedFromFlor
@@ -307,17 +369,34 @@ function renderSelectionPreview(view: RoguelikeRenderState): string {
   `;
 }
 
-function renderCascadePanel(cascade: CascadeViewState): string {
-  const { playedCards, frame } = cascade;
-  const cardsHtml = playedCards
-    .map((card, idx) => {
-      const isActive = frame.activeCardIndex === idx;
-      return `
-        <div class="rl-cascade-card${isActive ? ' is-active' : ''}">
-          ${renderCardSvg(toClassicCard(card))}
+export function renderIdleCenterHtml(run: RunState): string {
+  const lastEval = run.stage.lastEvaluation;
+  const lastSummary = lastEval
+    ? `<div class="rl-last-summary">Última: ${escapeHtml(HAND_CATEGORY_BY_ID[lastEval.category].name)} → +${lastEval.finalScore} pts</div>`
+    : '';
+  return `
+    <div class="rl-idle-cue">
+      Elegí 3 cartas para bajar o 1–3 para descartar
+    </div>
+    ${lastSummary}
+  `;
+}
+
+function renderScoringCascadeShell(snapshot: ScoringTableSnapshot): string {
+  const cardsHtml = snapshot.playedCards
+    .map(
+      (card, idx) => `
+        <div
+          class="rl-cascade-card is-entering"
+          data-rl-card-slot="${idx}"
+          style="--play-delay:${idx * 45}ms"
+        >
+          <div class="rl-cascade-card-inner">
+            ${renderCardSvg(toClassicCard(card))}
+          </div>
         </div>
-      `;
-    })
+      `,
+    )
     .join('');
 
   return `
@@ -325,58 +404,112 @@ function renderCascadePanel(cascade: CascadeViewState): string {
       type="button"
       class="rl-cascade-panel"
       data-testid="rl-cascade-panel"
+      data-rl-el="cascade-panel"
       data-rl-action="skip-cascade"
       aria-label="Animación de puntaje. Tocá para saltar."
     >
+      <div class="rl-cascade-category" data-rl-el="cascade-category">
+        ${escapeHtml(snapshot.categoryName)} · Nv.${snapshot.categoryLevel}
+      </div>
       <div class="rl-cascade-cards">${cardsHtml}</div>
       <div class="rl-formula-row">
-        <span class="rl-pill-tantos" data-testid="rl-cascade-tantos">${frame.tantos}</span>
+        <span class="rl-pill-tantos" data-testid="rl-cascade-tantos" data-rl-el="cascade-tantos">${snapshot.initialTantos}</span>
         <span class="rl-formula-op">×</span>
-        <span class="rl-pill-multi" data-testid="rl-cascade-multi">${frame.multi}</span>
-        ${
-          frame.subtotal !== null
-            ? `<span class="rl-formula-op">=</span><span class="rl-pill-total">${frame.subtotal}</span>`
-            : ''
-        }
+        <span class="rl-pill-multi" data-testid="rl-cascade-multi" data-rl-el="cascade-multi">${formatMultiValue(snapshot.initialMulti)}</span>
+        <span class="rl-subtotal-wrap" data-rl-el="cascade-subtotal-wrap" hidden>
+          <span class="rl-formula-op">=</span>
+          <span class="rl-pill-total" data-rl-el="cascade-subtotal">0</span>
+        </span>
       </div>
-      <div class="rl-cascade-caption" data-testid="rl-cascade-caption">${escapeHtml(frame.caption)}</div>
-      ${
-        frame.finalScore !== null
-          ? `<div class="rl-cascade-score-pop" data-testid="rl-cascade-final">+${frame.finalScore} pts</div>`
-          : ''
-      }
-      ${
-        frame.trucoBanner
-          ? `<div class="rl-truco-banner ${frame.trucoBanner.succeeded ? 'is-win' : 'is-loss'}" data-testid="rl-truco-result">${escapeHtml(frame.trucoBanner.text)}</div>`
-          : ''
-      }
-      ${
-        frame.chipsNote
-          ? `<div class="rl-chips-note">${escapeHtml(frame.chipsNote)}</div>`
-          : ''
-      }
+      <div class="rl-cascade-caption" data-testid="rl-cascade-caption" data-rl-el="cascade-caption">
+        Evaluando jugada…
+      </div>
+      <div class="rl-cascade-score-pop" data-testid="rl-cascade-final" data-rl-el="cascade-final" hidden></div>
+      <div class="rl-truco-banner" data-testid="rl-truco-result" data-rl-el="cascade-truco-banner" hidden></div>
+      <div class="rl-chips-note" data-rl-el="cascade-chips-note" hidden></div>
       <span class="rl-skip-hint">Tocá para saltar</span>
     </button>
+  `;
+}
+
+function renderStageClearOverlay(
+  stage: RunState['stage'],
+  overlay: StageClearOverlayState,
+): string {
+  const { reward, canProceed } = overlay;
+  const particlesHtml = PARTICLE_VECTORS.map(
+    (p) =>
+      `<span class="rl-particle${p.emerald ? ' is-emerald' : ''}" style="--p-x:${p.x}px;--p-y:${p.y}px;--p-rot:${p.rot}deg;--p-delay:${p.delay}ms" aria-hidden="true"></span>`,
+  ).join('');
+
+  const rows: { label: string; value: number; delay: number }[] = [
+    { label: `Recompensa ${STAGE_KIND_LABELS[stage.definition.kind]}`, value: reward.baseReward, delay: 40 },
+  ];
+  if (reward.unusedHandsBonus > 0) {
+    rows.push({ label: 'Bajadas sobrantes', value: reward.unusedHandsBonus, delay: 110 });
+  }
+  if (reward.interest > 0) {
+    rows.push({ label: 'Interés', value: reward.interest, delay: 180 });
+  }
+  if (reward.pulperiaBonus > 0) {
+    rows.push({ label: 'Pulpería', value: reward.pulperiaBonus, delay: 250 });
+  }
+
+  return `
+    <div class="rl-stage-clear-overlay" data-testid="rl-stage-clear-overlay">
+      <div class="rl-particles" aria-hidden="true">${particlesHtml}</div>
+      <section class="rl-stage-clear-card">
+        <p class="rl-stage-clear-kicker">Mesa ${stage.definition.mesa}/6 · ${escapeHtml(STAGE_KIND_LABELS[stage.definition.kind])}</p>
+        <h2 class="rl-stage-clear-title">¡Etapa superada!</h2>
+        <div class="rl-reward-list">
+          ${rows
+            .map(
+              (row) =>
+                `<div class="rl-reward-row" style="--r-delay:${row.delay}ms"><span>${escapeHtml(row.label)}</span><strong>+${row.value}</strong></div>`,
+            )
+            .join('')}
+          <div class="rl-reward-row is-total" style="--r-delay:310ms">
+            <span>Total ganado</span>
+            <strong data-rl-el="reward-total">+${reward.total} fichas</strong>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="rl-btn rl-btn-primary"
+          data-testid="rl-go-shop-btn"
+          data-rl-action="go-to-shop"
+          ${canProceed ? '' : 'disabled'}
+        >Ir a El Boliche →</button>
+      </section>
+    </div>
   `;
 }
 
 function renderHandFan(
   run: RunState,
   selectedCardUids: readonly string[],
+  newlyDealtUids: readonly string[],
   interactive: boolean,
 ): string {
   const { stage } = run;
   const faceDownSet = new Set(stage.faceDownCardIds);
+  const dealtSet = new Set(newlyDealtUids);
   const lunaActive = stage.definition.bossId === 'comisario_luna';
   const count = stage.hand.length;
   const mid = (count - 1) / 2;
 
+  let dealIndex = 0;
   const cardsHtml = stage.hand
     .map((card, idx) => {
       const orderIdx = selectedCardUids.indexOf(card.uid);
       const isSelected = orderIdx >= 0;
       const isFaceDown = faceDownSet.has(card.uid);
       const isDebuffed = !isFaceDown && lunaActive && card.suit === 'espada';
+      const isDealing = dealtSet.has(card.uid);
+      const dealDelay = isDealing ? dealIndex * 55 : 0;
+      if (isDealing) {
+        dealIndex += 1;
+      }
       const sealClass =
         !isFaceDown && card.seal === 'GOLD'
           ? ' is-seal-gold'
@@ -402,8 +535,8 @@ function renderHandFan(
       return `
         <button
           type="button"
-          class="rl-card-btn${isSelected ? ' is-selected' : ''}${sealClass}${isDebuffed ? ' is-boss-debuffed' : ''}"
-          style="--fan-rot:${rot}deg;--fan-y:${y}px"
+          class="rl-card-btn${isSelected ? ' is-selected' : ''}${isDealing ? ' is-dealing' : ''}${sealClass}${isDebuffed ? ' is-boss-debuffed' : ''}"
+          style="--fan-rot:${rot}deg;--fan-y:${y}px;--deal-delay:${dealDelay}ms"
           data-testid="rl-card-${escapeHtml(card.uid)}"
           data-rl-action="toggle-card"
           data-card-uid="${escapeHtml(card.uid)}"
@@ -431,13 +564,28 @@ function renderHandFan(
 }
 
 function renderTableScreen(view: RoguelikeRenderState): string {
-  const { run, selectedCardUids, inspectedJokerUid, cascade, errorMessage } = view;
+  const {
+    run,
+    visualPhase,
+    selectedCardUids,
+    newlyDealtUids,
+    inspectedJokerUid,
+    scoringSnapshot,
+    stageClearOverlay,
+    errorMessage,
+  } = view;
   const { stage } = run;
   const { definition } = stage;
-  const stageScoreDisplay = cascade ? cascade.stageScoreDisplay : stage.score;
-  const pct = Math.max(
+
+  const isScoringOrOverlay =
+    scoringSnapshot !== null || stageClearOverlay !== null;
+  const stageScoreDisplay = scoringSnapshot
+    ? scoringSnapshot.prevStageScore
+    : stage.score;
+  const chipsDisplay = scoringSnapshot ? scoringSnapshot.prevChips : run.chips;
+  const pctRatio = Math.max(
     0,
-    Math.min(100, (stageScoreDisplay / Math.max(1, definition.targetScore)) * 100),
+    Math.min(1, stageScoreDisplay / Math.max(1, definition.targetScore)),
   );
   const kindLabel = STAGE_KIND_LABELS[definition.kind];
   const bossDef = definition.bossId ? BOSS_BY_ID[definition.bossId] : null;
@@ -449,18 +597,23 @@ function renderTableScreen(view: RoguelikeRenderState): string {
   const trucoThreshold = Math.round(definition.targetScore * 0.4);
 
   const selectedCount = selectedCardUids.length;
-  const canPlay = !cascade && run.phase === 'PLAYING' && selectedCount === 3;
+  const canInteractHand =
+    !isScoringOrOverlay && visualPhase === 'idle' && run.phase === 'PLAYING';
+  const canPlay = canInteractHand && selectedCount === 3;
   const canDiscard =
-    !cascade &&
-    run.phase === 'PLAYING' &&
+    canInteractHand &&
     selectedCount >= 1 &&
     selectedCount <= 3 &&
     stage.discardsRemaining > 0;
 
   let centerHtml = '';
-  if (cascade) {
-    centerHtml = renderCascadePanel(cascade);
-  } else if (run.phase === 'AWAITING_DRAW' && !stage.trucoUsedInStage) {
+  if (scoringSnapshot) {
+    centerHtml = renderScoringCascadeShell(scoringSnapshot);
+  } else if (
+    !stageClearOverlay &&
+    run.phase === 'AWAITING_DRAW' &&
+    !stage.trucoUsedInStage
+  ) {
     centerHtml = `
       <div class="rl-truco-window" data-testid="rl-truco-window">
         <p class="rl-truco-kicker">Ventana ciega · 1 por etapa</p>
@@ -486,18 +639,9 @@ function renderTableScreen(view: RoguelikeRenderState): string {
       </div>
     `;
   } else if (selectedCount === 3) {
-    centerHtml = renderSelectionPreview(view);
+    centerHtml = renderSelectionPreviewHtml(run, selectedCardUids);
   } else {
-    const lastEval = stage.lastEvaluation;
-    const lastSummary = lastEval
-      ? `<div class="rl-last-summary">Última: ${escapeHtml(HAND_CATEGORY_BY_ID[lastEval.category].name)} → +${lastEval.finalScore} pts</div>`
-      : '';
-    centerHtml = `
-      <div class="rl-idle-cue">
-        Elegí 3 cartas para bajar o 1–3 para descartar
-      </div>
-      ${lastSummary}
-    `;
+    centerHtml = renderIdleCenterHtml(run);
   }
 
   return `
@@ -505,7 +649,7 @@ function renderTableScreen(view: RoguelikeRenderState): string {
       ${renderHeader(
         '<button type="button" class="rl-header-btn" data-testid="rl-back-menu-btn" data-rl-action="back-menu">← Menú</button>',
         `Mesa ${definition.mesa}/6 · ${kindLabel}`,
-        run.chips,
+        chipsDisplay,
         stage.drawPile.length,
         true,
       )}
@@ -520,12 +664,12 @@ function renderTableScreen(view: RoguelikeRenderState): string {
       }
       <section class="rl-scoreboard" aria-label="Progreso de etapa">
         <div class="rl-score-top">
-          <div class="rl-score-value" data-testid="rl-stage-score">
-            ${stageScoreDisplay.toLocaleString('es-AR')}
+          <div class="rl-score-value" data-testid="rl-stage-score" data-rl-el="stage-score-wrap">
+            <span data-rl-el="stage-score-num">${stageScoreDisplay.toLocaleString('es-AR')}</span>
             <span class="rl-score-target">/ ${definition.targetScore.toLocaleString('es-AR')}</span>
           </div>
           ${
-            stage.trucoActive
+            stage.trucoActive || (scoringSnapshot && stage.lastEvaluation?.trucoTriggered)
               ? '<span class="rl-truco-active-badge" data-testid="rl-truco-active-badge">TRUCO ×2</span>'
               : ''
           }
@@ -533,21 +677,26 @@ function renderTableScreen(view: RoguelikeRenderState): string {
         <div
           class="rl-progress-track"
           role="progressbar"
-          aria-valuenow="${Math.round(pct)}"
+          data-rl-el="stage-progress-track"
+          aria-valuenow="${Math.round(pctRatio * 100)}"
           aria-valuemin="0"
           aria-valuemax="100"
           aria-label="Puntaje hacia el objetivo de la etapa"
         >
-          <div class="rl-progress-fill${pct >= 100 ? ' is-complete' : ''}" style="width:${pct.toFixed(1)}%"></div>
+          <div
+            class="rl-progress-fill${pctRatio >= 1 ? ' is-complete' : ''}"
+            data-rl-el="stage-progress-fill"
+            style="--progress:${pctRatio.toFixed(4)}"
+          ></div>
         </div>
         <div class="rl-counters">
           <span class="rl-counter-pill" data-testid="rl-hands-counter">Bajadas: <strong>${stage.handsRemaining}/${STAGE_HANDS_LIMIT}</strong></span>
           <span class="rl-counter-pill" data-testid="rl-discards-counter">Descartes: <strong>${stage.discardsRemaining}/${stage.maxDiscards}</strong></span>
         </div>
       </section>
-      ${renderJokerBar(run, inspectedJokerUid)}
-      <div class="rl-center">${centerHtml}</div>
-      ${renderHandFan(run, selectedCardUids, !cascade && run.phase === 'PLAYING')}
+      ${renderJokerBar(run, inspectedJokerUid, null)}
+      <div class="rl-center" data-rl-el="center-area">${centerHtml}</div>
+      ${renderHandFan(run, selectedCardUids, newlyDealtUids, canInteractHand)}
       <footer class="rl-footer">
         <button
           type="button"
@@ -564,12 +713,13 @@ function renderTableScreen(view: RoguelikeRenderState): string {
           ${canDiscard ? '' : 'disabled'}
         >Al Mazo (${selectedCount})</button>
       </footer>
+      ${stageClearOverlay ? renderStageClearOverlay(stage, stageClearOverlay) : ''}
     </main>
   `;
 }
 
 function renderShopScreen(view: RoguelikeRenderState): string {
-  const { run, inspectedJokerUid, errorMessage } = view;
+  const { run, inspectedJokerUid, justBoughtJokerUid, errorMessage } = view;
   const shop = run.shop;
   if (!shop) {
     return '';
@@ -595,7 +745,10 @@ function renderShopScreen(view: RoguelikeRenderState): string {
           ? 'Slots llenos'
           : `Comprar (${offer.cost})`;
       return `
-        <article class="rl-offer-card${def.rarity === 'RARE' ? ' is-rare' : ''}${offer.purchased ? ' is-purchased' : ''}">
+        <article
+          class="rl-offer-card${def.rarity === 'RARE' ? ' is-rare' : ''}${offer.purchased ? ' is-purchased' : ''}"
+          data-rl-offer-joker="${idx}"
+        >
           <div>
             <div class="rl-offer-meta">${def.rarity === 'RARE' ? 'Raro' : 'Común'} · ${offer.cost} fichas</div>
             <h3 class="rl-offer-title">${escapeHtml(def.name)}</h3>
@@ -621,7 +774,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
     const curLvl = run.handLevels[upgrade.category];
     const disabled = upgrade.purchased || run.chips < upgrade.cost;
     upgradeHtml = `
-      <article class="rl-offer-card${upgrade.purchased ? ' is-purchased' : ''}">
+      <article class="rl-offer-card${upgrade.purchased ? ' is-purchased' : ''}" data-rl-offer-upgrade>
         <div>
           <div class="rl-offer-meta">Mejora de Canto · ${upgrade.cost} fichas</div>
           <h3 class="rl-offer-title">${escapeHtml(catDef.name)} (Nv.${curLvl} → ${curLvl + 1})</h3>
@@ -651,7 +804,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
         ? `Mínimo ${MIN_DECK_SIZE} cartas`
         : `Elegir cartas (${trick.cost})`;
     trickHtml = `
-      <article class="rl-offer-card${trick.purchased ? ' is-purchased' : ''}">
+      <article class="rl-offer-card${trick.purchased ? ' is-purchased' : ''}" data-rl-offer-trick>
         <div>
           <div class="rl-offer-meta">Truco de Mazo · ${trick.cost} fichas</div>
           <h3 class="rl-offer-title">${escapeHtml(trickDef.name)}</h3>
@@ -683,7 +836,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
         true,
       )}
       ${errorMessage ? `<div class="rl-error-bar" role="alert">${escapeHtml(errorMessage)}</div>` : ''}
-      ${renderJokerBar(run, inspectedJokerUid)}
+      ${renderJokerBar(run, inspectedJokerUid, justBoughtJokerUid)}
       <div class="rl-shop-body">
         ${
           reward
@@ -696,7 +849,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
               </div>`
             : ''
         }
-        <section aria-label="Amuletos en oferta">
+        <section aria-label="Amuletos en oferta" data-rl-el="shop-offers-wrap">
           <h2 class="rl-shop-section-title">Amuletos</h2>
           <div class="rl-offer-grid">${jokerOffersHtml}</div>
         </section>
@@ -728,21 +881,34 @@ function renderRunOverScreen(view: RoguelikeRenderState): string {
   const { run, meta, runBestHandScore } = view;
   const won = run.phase === 'RUN_WON';
   const mesaReached = run.stage.definition.mesa;
+  const missing = Math.max(0, run.stage.definition.targetScore - run.stage.score);
+
+  const confettiHtml = won
+    ? `<div class="rl-victory-rays" aria-hidden="true"></div>
+       <div class="rl-confetti-layer" aria-hidden="true">
+         ${CONFETTI_SPECS.map(
+           (c) =>
+             `<span class="rl-confetti${c.tone}" style="--c-x:${c.x};--c-drift:${c.drift};--c-dur:${c.dur};--c-delay:${c.delay}ms"></span>`,
+         ).join('')}
+       </div>`
+    : '';
 
   return `
     <main class="rl-screen" data-testid="rl-run-over-screen">
-      <div class="rl-run-over">
+      <div class="rl-run-over${won ? ' is-victory' : ' is-defeat'}">
+        ${confettiHtml}
         <section class="rl-run-over-card">
           <h1 class="rl-run-over-title${won ? '' : ' is-loss'}">
             ${won ? '¡Mesa 6 conquistada!' : 'Run finalizada'}
           </h1>
-          <p class="rl-run-over-sub">
+          <div class="rl-run-over-sub">
             ${
               won
                 ? `Venciste a Don Jacinto Ortiz y completaste ${escapeHtml(view.title)}.`
-                : `Te quedaste sin bajadas en Mesa ${mesaReached}/6 · ${escapeHtml(STAGE_KIND_LABELS[run.stage.definition.kind])}.`
+                : `Te quedaste sin bajadas en Mesa ${mesaReached}/6 · ${escapeHtml(STAGE_KIND_LABELS[run.stage.definition.kind])}.
+                   <div><span class="rl-deficit-pill">Faltaron ${missing.toLocaleString('es-AR')} pts</span></div>`
             }
-          </p>
+          </div>
           <div class="rl-stats-grid">
             <div class="rl-stat-box">
               <span class="rl-stat-label">Mesa alcanzada</span>
@@ -750,11 +916,11 @@ function renderRunOverScreen(view: RoguelikeRenderState): string {
             </div>
             <div class="rl-stat-box">
               <span class="rl-stat-label">Mejor bajada</span>
-              <strong class="rl-stat-value">${runBestHandScore.toLocaleString('es-AR')}</strong>
+              <strong class="rl-stat-value" data-rl-el="end-best-hand">${runBestHandScore.toLocaleString('es-AR')}</strong>
             </div>
             <div class="rl-stat-box">
               <span class="rl-stat-label">Récord histórico</span>
-              <strong class="rl-stat-value">${meta.bestScore.toLocaleString('es-AR')}</strong>
+              <strong class="rl-stat-value" data-rl-el="end-record">${meta.bestScore.toLocaleString('es-AR')}</strong>
             </div>
             <div class="rl-stat-box">
               <span class="rl-stat-label">Ganadas / Jugadas</span>
@@ -782,17 +948,12 @@ function renderRunOverScreen(view: RoguelikeRenderState): string {
 }
 
 export function renderRoguelikeMain(view: RoguelikeRenderState): string {
-  if (view.cascade !== null) {
-    return renderTableScreen(view);
-  }
-  switch (view.run.phase) {
-    case 'AWAITING_DRAW':
-    case 'PLAYING':
+  switch (view.displayedScreen) {
+    case 'table':
       return renderTableScreen(view);
-    case 'SHOP':
+    case 'shop':
       return renderShopScreen(view);
-    case 'RUN_WON':
-    case 'RUN_LOST':
+    case 'run_over':
       return renderRunOverScreen(view);
   }
 }

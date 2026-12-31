@@ -29,15 +29,22 @@ import {
   type Suit,
 } from '../roguelike/index.js';
 import {
+  formatMultiValue,
   renderDeckDialogInner,
+  renderIdleCenterHtml,
   renderNewRunDialogInner,
   renderRoguelikeMain,
+  renderSelectionPreviewHtml,
   renderTrickDialogInner,
-  type CascadeFrame,
-  type CascadeViewState,
+  type DisplayedScreen,
   type RoguelikeMeta,
+  type ScoringTableSnapshot,
+  type StageClearOverlayState,
   type TrickModalDraft,
+  type VisualPhase,
 } from './roguelike-view.js';
+
+export { type VisualPhase };
 
 export const ROGUELIKE_MODE_TITLE = 'Trucolatro';
 
@@ -51,6 +58,8 @@ const DEFAULT_META: RoguelikeMeta = {
   runsPlayed: 0,
   activeRunBestHand: 0,
 };
+
+type PopupTone = 'tantos' | 'multi' | 'xmulti' | 'chips' | 'marked' | 'boss';
 
 export interface RoguelikeControllerOptions {
   readonly container: HTMLElement;
@@ -167,6 +176,24 @@ function isSuit(value: string): value is Suit {
   return (SUITS as readonly string[]).includes(value);
 }
 
+function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function screenForRunPhase(phase: RunState['phase']): DisplayedScreen {
+  if (phase === 'SHOP') return 'shop';
+  if (phase === 'RUN_WON' || phase === 'RUN_LOST') return 'run_over';
+  return 'table';
+}
+
 function attachSafariLightDismiss(dialog: HTMLDialogElement): void {
   if ('closedBy' in HTMLDialogElement.prototype) {
     return;
@@ -191,150 +218,33 @@ function attachSafariLightDismiss(dialog: HTMLDialogElement): void {
   });
 }
 
-function buildCascadeFrames(
-  evaluation: HandEvaluation,
+function buildSnapshot(
+  prevRun: RunState,
+  nextRun: RunState,
   playedCards: readonly [RoguelikeCard, RoguelikeCard, RoguelikeCard],
-): readonly CascadeFrame[] {
-  const frames: CascadeFrame[] = [];
-  let runningTantos = evaluation.baseTantos;
-  let runningMulti = evaluation.baseMulti;
+  evaluation: HandEvaluation,
+): ScoringTableSnapshot {
+  const catDef = HAND_CATEGORY_BY_ID[evaluation.category];
+  const baseStep = evaluation.steps.find((s) => s.type === 'BASE_HAND');
+  const initialTantos =
+    baseStep && baseStep.type === 'BASE_HAND'
+      ? baseStep.tantosAfter
+      : evaluation.baseTantos;
+  const initialMulti =
+    baseStep && baseStep.type === 'BASE_HAND'
+      ? baseStep.multiAfter
+      : evaluation.baseMulti;
 
-  for (const step of evaluation.steps) {
-    switch (step.type) {
-      case 'BASE_HAND':
-        runningTantos = step.tantosAfter;
-        runningMulti = step.multiAfter;
-        frames.push({
-          caption: `${HAND_CATEGORY_BY_ID[step.category].name} Nv.${step.level}`,
-          tantos: runningTantos,
-          multi: runningMulti,
-          subtotal: null,
-          finalScore: null,
-          activeCardIndex: null,
-          trucoBanner: null,
-          chipsNote: null,
-        });
-        break;
-      case 'CARD_STRENGTH': {
-        runningTantos = step.tantosAfter;
-        runningMulti = step.multiAfter;
-        const card = playedCards[step.cardIndex];
-        const label = step.nullifiedByBoss
-          ? `${card.rank} de Espada → 0 (Jefe)`
-          : `${step.retrigger ? '×2 ' : ''}+${step.strengthAdded} fuerza`;
-        frames.push({
-          caption: label,
-          tantos: runningTantos,
-          multi: runningMulti,
-          subtotal: null,
-          finalScore: null,
-          activeCardIndex: step.cardIndex,
-          trucoBanner: null,
-          chipsNote: null,
-        });
-        break;
-      }
-      case 'CARD_JOKER':
-        runningTantos = step.tantosAfter;
-        runningMulti = step.multiAfter;
-        frames.push({
-          caption: `${JOKER_BY_ID[step.jokerId].name}${
-            step.multiFactor !== 1
-              ? ` ×${step.multiFactor}`
-              : step.multiDelta !== 0
-                ? ` +${step.multiDelta}M`
-                : ` +${step.tantosDelta}`
-          }`,
-          tantos: runningTantos,
-          multi: runningMulti,
-          subtotal: null,
-          finalScore: null,
-          activeCardIndex: step.cardIndex,
-          trucoBanner: null,
-          chipsNote: null,
-        });
-        break;
-      case 'GLOBAL_JOKER':
-        runningTantos = step.tantosAfter;
-        runningMulti = step.multiAfter;
-        frames.push({
-          caption: `${JOKER_BY_ID[step.jokerId].name}${
-            step.multiFactor !== 1 ? ` ×${step.multiFactor}` : ` +${step.multiDelta}M`
-          }`,
-          tantos: runningTantos,
-          multi: runningMulti,
-          subtotal: null,
-          finalScore: null,
-          activeCardIndex: null,
-          trucoBanner: null,
-          chipsNote: null,
-        });
-        break;
-      case 'BOSS_MODIFIER':
-        runningTantos = step.tantosAfter;
-        runningMulti = step.multiAfter;
-        frames.push({
-          caption:
-            step.effect === 'HALVE_MULTI'
-              ? 'Jefe: Multi ÷ 2'
-              : step.effect === 'REPEAT_CATEGORY_ZERO'
-                ? 'Jefe: Categoría repetida → 0'
-                : 'Jefe: Flor → Envido',
-          tantos: runningTantos,
-          multi: runningMulti,
-          subtotal: step.subtotalAfter ?? null,
-          finalScore: null,
-          activeCardIndex: null,
-          trucoBanner: null,
-          chipsNote: null,
-        });
-        break;
-      default:
-        break;
-    }
-  }
-
-  // Final result frame (always shown last)
-  const trucoBanner = evaluation.trucoTriggered
-    ? evaluation.trucoSucceeded
-      ? {
-          succeeded: true,
-          text: `¡Truco ganado! ${evaluation.subtotal} × 2 = ${evaluation.finalScore} pts`,
-        }
-      : {
-          succeeded: false,
-          text: '0 pts — No llegó al 40%',
-        }
-    : null;
-
-  const chipsNote =
-    evaluation.chipsEarned > 0
-      ? `+${evaluation.chipsEarned} ficha${evaluation.chipsEarned === 1 ? '' : 's'} ganada${evaluation.chipsEarned === 1 ? '' : 's'}`
-      : null;
-
-  frames.push({
-    caption: trucoBanner
-      ? trucoBanner.succeeded
-        ? '¡Querido y ganado!'
-        : 'Cantar Truco falló'
-      : 'Puntaje final de la bajada',
-    tantos: evaluation.finalTantos,
-    multi: evaluation.finalMulti,
-    subtotal: evaluation.subtotal,
-    finalScore: evaluation.finalScore,
-    activeCardIndex: null,
-    trucoBanner,
-    chipsNote,
-  });
-
-  // Cap intermediate frames so total cascade stays crisp (~650-900ms).
-  if (frames.length <= 6) {
-    return frames;
-  }
-  const head = frames.slice(0, 2);
-  const middle = frames.slice(frames.length - 4, frames.length - 1);
-  const tail = frames[frames.length - 1]!;
-  return [...head, ...middle, tail];
+  void nextRun;
+  return {
+    playedCards,
+    prevStageScore: prevRun.stage.score,
+    prevChips: prevRun.chips,
+    categoryName: catDef.name,
+    categoryLevel: evaluation.level,
+    initialTantos,
+    initialMulti,
+  };
 }
 
 export class RoguelikeController {
@@ -350,13 +260,24 @@ export class RoguelikeController {
   private run: RunState;
   private meta: RoguelikeMeta;
   private runBestHandScore = 0;
+
+  private displayedScreen: DisplayedScreen = 'table';
+  private visualPhase: VisualPhase = 'idle';
   private selectedCardUids: readonly string[] = [];
+  private newlyDealtUids: readonly string[] = [];
   private inspectedJokerUid: string | null = null;
+  private justBoughtJokerUid: string | null = null;
   private trickDraft: TrickModalDraft | null = null;
-  private cascade: CascadeViewState | null = null;
+  private scoringSnapshot: ScoringTableSnapshot | null = null;
+  private stageClearOverlay: StageClearOverlayState | null = null;
   private errorMessage: string | null = null;
 
-  private cascadeTimers: number[] = [];
+  private animToken = 0;
+  private skipRequested = false;
+  private skipWakeResolver: (() => void) | null = null;
+  private readonly activeTimers = new Set<number>();
+  private readonly activeRafs = new Set<number>();
+  private readonly activeAnimations = new Set<Animation>();
   private errorTimer: number | null = null;
   private disposed = false;
 
@@ -385,6 +306,10 @@ export class RoguelikeController {
       this.persistActiveRun();
       writeMeta(this.meta);
     }
+
+    this.displayedScreen = screenForRunPhase(this.run.phase);
+    this.visualPhase =
+      this.displayedScreen === 'run_over' ? 'run_end' : 'idle';
   }
 
   public mount(): void {
@@ -415,7 +340,7 @@ export class RoguelikeController {
 
   public dispose(): void {
     this.disposed = true;
-    this.clearCascadeTimers();
+    this.cancelAllMotion();
     if (this.errorTimer !== null) {
       window.clearTimeout(this.errorTimer);
       this.errorTimer = null;
@@ -435,6 +360,247 @@ export class RoguelikeController {
     this.deckDialog = null;
     this.trickDialog = null;
     this.newRunDialog = null;
+  }
+
+  private cancelAllMotion(): void {
+    this.animToken += 1;
+    this.skipRequested = false;
+    if (this.skipWakeResolver) {
+      const wake = this.skipWakeResolver;
+      this.skipWakeResolver = null;
+      wake();
+    }
+    for (const timerId of this.activeTimers) {
+      window.clearTimeout(timerId);
+    }
+    this.activeTimers.clear();
+    for (const rafId of this.activeRafs) {
+      window.cancelAnimationFrame(rafId);
+    }
+    this.activeRafs.clear();
+    for (const anim of this.activeAnimations) {
+      try {
+        anim.cancel();
+      } catch {
+        // Ignore already-finished animation cancel error.
+      }
+    }
+    this.activeAnimations.clear();
+    this.container
+      .querySelectorAll('.rl-float-pop, .rl-score-fly')
+      .forEach((node) => node.remove());
+  }
+
+  private isCurrent(token: number): boolean {
+    return !this.disposed && token === this.animToken;
+  }
+
+  private waitMs(
+    ms: number,
+    token: number,
+    skippable = false,
+  ): Promise<void> {
+    if (
+      !this.isCurrent(token) ||
+      ms <= 0 ||
+      prefersReducedMotion() ||
+      (skippable && this.skipRequested)
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        this.activeTimers.delete(timerId);
+        if (skippable && this.skipWakeResolver === done) {
+          this.skipWakeResolver = null;
+        }
+        resolve();
+      };
+      const timerId = window.setTimeout(done, Math.round(ms));
+      this.activeTimers.add(timerId);
+      if (skippable) {
+        this.skipWakeResolver = done;
+      }
+    });
+  }
+
+  private runWaapi(
+    el: Element | null,
+    keyframes: Keyframe[],
+    options: KeyframeAnimationOptions,
+  ): Animation | null {
+    if (!el || prefersReducedMotion() || typeof el.animate !== 'function') {
+      return null;
+    }
+    try {
+      const anim = el.animate(keyframes, options);
+      this.activeAnimations.add(anim);
+      anim.addEventListener('finish', () => {
+        this.activeAnimations.delete(anim);
+      });
+      anim.addEventListener('cancel', () => {
+        this.activeAnimations.delete(anim);
+      });
+      return anim;
+    } catch {
+      return null;
+    }
+  }
+
+  private popElement(el: Element | null, peakScale = 1.22, duration = 180): void {
+    this.runWaapi(
+      el,
+      [
+        { transform: 'scale(1)' },
+        { transform: `scale(${peakScale})`, offset: 0.45 },
+        { transform: 'scale(1)' },
+      ],
+      { duration, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)' },
+    );
+  }
+
+  private animateNumber(
+    el: HTMLElement | null,
+    from: number,
+    to: number,
+    durationMs: number,
+    token: number,
+    format: (n: number) => string,
+    skippable = false,
+  ): Promise<void> {
+    if (!el) {
+      return Promise.resolve();
+    }
+    if (
+      !this.isCurrent(token) ||
+      from === to ||
+      durationMs <= 0 ||
+      prefersReducedMotion() ||
+      (skippable && this.skipRequested)
+    ) {
+      el.textContent = format(to);
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
+      const start = performance.now();
+      const tick = (now: number): void => {
+        if (!this.isCurrent(token)) {
+          resolve();
+          return;
+        }
+        if (skippable && this.skipRequested) {
+          el.textContent = format(to);
+          resolve();
+          return;
+        }
+        const rawT = Math.min(1, (now - start) / durationMs);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const current = from + (to - from) * eased;
+        el.textContent = format(rawT >= 1 ? to : current);
+        if (rawT < 1) {
+          const rafId = window.requestAnimationFrame(tick);
+          this.activeRafs.add(rafId);
+        } else {
+          resolve();
+        }
+      };
+      const firstRaf = window.requestAnimationFrame(tick);
+      this.activeRafs.add(firstRaf);
+    });
+  }
+
+  private spawnFloatingPopup(
+    host: HTMLElement | null,
+    text: string,
+    tone: PopupTone,
+    yOffset = -28,
+  ): void {
+    if (!host || prefersReducedMotion()) {
+      return;
+    }
+    const pop = document.createElement('span');
+    pop.className = `rl-float-pop is-${tone}`;
+    pop.textContent = text;
+    pop.setAttribute('aria-hidden', 'true');
+    host.appendChild(pop);
+
+    const anim = this.runWaapi(
+      pop,
+      [
+        { opacity: 0, transform: 'translate3d(-50%, 6px, 0) scale(0.75)' },
+        { opacity: 1, transform: 'translate3d(-50%, -10px, 0) scale(1.06)', offset: 0.28 },
+        { opacity: 1, transform: `translate3d(-50%, ${yOffset}px, 0) scale(1)`, offset: 0.72 },
+        { opacity: 0, transform: `translate3d(-50%, ${yOffset - 16}px, 0) scale(0.92)` },
+      ],
+      { duration: 640, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+
+    if (anim) {
+      anim.addEventListener('finish', () => pop.remove());
+      anim.addEventListener('cancel', () => pop.remove());
+    } else {
+      pop.remove();
+    }
+  }
+
+  private spawnFlyingScore(
+    fromEl: Element | null,
+    toEl: Element | null,
+    score: number,
+    token: number,
+  ): Promise<void> {
+    if (
+      !fromEl ||
+      !toEl ||
+      score <= 0 ||
+      prefersReducedMotion() ||
+      this.skipRequested ||
+      !this.isCurrent(token)
+    ) {
+      return Promise.resolve();
+    }
+    const fromRect = fromEl.getBoundingClientRect();
+    const toRect = toEl.getBoundingClientRect();
+    const startX = fromRect.left + fromRect.width / 2;
+    const startY = fromRect.top + fromRect.height / 2;
+    const dx = toRect.left + toRect.width / 2 - startX;
+    const dy = toRect.top + toRect.height / 2 - startY;
+
+    const badge = document.createElement('span');
+    badge.className = 'rl-score-fly';
+    badge.textContent = `+${score.toLocaleString('es-AR')}`;
+    badge.style.left = `${startX}px`;
+    badge.style.top = `${startY}px`;
+    badge.setAttribute('aria-hidden', 'true');
+    this.container.appendChild(badge);
+
+    const anim = this.runWaapi(
+      badge,
+      [
+        { opacity: 1, transform: 'translate3d(-50%, -50%, 0) scale(1.12)' },
+        { opacity: 1, transform: `translate3d(calc(-50% + ${dx * 0.55}px), calc(-50% + ${dy * 0.55 - 18}px), 0) scale(1.04)`, offset: 0.5 },
+        { opacity: 0.1, transform: `translate3d(calc(-50% + ${dx}px), calc(-50% + ${dy}px), 0) scale(0.7)` },
+      ],
+      { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+
+    return new Promise((resolve) => {
+      if (!anim) {
+        badge.remove();
+        resolve();
+        return;
+      }
+      const finish = (): void => {
+        badge.remove();
+        resolve();
+      };
+      anim.addEventListener('finish', finish);
+      anim.addEventListener('cancel', finish);
+    });
   }
 
   private persistActiveRun(): void {
@@ -460,151 +626,8 @@ export class RoguelikeController {
     this.render();
   }
 
-  private clearCascadeTimers(): void {
-    for (const timerId of this.cascadeTimers) {
-      window.clearTimeout(timerId);
-    }
-    this.cascadeTimers = [];
-  }
-
-  private startFreshRun(): void {
-    this.clearCascadeTimers();
-    this.cascade = null;
-    this.selectedCardUids = [];
-    this.inspectedJokerUid = null;
-    this.trickDraft = null;
-    this.errorMessage = null;
-    this.run = createRun(generateFreshSeed());
-    this.runBestHandScore = 0;
-    this.meta = {
-      ...this.meta,
-      activeRunBestHand: 0,
-    };
-    this.persistActiveRun();
-    writeMeta(this.meta);
-    this.sound.play('card_deal');
-    this.render();
-  }
-
-  private finishCascade(): void {
-    this.clearCascadeTimers();
-    if (!this.cascade) {
-      return;
-    }
-    this.cascade = null;
-
-    if (this.run.phase === 'AWAITING_DRAW' && this.run.stage.trucoUsedInStage) {
-      this.run = drawHand(this.run);
-      this.persistActiveRun();
-      this.sound.play('card_deal');
-    } else if (this.run.phase === 'SHOP' || this.run.phase === 'RUN_WON') {
-      this.sound.play('match_win');
-    } else if (this.run.phase === 'RUN_LOST') {
-      this.sound.play('match_loss');
-    }
-
-    this.render();
-  }
-
-  private startCascade(
-    nextRun: RunState,
-    playedCards: readonly [RoguelikeCard, RoguelikeCard, RoguelikeCard],
-    prevStageScore: number,
-  ): void {
-    const evaluation = nextRun.stage.lastEvaluation;
-    if (!evaluation) {
-      this.render();
-      return;
-    }
-
-    const frames = buildCascadeFrames(evaluation, playedCards);
-    const totalMs = Math.min(880, Math.max(620, frames.length * 145));
-    const stepDelay = frames.length > 1 ? totalMs / frames.length : totalMs;
-
-    const firstFrame = frames[0]!;
-    this.cascade = {
-      evaluation,
-      playedCards,
-      frame: firstFrame,
-      stageScoreDisplay: prevStageScore,
-    };
-    this.render();
-
-    this.clearCascadeTimers();
-    for (let i = 1; i < frames.length; i += 1) {
-      const frame = frames[i]!;
-      const isLast = i === frames.length - 1;
-      const timerId = window.setTimeout(() => {
-        if (this.disposed || !this.cascade) {
-          return;
-        }
-        this.cascade = {
-          evaluation,
-          playedCards,
-          frame,
-          stageScoreDisplay: isLast
-            ? nextRun.stage.score
-            : prevStageScore,
-        };
-        if (isLast && evaluation.trucoTriggered) {
-          this.sound.play(evaluation.trucoSucceeded ? 'call_accept' : 'call_reject');
-        } else {
-          this.sound.play('score_tick', 1);
-        }
-        this.render();
-      }, Math.round(stepDelay * i));
-      this.cascadeTimers.push(timerId);
-    }
-
-    const endTimerId = window.setTimeout(() => {
-      if (!this.disposed) {
-        this.finishCascade();
-      }
-    }, Math.round(totalMs + 260));
-    this.cascadeTimers.push(endTimerId);
-  }
-
-  private handlePlayHand(): void {
-    if (this.cascade || this.selectedCardUids.length !== 3) {
-      return;
-    }
-    const [u0, u1, u2] = this.selectedCardUids;
-    if (!u0 || !u1 || !u2) {
-      return;
-    }
-    const handByUid = new Map(this.run.stage.hand.map((c) => [c.uid, c]));
-    const c0 = handByUid.get(u0);
-    const c1 = handByUid.get(u1);
-    const c2 = handByUid.get(u2);
-    if (!c0 || !c1 || !c2) {
-      return;
-    }
-
-    const prevStageScore = this.run.stage.score;
-    const nextRun = playHand(this.run, [u0, u1, u2]);
-    this.run = nextRun;
-    this.selectedCardUids = [];
-    this.inspectedJokerUid = null;
-
-    const handScore = nextRun.stage.lastEvaluation?.finalScore ?? 0;
-    if (handScore > this.runBestHandScore) {
-      this.runBestHandScore = handScore;
-    }
-
-    const isRunEnded =
-      nextRun.phase === 'RUN_WON' || nextRun.phase === 'RUN_LOST';
-    this.meta = {
-      bestScore: Math.max(this.meta.bestScore, this.runBestHandScore),
-      highestMesa: Math.max(this.meta.highestMesa, nextRun.stage.definition.mesa),
-      runsWon: this.meta.runsWon + (nextRun.phase === 'RUN_WON' ? 1 : 0),
-      runsPlayed: this.meta.runsPlayed + (isRunEnded ? 1 : 0),
-      activeRunBestHand: isRunEnded ? 0 : this.runBestHandScore,
-    };
-    this.persistActiveRun();
-    writeMeta(this.meta);
-
-    this.sound.play('card_play');
-    this.startCascade(nextRun, [c0, c1, c2], prevStageScore);
+  private getEl<T extends HTMLElement = HTMLElement>(name: string): T | null {
+    return this.mountRoot?.querySelector<T>(`[data-rl-el="${name}"]`) ?? null;
   }
 
   private renderTrickDialog(): void {
@@ -626,11 +649,807 @@ export class RoguelikeController {
       run: this.run,
       meta: this.meta,
       runBestHandScore: this.runBestHandScore,
+      displayedScreen: this.displayedScreen,
+      visualPhase: this.visualPhase,
       selectedCardUids: this.selectedCardUids,
+      newlyDealtUids: this.newlyDealtUids,
       inspectedJokerUid: this.inspectedJokerUid,
-      cascade: this.cascade,
+      justBoughtJokerUid: this.justBoughtJokerUid,
+      scoringSnapshot: this.scoringSnapshot,
+      stageClearOverlay: this.stageClearOverlay,
       errorMessage: this.errorMessage,
     });
+  }
+
+  private patchSelectionInPlace(): void {
+    if (!this.mountRoot) {
+      this.render();
+      return;
+    }
+    const buttons = this.mountRoot.querySelectorAll<HTMLButtonElement>('.rl-card-btn');
+    for (const btn of buttons) {
+      const uid = btn.dataset.cardUid ?? '';
+      const orderIdx = this.selectedCardUids.indexOf(uid);
+      const isSelected = orderIdx >= 0;
+      btn.classList.toggle('is-selected', isSelected);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      const existingBadge = btn.querySelector('.rl-card-order');
+      if (isSelected) {
+        if (existingBadge) {
+          existingBadge.textContent = String(orderIdx + 1);
+        } else {
+          const badge = document.createElement('span');
+          badge.className = 'rl-card-order';
+          badge.textContent = String(orderIdx + 1);
+          btn.prepend(badge);
+        }
+      } else if (existingBadge) {
+        existingBadge.remove();
+      }
+    }
+
+    const centerEl = this.getEl('center-area');
+    if (centerEl) {
+      centerEl.innerHTML =
+        this.selectedCardUids.length === 3
+          ? renderSelectionPreviewHtml(this.run, this.selectedCardUids)
+          : renderIdleCenterHtml(this.run);
+    }
+
+    const playBtn = this.mountRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="rl-play-hand-btn"]',
+    );
+    const discardBtn = this.mountRoot.querySelector<HTMLButtonElement>(
+      '[data-testid="rl-discard-btn"]',
+    );
+    const count = this.selectedCardUids.length;
+    if (playBtn) {
+      playBtn.textContent = `Bajar (${count}/3)`;
+      playBtn.disabled = count !== 3 || this.run.phase !== 'PLAYING';
+    }
+    if (discardBtn) {
+      discardBtn.textContent = `Al Mazo (${count})`;
+      discardBtn.disabled =
+        count < 1 ||
+        count > 3 ||
+        this.run.stage.discardsRemaining <= 0 ||
+        this.run.phase !== 'PLAYING';
+    }
+  }
+
+  private async transitionToScreen(
+    nextScreen: DisplayedScreen,
+    nextPhase: VisualPhase,
+    afterRender?: (token: number) => void | Promise<void>,
+  ): Promise<void> {
+    this.cancelAllMotion();
+    const token = this.animToken;
+    this.visualPhase = 'transitioning';
+
+    const oldScreen = this.mountRoot?.querySelector<HTMLElement>('.rl-screen') ?? null;
+    if (oldScreen && !prefersReducedMotion()) {
+      const outAnim = this.runWaapi(
+        oldScreen,
+        [
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          { opacity: 0, transform: 'translate3d(0, -10px, 0)' },
+        ],
+        { duration: 190, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' },
+      );
+      if (outAnim) {
+        await outAnim.finished.catch(() => undefined);
+      }
+    }
+
+    if (!this.isCurrent(token)) {
+      return;
+    }
+
+    this.displayedScreen = nextScreen;
+    this.stageClearOverlay = null;
+    this.scoringSnapshot = null;
+    this.justBoughtJokerUid = null;
+    this.render();
+
+    const newScreen = this.mountRoot?.querySelector<HTMLElement>('.rl-screen') ?? null;
+    if (newScreen && !prefersReducedMotion()) {
+      const inAnim = this.runWaapi(
+        newScreen,
+        [
+          { opacity: 0, transform: 'translate3d(0, 12px, 0)' },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        ],
+        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+      if (inAnim) {
+        await inAnim.finished.catch(() => undefined);
+      }
+    }
+
+    if (!this.isCurrent(token)) {
+      return;
+    }
+    this.visualPhase = nextPhase;
+    if (afterRender) {
+      await afterRender(token);
+    }
+  }
+
+  private async playDealChoreography(
+    newUids: readonly string[],
+    token: number,
+  ): Promise<void> {
+    this.displayedScreen = 'table';
+    this.visualPhase = 'dealing';
+    this.newlyDealtUids = newUids;
+    this.scoringSnapshot = null;
+    this.stageClearOverlay = null;
+    this.sound.play('card_deal');
+    this.render();
+
+    const totalMs =
+      newUids.length > 0 && !prefersReducedMotion()
+        ? 320 + Math.max(0, newUids.length - 1) * 55
+        : 0;
+    await this.waitMs(totalMs, token, false);
+    if (!this.isCurrent(token)) {
+      return;
+    }
+    this.newlyDealtUids = [];
+    this.mountRoot
+      ?.querySelectorAll('.rl-card-btn.is-dealing')
+      .forEach((btn) => btn.classList.remove('is-dealing'));
+    this.visualPhase = 'idle';
+    // Re-enable hand buttons cleanly without rebuilding DOM.
+    this.mountRoot
+      ?.querySelectorAll<HTMLButtonElement>('.rl-card-btn')
+      .forEach((btn) => {
+        btn.disabled = false;
+      });
+  }
+
+  private startFreshRun(): void {
+    this.cancelAllMotion();
+    this.selectedCardUids = [];
+    this.newlyDealtUids = [];
+    this.inspectedJokerUid = null;
+    this.justBoughtJokerUid = null;
+    this.trickDraft = null;
+    this.scoringSnapshot = null;
+    this.stageClearOverlay = null;
+    this.errorMessage = null;
+    this.run = createRun(generateFreshSeed());
+    this.runBestHandScore = 0;
+    this.meta = {
+      ...this.meta,
+      activeRunBestHand: 0,
+    };
+    this.persistActiveRun();
+    writeMeta(this.meta);
+    this.sound.play('card_deal');
+    void this.transitionToScreen('table', 'idle');
+  }
+
+  private async handleDiscard(): Promise<void> {
+    if (
+      this.visualPhase !== 'idle' ||
+      this.run.phase !== 'PLAYING' ||
+      this.selectedCardUids.length === 0
+    ) {
+      return;
+    }
+    const uidsToDiscard = this.selectedCardUids.slice();
+    const prevHandUids = new Set(this.run.stage.hand.map((c) => c.uid));
+
+    this.cancelAllMotion();
+    const token = this.animToken;
+    this.visualPhase = 'discarding';
+    this.sound.play('card_play');
+
+    for (const uid of uidsToDiscard) {
+      const btn = this.mountRoot?.querySelector<HTMLElement>(
+        `[data-card-uid="${CSS.escape(uid)}"]`,
+      );
+      btn?.classList.remove('is-selected');
+      btn?.classList.add('is-discarding');
+    }
+
+    await this.waitMs(220, token, false);
+    if (!this.isCurrent(token)) {
+      return;
+    }
+
+    this.run = discardCards(this.run, uidsToDiscard);
+    this.selectedCardUids = [];
+    this.persistActiveRun();
+
+    const newlyDrawn = this.run.stage.hand
+      .filter((c) => !prevHandUids.has(c.uid))
+      .map((c) => c.uid);
+    await this.playDealChoreography(newlyDrawn, token);
+  }
+
+  private updateEnviteTagInPlace(jokerUid: string, accumulated: number): void {
+    const slot = this.mountRoot?.querySelector<HTMLElement>(
+      `[data-joker-uid="${CSS.escape(jokerUid)}"]`,
+    );
+    if (!slot || accumulated <= 0) {
+      return;
+    }
+    let tag = slot.querySelector<HTMLElement>(`[data-rl-joker-tag="${CSS.escape(jokerUid)}"]`);
+    if (!tag) {
+      tag = document.createElement('span');
+      tag.className = 'rl-joker-slot-tag';
+      tag.dataset.rlJokerTag = jokerUid;
+      slot.appendChild(tag);
+    }
+    tag.textContent = `+${accumulated}M`;
+  }
+
+  private bounceJokerSlot(jokerUid: string, text: string, tone: PopupTone): void {
+    const slot = this.mountRoot?.querySelector<HTMLElement>(
+      `.rl-joker-slot[data-joker-uid="${CSS.escape(jokerUid)}"]`,
+    );
+    if (!slot) {
+      return;
+    }
+    slot.classList.add('rl-joker-trigger');
+    this.popElement(slot, 1.12, 220);
+    this.spawnFloatingPopup(slot, text, tone, -22);
+    const timerId = window.setTimeout(() => {
+      this.activeTimers.delete(timerId);
+      slot.classList.remove('rl-joker-trigger');
+    }, 240);
+    this.activeTimers.add(timerId);
+  }
+
+  private async runScoringCascade(
+    prevRun: RunState,
+    playedCards: readonly [RoguelikeCard, RoguelikeCard, RoguelikeCard],
+  ): Promise<void> {
+    const evaluation = this.run.stage.lastEvaluation;
+    if (!evaluation) {
+      this.visualPhase = 'idle';
+      this.displayedScreen = screenForRunPhase(this.run.phase);
+      this.render();
+      return;
+    }
+
+    this.cancelAllMotion();
+    const token = this.animToken;
+    this.skipRequested = false;
+    this.displayedScreen = 'table';
+    this.visualPhase = 'scoring';
+    this.scoringSnapshot = buildSnapshot(prevRun, this.run, playedCards, evaluation);
+    this.stageClearOverlay = null;
+    this.sound.play('card_play');
+    this.render();
+
+    const panelEl = this.getEl('cascade-panel');
+    const categoryEl = this.getEl('cascade-category');
+    const tantosEl = this.getEl('cascade-tantos');
+    const multiEl = this.getEl('cascade-multi');
+    const subtotalWrapEl = this.getEl('cascade-subtotal-wrap');
+    const subtotalEl = this.getEl('cascade-subtotal');
+    const captionEl = this.getEl('cascade-caption');
+    const finalEl = this.getEl('cascade-final');
+    const trucoBannerEl = this.getEl('cascade-truco-banner');
+    const chipsNoteEl = this.getEl('cascade-chips-note');
+    const chipsNumEl = this.getEl('chips-num');
+    const chipsBadgeEl = this.mountRoot?.querySelector<HTMLElement>(
+      '[data-testid="rl-chips-badge"]',
+    ) ?? null;
+    const stageScoreWrapEl = this.getEl('stage-score-wrap');
+    const stageScoreNumEl = this.getEl('stage-score-num');
+    const progressFillEl = this.getEl('stage-progress-fill');
+    const progressTrackEl = this.getEl('stage-progress-track');
+
+    let runningTantos = this.scoringSnapshot.initialTantos;
+    let runningMulti = this.scoringSnapshot.initialMulti;
+    let runningChips = prevRun.chips;
+
+    const getCardSlot = (idx: 0 | 1 | 2): HTMLElement | null =>
+      this.mountRoot?.querySelector<HTMLElement>(`[data-rl-card-slot="${idx}"]`) ?? null;
+
+    // Wait for elastic played-card entrance (240ms + stagger)
+    await this.waitMs(280, token, true);
+    if (!this.isCurrent(token)) return;
+
+    // (a) Base hand pulse
+    if (categoryEl) {
+      this.popElement(categoryEl, 1.12, 200);
+    }
+    if (captionEl) {
+      captionEl.textContent = `${this.scoringSnapshot.categoryName} · Base ${runningTantos} × ${formatMultiValue(runningMulti)}`;
+    }
+    this.popElement(tantosEl, 1.14, 160);
+    this.popElement(multiEl, 1.14, 160);
+    await this.waitMs(150, token, true);
+    if (!this.isCurrent(token)) return;
+
+    // (b & c) Walk ScoreBreakdownStep in-place (zero innerHTML rebuild!)
+    for (const step of evaluation.steps) {
+      if (!this.isCurrent(token)) return;
+      if (this.skipRequested) break;
+
+      switch (step.type) {
+        case 'CARD_STRENGTH': {
+          const cardEl = getCardSlot(step.cardIndex);
+          const card = playedCards[step.cardIndex];
+          if (cardEl) {
+            cardEl.classList.remove('is-entering');
+            cardEl.classList.add('is-active');
+            if (step.retrigger) {
+              cardEl.classList.add('is-marked-glow');
+            }
+            this.runWaapi(
+              cardEl,
+              [
+                { transform: 'scale(1) rotate(0deg)' },
+                { transform: 'scale(1.09) rotate(-2deg) translate3d(0, -6px, 0)', offset: 0.4 },
+                { transform: 'scale(1) rotate(0deg)' },
+              ],
+              { duration: 190, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)' },
+            );
+            this.spawnFloatingPopup(
+              cardEl,
+              step.nullifiedByBoss
+                ? '0⚔ Jefe'
+                : step.retrigger
+                  ? `×2 +${step.strengthAdded}`
+                  : `+${step.strengthAdded}`,
+              step.nullifiedByBoss ? 'boss' : step.retrigger ? 'marked' : 'tantos',
+            );
+          }
+          if (captionEl) {
+            captionEl.textContent = step.nullifiedByBoss
+              ? `${card.rank} de Espada anulado por Jefe`
+              : step.retrigger
+                ? `Marcada ×2 · ${card.rank} repite (+${step.strengthAdded})`
+                : `+${step.strengthAdded} fuerza`;
+          }
+          this.sound.play('score_tick', 1);
+          const prevT = runningTantos;
+          runningTantos = step.tantosAfter;
+          runningMulti = step.multiAfter;
+          await this.animateNumber(
+            tantosEl,
+            prevT,
+            runningTantos,
+            130,
+            token,
+            (n) => String(Math.round(n)),
+            true,
+          );
+          this.popElement(tantosEl, 1.15, 140);
+          await this.waitMs(55, token, true);
+          cardEl?.classList.remove('is-active', 'is-marked-glow');
+          break;
+        }
+
+        case 'CARD_SEAL': {
+          const cardEl = getCardSlot(step.cardIndex);
+          if (step.seal === 'GOLD' && step.chipsAdded > 0) {
+            const prevC = runningChips;
+            runningChips += step.chipsAdded;
+            this.spawnFloatingPopup(cardEl, `+${step.chipsAdded} Fichas`, 'chips', -34);
+            this.sound.play('score_tick', 1);
+            await this.animateNumber(
+              chipsNumEl,
+              prevC,
+              runningChips,
+              150,
+              token,
+              (n) => String(Math.round(n)),
+              true,
+            );
+            this.popElement(chipsBadgeEl, 1.18, 160);
+            await this.waitMs(60, token, true);
+          } else if (step.seal === 'MARKED') {
+            cardEl?.classList.add('is-marked-glow');
+            this.spawnFloatingPopup(cardEl, 'Marcada ×2', 'marked', -36);
+            await this.waitMs(90, token, true);
+          }
+          break;
+        }
+
+        case 'CARD_JOKER': {
+          const cardEl = getCardSlot(step.cardIndex);
+          const jokerName = JOKER_BY_ID[step.jokerId].name;
+          const label =
+            step.multiFactor !== 1
+              ? `×${formatMultiValue(step.multiFactor)} Multi`
+              : step.multiDelta !== 0
+                ? `+${formatMultiValue(step.multiDelta)} Multi`
+                : step.tantosDelta !== 0
+                  ? `+${step.tantosDelta} Tantos`
+                  : `+${step.chipsDelta} Ficha`;
+          const tone: PopupTone =
+            step.multiFactor !== 1
+              ? 'xmulti'
+              : step.multiDelta !== 0
+                ? 'multi'
+                : step.chipsDelta > 0
+                  ? 'chips'
+                  : 'tantos';
+          this.bounceJokerSlot(step.jokerUid, label, tone);
+          if (cardEl && step.chipsDelta > 0) {
+            this.spawnFloatingPopup(cardEl, `+${step.chipsDelta} Ficha`, 'chips', -34);
+          }
+          if (captionEl) {
+            captionEl.textContent = `${jokerName}: ${label}`;
+          }
+          this.sound.play('score_tick', 1);
+
+          const prevT = runningTantos;
+          const prevM = runningMulti;
+          const prevC = runningChips;
+          runningTantos = step.tantosAfter;
+          runningMulti = step.multiAfter;
+          runningChips += step.chipsDelta;
+
+          const promises: Promise<void>[] = [];
+          if (runningTantos !== prevT) {
+            promises.push(
+              this.animateNumber(
+                tantosEl,
+                prevT,
+                runningTantos,
+                140,
+                token,
+                (n) => String(Math.round(n)),
+                true,
+              ),
+            );
+            this.popElement(tantosEl, 1.16, 150);
+          }
+          if (runningMulti !== prevM) {
+            promises.push(
+              this.animateNumber(
+                multiEl,
+                prevM,
+                runningMulti,
+                140,
+                token,
+                (n) => formatMultiValue(n),
+                true,
+              ),
+            );
+            this.popElement(multiEl, 1.2, 160);
+          }
+          if (runningChips !== prevC) {
+            promises.push(
+              this.animateNumber(
+                chipsNumEl,
+                prevC,
+                runningChips,
+                140,
+                token,
+                (n) => String(Math.round(n)),
+                true,
+              ),
+            );
+            this.popElement(chipsBadgeEl, 1.16, 150);
+          }
+          await Promise.all(promises);
+          await this.waitMs(65, token, true);
+          break;
+        }
+
+        case 'GLOBAL_JOKER': {
+          const jokerName = JOKER_BY_ID[step.jokerId].name;
+          const label =
+            step.multiFactor !== 1
+              ? `×${formatMultiValue(step.multiFactor)} Multi`
+              : `+${formatMultiValue(step.multiDelta)} Multi`;
+          const tone: PopupTone = step.multiFactor !== 1 ? 'xmulti' : 'multi';
+          this.bounceJokerSlot(step.jokerUid, label, tone);
+          if (step.newAccumulatedMulti !== undefined) {
+            this.updateEnviteTagInPlace(step.jokerUid, step.newAccumulatedMulti);
+          }
+          if (captionEl) {
+            captionEl.textContent = `${jokerName}: ${label}`;
+          }
+          this.sound.play(step.multiFactor !== 1 ? 'call_accent' : 'score_tick', 1);
+
+          const prevM = runningMulti;
+          runningTantos = step.tantosAfter;
+          runningMulti = step.multiAfter;
+          await this.animateNumber(
+            multiEl,
+            prevM,
+            runningMulti,
+            150,
+            token,
+            (n) => formatMultiValue(n),
+            true,
+          );
+          this.popElement(multiEl, 1.24, 170);
+          await this.waitMs(65, token, true);
+          break;
+        }
+
+        case 'BOSS_MODIFIER': {
+          if (captionEl) {
+            captionEl.textContent =
+              step.effect === 'HALVE_MULTI'
+                ? 'Jefe: Multi ÷ 2'
+                : step.effect === 'REPEAT_CATEGORY_ZERO'
+                  ? 'Jefe: Categoría repetida → 0'
+                  : 'Jefe: Flor cuenta como Envido';
+          }
+          this.sound.play('call_reject');
+          const prevM = runningMulti;
+          runningMulti = step.multiAfter;
+          if (runningMulti !== prevM) {
+            await this.animateNumber(
+              multiEl,
+              prevM,
+              runningMulti,
+              150,
+              token,
+              (n) => formatMultiValue(n),
+              true,
+            );
+            this.popElement(multiEl, 1.18, 160);
+          }
+          await this.waitMs(90, token, true);
+          break;
+        }
+
+        default:
+          break;
+      }
+    }
+
+    if (!this.isCurrent(token)) return;
+
+    // Snap final tanti / multi / chips / Envite tags (handles skipped path too!)
+    if (tantosEl) tantosEl.textContent = String(evaluation.finalTantos);
+    if (multiEl) multiEl.textContent = formatMultiValue(evaluation.finalMulti);
+    if (chipsNumEl) chipsNumEl.textContent = String(prevRun.chips + evaluation.chipsEarned);
+    for (const j of evaluation.updatedJokers) {
+      if (j.id === 'envite' && j.accumulatedMulti > 0) {
+        this.updateEnviteTagInPlace(j.uid, j.accumulatedMulti);
+      }
+    }
+
+    if (subtotalWrapEl && subtotalEl) {
+      subtotalWrapEl.hidden = false;
+      subtotalEl.textContent = evaluation.subtotal.toLocaleString('es-AR');
+      this.popElement(subtotalEl, 1.18, 170);
+    }
+
+    // (d) Cantar Truco outcome
+    if (evaluation.trucoTriggered && trucoBannerEl) {
+      trucoBannerEl.hidden = false;
+      if (evaluation.trucoSucceeded) {
+        panelEl?.classList.add('is-truco-win');
+        trucoBannerEl.className = 'rl-truco-banner is-win';
+        trucoBannerEl.textContent = `¡Truco ganado! ${evaluation.subtotal.toLocaleString('es-AR')} × 2 = ${evaluation.finalScore.toLocaleString('es-AR')} pts`;
+        if (captionEl) captionEl.textContent = '¡Querido y ganado!';
+        if (!this.skipRequested) this.sound.play('call_accept');
+        this.popElement(panelEl, 1.05, 240);
+      } else {
+        trucoBannerEl.className = 'rl-truco-banner is-loss';
+        trucoBannerEl.textContent = '0 pts — No llegó al 40%';
+        if (captionEl) captionEl.textContent = 'No llegó al 40%';
+        if (!this.skipRequested) this.sound.play('call_reject');
+        this.runWaapi(
+          panelEl,
+          [
+            { transform: 'translate3d(0, 0, 0)' },
+            { transform: 'translate3d(-7px, 0, 0)', offset: 0.2 },
+            { transform: 'translate3d(7px, 0, 0)', offset: 0.4 },
+            { transform: 'translate3d(-5px, 0, 0)', offset: 0.6 },
+            { transform: 'translate3d(4px, 0, 0)', offset: 0.8 },
+            { transform: 'translate3d(0, 0, 0)' },
+          ],
+          { duration: 300, easing: 'ease-out' },
+        );
+      }
+    } else if (captionEl) {
+      captionEl.textContent = 'Puntaje final de la bajada';
+    }
+
+    if (finalEl) {
+      finalEl.hidden = false;
+      finalEl.textContent = `+${evaluation.finalScore.toLocaleString('es-AR')} pts`;
+      this.popElement(finalEl, evaluation.trucoSucceeded ? 1.32 : 1.18, 220);
+    }
+
+    if (evaluation.chipsEarned > 0 && chipsNoteEl) {
+      chipsNoteEl.hidden = false;
+      chipsNoteEl.textContent = `+${evaluation.chipsEarned} ficha${evaluation.chipsEarned === 1 ? '' : 's'} ganada${evaluation.chipsEarned === 1 ? '' : 's'}`;
+    }
+
+    await this.waitMs(240, token, true);
+    if (!this.isCurrent(token)) return;
+
+    // (e) Fly score to scoreboard + smooth rolling total + GPU scaleX progress bar
+    const finalStageScore = this.run.stage.score;
+    const finalPct = Math.max(
+      0,
+      Math.min(1, finalStageScore / Math.max(1, this.run.stage.definition.targetScore)),
+    );
+
+    await this.spawnFlyingScore(finalEl, stageScoreWrapEl, evaluation.finalScore, token);
+    if (!this.isCurrent(token)) return;
+
+    if (progressFillEl) {
+      progressFillEl.style.setProperty('--progress', finalPct.toFixed(4));
+      if (finalPct >= 1) {
+        progressFillEl.classList.add('is-complete');
+      }
+    }
+    if (progressTrackEl) {
+      progressTrackEl.setAttribute('aria-valuenow', String(Math.round(finalPct * 100)));
+    }
+    await this.animateNumber(
+      stageScoreNumEl,
+      prevRun.stage.score,
+      finalStageScore,
+      450,
+      token,
+      (n) => Math.round(n).toLocaleString('es-AR'),
+      true,
+    );
+    if (evaluation.finalScore > 0) {
+      this.popElement(stageScoreWrapEl, 1.12, 180);
+    }
+
+    if (!this.isCurrent(token)) return;
+
+    // Post-scoring celebration / screen hold (NEVER jump in 1 ms!)
+    this.scoringSnapshot = null;
+
+    if (this.run.phase === 'SHOP' && this.run.lastStageReward) {
+      await this.waitMs(350, token, false);
+      if (!this.isCurrent(token)) return;
+
+      this.visualPhase = 'stage_clear';
+      const reward = this.run.lastStageReward;
+      this.stageClearOverlay = { reward, canProceed: false };
+      this.sound.play('match_win');
+      this.render();
+
+      const rewardTotalEl = this.getEl('reward-total');
+      void this.animateNumber(
+        rewardTotalEl,
+        0,
+        reward.total,
+        420,
+        token,
+        (n) => `+${Math.round(n)} fichas`,
+        false,
+      );
+
+      await this.waitMs(450, token, false);
+      if (!this.isCurrent(token) || !this.stageClearOverlay) return;
+      this.stageClearOverlay = { reward, canProceed: true };
+      const goBtn = this.mountRoot?.querySelector<HTMLButtonElement>(
+        '[data-testid="rl-go-shop-btn"]',
+      );
+      if (goBtn) {
+        goBtn.disabled = false;
+      }
+      return;
+    }
+
+    if (this.run.phase === 'RUN_WON') {
+      await this.waitMs(450, token, false);
+      if (!this.isCurrent(token)) return;
+      this.sound.play('match_win');
+      await this.transitionToScreen('run_over', 'run_end', async (t) => {
+        await Promise.all([
+          this.animateNumber(
+            this.getEl('end-best-hand'),
+            0,
+            this.runBestHandScore,
+            520,
+            t,
+            (n) => Math.round(n).toLocaleString('es-AR'),
+          ),
+          this.animateNumber(
+            this.getEl('end-record'),
+            0,
+            this.meta.bestScore,
+            520,
+            t,
+            (n) => Math.round(n).toLocaleString('es-AR'),
+          ),
+        ]);
+      });
+      return;
+    }
+
+    if (this.run.phase === 'RUN_LOST') {
+      // Sober 500ms hold so the player sees the shortfall on the table.
+      await this.waitMs(500, token, false);
+      if (!this.isCurrent(token)) return;
+      this.sound.play('match_loss');
+      await this.transitionToScreen('run_over', 'run_end');
+      return;
+    }
+
+    if (this.run.phase === 'AWAITING_DRAW' && this.run.stage.trucoUsedInStage) {
+      const prevHandUids = new Set(this.run.stage.hand.map((c) => c.uid));
+      this.run = drawHand(this.run);
+      this.persistActiveRun();
+      const newlyDrawn = this.run.stage.hand
+        .filter((c) => !prevHandUids.has(c.uid))
+        .map((c) => c.uid);
+      await this.playDealChoreography(newlyDrawn, token);
+      return;
+    }
+
+    this.visualPhase = 'idle';
+    this.render();
+  }
+
+  private handlePlayHand(): void {
+    if (
+      this.visualPhase !== 'idle' ||
+      this.run.phase !== 'PLAYING' ||
+      this.selectedCardUids.length !== 3
+    ) {
+      return;
+    }
+    const [u0, u1, u2] = this.selectedCardUids;
+    if (!u0 || !u1 || !u2) {
+      return;
+    }
+    const handByUid = new Map(this.run.stage.hand.map((c) => [c.uid, c]));
+    const c0 = handByUid.get(u0);
+    const c1 = handByUid.get(u1);
+    const c2 = handByUid.get(u2);
+    if (!c0 || !c1 || !c2) {
+      return;
+    }
+
+    const prevRun = this.run;
+    const nextRun = playHand(prevRun, [u0, u1, u2]);
+    this.run = nextRun;
+    this.selectedCardUids = [];
+    this.inspectedJokerUid = null;
+
+    const handScore = nextRun.stage.lastEvaluation?.finalScore ?? 0;
+    if (handScore > this.runBestHandScore) {
+      this.runBestHandScore = handScore;
+    }
+
+    const isRunEnded =
+      nextRun.phase === 'RUN_WON' || nextRun.phase === 'RUN_LOST';
+    this.meta = {
+      bestScore: Math.max(this.meta.bestScore, this.runBestHandScore),
+      highestMesa: Math.max(this.meta.highestMesa, nextRun.stage.definition.mesa),
+      runsWon: this.meta.runsWon + (nextRun.phase === 'RUN_WON' ? 1 : 0),
+      runsPlayed: this.meta.runsPlayed + (isRunEnded ? 1 : 0),
+      activeRunBestHand: isRunEnded ? 0 : this.runBestHandScore,
+    };
+    this.persistActiveRun();
+    writeMeta(this.meta);
+
+    void this.runScoringCascade(prevRun, [c0, c1, c2]);
+  }
+
+  private rollShopChips(fromChips: number, toChips: number): void {
+    const token = this.animToken;
+    const chipsNumEl = this.getEl('chips-num');
+    const chipsBadgeEl =
+      this.mountRoot?.querySelector<HTMLElement>('[data-testid="rl-chips-badge"]') ?? null;
+    if (chipsNumEl) {
+      chipsNumEl.textContent = String(fromChips);
+      void this.animateNumber(
+        chipsNumEl,
+        fromChips,
+        toChips,
+        240,
+        token,
+        (n) => String(Math.round(n)),
+      );
+      this.popElement(chipsBadgeEl, 1.15, 160);
+    }
   }
 
   private handleClick = (event: MouseEvent): void => {
@@ -644,6 +1463,28 @@ export class RoguelikeController {
     }
     const action = actionEl.dataset.rlAction;
     if (!action) {
+      return;
+    }
+
+    // Safe skip during scoring: consume event so it never falls through to cards/buttons.
+    if (action === 'skip-cascade' && this.visualPhase === 'scoring') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.skipRequested = true;
+      if (this.skipWakeResolver) {
+        const wake = this.skipWakeResolver;
+        this.skipWakeResolver = null;
+        wake();
+      }
+      return;
+    }
+
+    // Block mutating gameplay actions while choreography is running.
+    const alwaysAllowed =
+      action === 'back-menu' || action === 'new-run-open' || action === 'new-run-confirm' || action === 'open-deck';
+    const stageClearAllowed = action === 'go-to-shop' && this.visualPhase === 'stage_clear';
+    const idleOrEnd = this.visualPhase === 'idle' || this.visualPhase === 'run_end';
+    if (!alwaysAllowed && !stageClearAllowed && !idleOrEnd) {
       return;
     }
 
@@ -682,27 +1523,41 @@ export class RoguelikeController {
           }
           break;
 
+        case 'go-to-shop':
+          if (this.stageClearOverlay?.canProceed) {
+            this.sound.play('card_deal');
+            void this.transitionToScreen('shop', 'idle');
+          }
+          break;
+
         case 'call-truco': {
           this.run = drawHand(callTruco(this.run));
           this.selectedCardUids = [];
           this.persistActiveRun();
           this.sound.play('call_accent');
-          this.sound.play('card_deal');
-          this.render();
+          const token = this.animToken;
+          void this.playDealChoreography(
+            this.run.stage.hand.map((c) => c.uid),
+            token,
+          );
           break;
         }
 
         case 'draw-hand': {
+          const prevHandUids = new Set(this.run.stage.hand.map((c) => c.uid));
           this.run = drawHand(this.run);
           this.selectedCardUids = [];
           this.persistActiveRun();
-          this.sound.play('card_deal');
-          this.render();
+          const newlyDrawn = this.run.stage.hand
+            .filter((c) => !prevHandUids.has(c.uid))
+            .map((c) => c.uid);
+          const token = this.animToken;
+          void this.playDealChoreography(newlyDrawn, token);
           break;
         }
 
         case 'toggle-card': {
-          if (this.cascade || this.run.phase !== 'PLAYING') {
+          if (this.run.phase !== 'PLAYING') {
             break;
           }
           const uid = actionEl.dataset.cardUid;
@@ -714,28 +1569,16 @@ export class RoguelikeController {
           } else if (this.selectedCardUids.length < 3) {
             this.selectedCardUids = [...this.selectedCardUids, uid];
           }
-          this.render();
+          this.patchSelectionInPlace();
           break;
         }
 
-        case 'discard': {
-          if (this.cascade || this.selectedCardUids.length === 0) {
-            break;
-          }
-          this.run = discardCards(this.run, this.selectedCardUids);
-          this.selectedCardUids = [];
-          this.persistActiveRun();
-          this.sound.play('card_deal');
-          this.render();
+        case 'discard':
+          void this.handleDiscard();
           break;
-        }
 
         case 'play-hand':
           this.handlePlayHand();
-          break;
-
-        case 'skip-cascade':
-          this.finishCascade();
           break;
 
         case 'inspect-joker': {
@@ -781,11 +1624,13 @@ export class RoguelikeController {
           if (!jokerUid) {
             break;
           }
+          const prevChips = this.run.chips;
           this.run = sellJoker(this.run, jokerUid);
           this.inspectedJokerUid = null;
           this.persistActiveRun();
           this.sound.play('score_tick', 1);
           this.render();
+          this.rollShopChips(prevChips, this.run.chips);
           break;
         }
 
@@ -794,19 +1639,27 @@ export class RoguelikeController {
           if (!Number.isInteger(idx)) {
             break;
           }
+          const prevChips = this.run.chips;
           this.run = buyJoker(this.run, idx);
+          this.justBoughtJokerUid =
+            this.run.jokers[this.run.jokers.length - 1]?.uid ?? null;
           this.persistActiveRun();
           this.sound.play('score_tick', 2);
           this.render();
+          this.rollShopChips(prevChips, this.run.chips);
           break;
         }
 
-        case 'buy-upgrade':
+        case 'buy-upgrade': {
+          const prevChips = this.run.chips;
           this.run = buyHandUpgrade(this.run);
+          this.justBoughtJokerUid = null;
           this.persistActiveRun();
           this.sound.play('call_accent');
           this.render();
+          this.rollShopChips(prevChips, this.run.chips);
           break;
+        }
 
         case 'open-trick': {
           const trickOffer = this.run.shop?.deckTrick;
@@ -918,28 +1771,45 @@ export class RoguelikeController {
               };
               break;
           }
+          const prevChips = this.run.chips;
           this.run = buyDeckTrick(this.run, params);
           this.trickDraft = null;
+          this.justBoughtJokerUid = null;
           if (this.trickDialog?.open) {
             this.trickDialog.close();
           }
           this.persistActiveRun();
           this.sound.play('call_accent');
           this.render();
+          this.rollShopChips(prevChips, this.run.chips);
           break;
         }
 
-        case 'reroll-shop':
+        case 'reroll-shop': {
+          const prevChips = this.run.chips;
           this.run = rerollShop(this.run);
+          this.justBoughtJokerUid = null;
           this.persistActiveRun();
           this.sound.play('card_deal');
           this.render();
+          this.rollShopChips(prevChips, this.run.chips);
+          const offersWrap = this.getEl('shop-offers-wrap');
+          this.runWaapi(
+            offersWrap,
+            [
+              { opacity: 0.25, transform: 'translate3d(0, 6px, 0)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          );
           break;
+        }
 
         case 'leave-shop':
           this.run = leaveShop(this.run);
           this.selectedCardUids = [];
           this.inspectedJokerUid = null;
+          this.justBoughtJokerUid = null;
           this.meta = {
             ...this.meta,
             highestMesa: Math.max(
@@ -950,7 +1820,7 @@ export class RoguelikeController {
           this.persistActiveRun();
           writeMeta(this.meta);
           this.sound.play('card_deal');
-          this.render();
+          void this.transitionToScreen('table', 'idle');
           break;
 
         case 'play-again':
