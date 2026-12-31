@@ -11,7 +11,8 @@ export type ScreenId =
   | 'table'
   | 'match_over'
   | 'scorer'
-  | 'learn';
+  | 'learn'
+  | 'roguelike';
 
 export type SetupTab = 'quick' | 'ranked' | 'tournaments';
 

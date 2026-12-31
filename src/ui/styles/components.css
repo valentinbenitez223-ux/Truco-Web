@@ -3445,6 +3445,53 @@
   color: rgba(246, 220, 141, 0.86);
 }
 
+.menu-btn.is-roguelike {
+  background: linear-gradient(135deg, #4b111c 0%, #164834 56%, #0f3325 100%);
+  border: 1px solid #f6dc8d;
+  color: #fff3cf;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 190, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.56),
+    0 6px 14px -4px rgba(214, 164, 62, 0.34),
+    0 4px 10px rgba(0, 0, 0, 0.5);
+}
+
+.menu-btn.is-roguelike::before {
+  border-color: rgba(246, 220, 141, 0.52);
+  opacity: 0.5;
+}
+
+.menu-btn.is-roguelike .menu-btn-ornament {
+  color: #f6dc8d;
+  opacity: 0.9;
+}
+
+.menu-utility-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.menu-utility-row .menu-btn.is-utility {
+  min-height: 44px;
+  padding: 0 6px;
+  gap: 0;
+  font-size: clamp(0.7rem, 2.9vw, 0.8rem);
+  letter-spacing: 0.04em;
+}
+
+.menu-utility-row .menu-btn-ornament {
+  display: none;
+}
+
+.menu-utility-row .menu-btn-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (max-height: 700px) {
   .menu-shell {
     gap: 6px;

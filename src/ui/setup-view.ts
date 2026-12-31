@@ -27,6 +27,7 @@ import { bindSettingsBodyListeners, renderSettingsBody } from './modals.js';
 import { hasSupabaseEnvConfigured } from './online-url.js';
 import {
   bindFormatSelectorListeners,
+  readActiveRoguelikeMesa,
   renderFormatSelectors,
   renderMenuTopBar,
   renderReadOnlyRulesBadge,
@@ -42,6 +43,7 @@ export interface MainMenuOnlineStatus {
 export interface MainMenuCallbacks {
   readonly onOpenQuickMatch: () => void;
   readonly onOpenOnline?: () => void;
+  readonly onOpenRoguelike?: () => void;
   readonly onOpenRanked: () => void;
   readonly onOpenTournaments: () => void;
   readonly onOpenAcademia: () => void;
@@ -291,6 +293,20 @@ export function renderMainMenuView(
 
             ${onlineBtnHtml}
 
+            <button type="button" class="menu-btn is-roguelike" data-testid="menu-roguelike-btn">
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              <span class="menu-btn-stack">
+                <span class="menu-btn-label">Trucolatro</span>
+                <span class="menu-btn-subhint">${(() => {
+                  const activeMesa = readActiveRoguelikeMesa();
+                  return activeMesa !== null
+                    ? `Continuar Mesa ${activeMesa}`
+                    : 'Score-Attack · 6 Mesas';
+                })()}</span>
+              </span>
+              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+            </button>
+
             <button type="button" class="menu-btn is-competitive" data-testid="nav-mode-ranked">
               <span class="menu-btn-ornament" aria-hidden="true">◆</span>
               <span class="menu-btn-label">Ranking</span>
@@ -303,23 +319,25 @@ export function renderMainMenuView(
               <span class="menu-btn-ornament" aria-hidden="true">◆</span>
             </button>
 
-            <button type="button" class="menu-btn is-utility" data-testid="open-learn-btn">
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-              <span class="menu-btn-label">Academia</span>
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-            </button>
+            <div class="menu-utility-row">
+              <button type="button" class="menu-btn is-utility" data-testid="open-learn-btn">
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+                <span class="menu-btn-label">Academia</span>
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              </button>
 
-            <button type="button" class="menu-btn is-utility" data-testid="open-scorer-btn">
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-              <span class="menu-btn-label">Anotador</span>
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-            </button>
+              <button type="button" class="menu-btn is-utility" data-testid="open-scorer-btn">
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+                <span class="menu-btn-label">Anotador</span>
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              </button>
 
-            <button type="button" class="menu-btn is-utility" data-testid="setup-settings-btn">
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-              <span class="menu-btn-label">Ajustes</span>
-              <span class="menu-btn-ornament" aria-hidden="true">◆</span>
-            </button>
+              <button type="button" class="menu-btn is-utility" data-testid="setup-settings-btn">
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+                <span class="menu-btn-label">Ajustes</span>
+                <span class="menu-btn-ornament" aria-hidden="true">◆</span>
+              </button>
+            </div>
           </nav>
           ${
             callbacks.cosmeticOffer &&
@@ -416,6 +434,9 @@ export function renderMainMenuView(
     if (resolvedOnlineStatus.enabled) {
       callbacks.onOpenOnline?.();
     }
+  });
+  container.querySelector('[data-testid="menu-roguelike-btn"]')?.addEventListener('click', () => {
+    callbacks.onOpenRoguelike?.();
   });
   container.querySelector('[data-testid="nav-mode-ranked"]')?.addEventListener('click', () => {
     callbacks.onOpenRanked();

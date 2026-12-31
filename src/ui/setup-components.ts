@@ -31,6 +31,44 @@ export function writeQuickPersonalityPreference(mode: QuickPersonalityMode): voi
   }
 }
 
+export const ROGUELIKE_RUN_STORAGE_KEY = 'truco_roguelike_run';
+
+export function readActiveRoguelikeMesa(): number | null {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return null;
+    }
+    const raw = localStorage.getItem(ROGUELIKE_RUN_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const phase = obj.phase;
+    if (phase === 'RUN_WON' || phase === 'RUN_LOST') {
+      return null;
+    }
+    const stage = obj.stage;
+    if (typeof stage !== 'object' || stage === null || Array.isArray(stage)) {
+      return null;
+    }
+    const def = (stage as Record<string, unknown>).definition;
+    if (typeof def !== 'object' || def === null || Array.isArray(def)) {
+      return null;
+    }
+    const mesa = (def as Record<string, unknown>).mesa;
+    if (typeof mesa === 'number' && Number.isInteger(mesa) && mesa >= 1 && mesa <= 6) {
+      return mesa;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function renderStatsIconSvg(): string {
   return `
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

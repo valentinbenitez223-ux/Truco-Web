@@ -151,6 +151,8 @@ type ScorerViewModule = typeof import('./scorer-view.js');
 type StatsModalModule = typeof import('./stats-modal.js');
 type OnlineSessionModule = typeof import('./online-session.js');
 type OnlineSessionControllerInstance = InstanceType<OnlineSessionModule['OnlineSessionController']>;
+type RoguelikeControllerModule = typeof import('./roguelike-controller.js');
+type RoguelikeControllerInstance = InstanceType<RoguelikeControllerModule['RoguelikeController']>;
 
 import {
   AcademyTab,
@@ -386,6 +388,8 @@ export class GameController {
   private statsModalPromise: Promise<StatsModalModule> | null = null;
   private onlineSession: OnlineSessionControllerInstance | null = null;
   private onlineSessionPromise: Promise<OnlineSessionControllerInstance> | null = null;
+  private roguelikeController: RoguelikeControllerInstance | null = null;
+  private roguelikeLoadPromise: Promise<void> | null = null;
   private onlineLoadError: string | null = null;
   private activeOnlineBotMatch: OnlineBotMatchLaunchInfo | null = null;
   private pendingOnlineEntry:
@@ -1470,6 +1474,48 @@ export class GameController {
     this.activeModal = 'none';
     this.screen = 'learn';
     this.ensureLearnViewLoaded();
+    void this.releaseScorerWakeLock();
+    this.render();
+  }
+
+  private disposeRoguelikeController(): void {
+    if (this.roguelikeController) {
+      this.roguelikeController.dispose();
+      this.roguelikeController = null;
+    }
+  }
+
+  private ensureRoguelikeLoaded(): void {
+    if (this.roguelikeController || this.roguelikeLoadPromise) {
+      return;
+    }
+    this.roguelikeLoadPromise = import('./roguelike-controller.js')
+      .then((mod) => {
+        if (this.disposed || this.screen !== 'roguelike') {
+          return;
+        }
+        const instance = new mod.RoguelikeController({
+          container: this.screenRoot,
+          sound: this.sound,
+          onExitToMenu: () => {
+            this.disposeRoguelikeController();
+            this.screen = 'setup';
+            this.render();
+          },
+        });
+        this.roguelikeController = instance;
+        instance.mount();
+      })
+      .finally(() => {
+        this.roguelikeLoadPromise = null;
+      });
+  }
+
+  private openRoguelikeScreen(): void {
+    this.clearTimers();
+    this.activeModal = 'none';
+    this.returnScreen = 'setup';
+    this.screen = 'roguelike';
     void this.releaseScorerWakeLock();
     this.render();
   }
@@ -4586,9 +4632,12 @@ export class GameController {
           return;
         }
       }
+      if (this.screen === 'roguelike') {
+        return;
+      }
     }
 
-    if (isInputTarget) {
+    if (isInputTarget || this.screen === 'roguelike') {
       return;
     }
 
@@ -4886,6 +4935,7 @@ export class GameController {
         {
           onOpenQuickMatch: () => this.openQuickMatchModal(),
           onOpenOnline: () => this.openOnlineScreen('create'),
+          onOpenRoguelike: () => this.openRoguelikeScreen(),
           onOpenRanked: () => {
             this.screen = 'ranked';
             this.render();
@@ -5200,6 +5250,11 @@ export class GameController {
           },
         );
       }
+    } else if (this.screen === 'roguelike') {
+      if (!this.roguelikeController) {
+        this.screenRoot.innerHTML = '<div class="lazy-view-loading" role="status">Cargando…</div>';
+        this.ensureRoguelikeLoaded();
+      }
     } else if (this.screen === 'tournament' && this.activeTournament) {
       const tournamentMod = this.tournamentViewMod;
       if (!tournamentMod) {
@@ -5461,6 +5516,7 @@ export class GameController {
     this.transportUnsubscribe = null;
     this.onlineSession?.dispose();
     this.onlineSession = null;
+    this.disposeRoguelikeController();
     if (this.defaultLocalTransport && this.defaultLocalTransport !== this.activeTransport) {
       this.defaultLocalTransport.dispose();
     }
