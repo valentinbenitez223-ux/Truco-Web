@@ -49,6 +49,10 @@ import {
   shouldAutoStartTutorial,
   writeTutorialDone,
 } from './roguelike-tutorial.js';
+import {
+  RoguelikeAudioEngine,
+  type RoguelikeMusicMode,
+} from './roguelike-audio.js';
 
 export { type VisualPhase };
 
@@ -256,6 +260,7 @@ function buildSnapshot(
 export class RoguelikeController {
   private readonly container: HTMLElement;
   private readonly sound: SoundEngine;
+  private readonly audio: RoguelikeAudioEngine;
   private readonly onExitToMenu: () => void;
 
   private mountRoot: HTMLElement | null = null;
@@ -301,6 +306,7 @@ export class RoguelikeController {
   public constructor(options: RoguelikeControllerOptions) {
     this.container = options.container;
     this.sound = options.sound;
+    this.audio = new RoguelikeAudioEngine(this.sound);
     this.onExitToMenu = options.onExitToMenu;
 
     this.meta = readMeta();
@@ -368,6 +374,7 @@ export class RoguelikeController {
   public dispose(): void {
     this.disposed = true;
     this.cancelAllMotion();
+    this.audio.dispose();
     this.tutorial?.dispose();
     this.tutorial = null;
     if (this.errorTimer !== null) {
@@ -736,6 +743,38 @@ export class RoguelikeController {
     );
   }
 
+  private resolveMusicMode(): RoguelikeMusicMode {
+    if (this.displayedScreen === 'run_over') {
+      return 'silent';
+    }
+    if (this.displayedScreen === 'shop') {
+      return 'shop';
+    }
+    return this.run.stage.definition.bossId !== null ? 'boss' : 'table';
+  }
+
+  private syncMusicMode(): void {
+    this.audio.setMusicMode(this.resolveMusicMode());
+  }
+
+  private patchBgmToggleInPlace(): void {
+    const btn = this.mountRoot?.querySelector<HTMLButtonElement>(
+      '[data-testid="rl-bgm-toggle-btn"]',
+    );
+    if (!btn) {
+      return;
+    }
+    const muted = this.audio.isBgmMuted();
+    btn.classList.toggle('is-muted', muted);
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    const label = muted ? 'Activar música' : 'Silenciar música';
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    btn.innerHTML = muted
+      ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle><line x1="3" y1="3" x2="21" y2="21"></line></svg>`
+      : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`;
+  }
+
   private render(): void {
     if (!this.mountRoot || this.disposed) {
       return;
@@ -757,6 +796,7 @@ export class RoguelikeController {
       errorMessage: this.errorMessage,
       tutorialStep: tutState?.active ? tutState.step : null,
       tutorialStep3Completed: tutState?.step3Completed ?? false,
+      bgmMuted: this.audio.isBgmMuted(),
     });
     this.tutorial?.syncDom(this.mountRoot);
   }
@@ -846,6 +886,7 @@ export class RoguelikeController {
     }
 
     this.displayedScreen = nextScreen;
+    this.syncMusicMode();
     this.stageClearOverlay = null;
     this.scoringSnapshot = null;
     this.justBoughtJokerUid = null;
@@ -1072,6 +1113,7 @@ export class RoguelikeController {
     if (!this.isCurrent(token)) return;
 
     // (b & c) Walk ScoreBreakdownStep in-place (zero innerHTML rebuild!)
+    let comboStep = 0;
     for (const step of evaluation.steps) {
       if (!this.isCurrent(token)) return;
       if (this.skipRequested) break;
@@ -1112,7 +1154,12 @@ export class RoguelikeController {
                 ? `Marcada ×2 · ${card.rank} repite (+${step.strengthAdded})`
                 : `+${step.strengthAdded} fuerza`;
           }
-          this.sound.play('score_tick', 1);
+          if (step.nullifiedByBoss) {
+            this.sound.play('call_reject');
+          } else {
+            this.audio.playTantosHit(comboStep);
+            comboStep += 1;
+          }
           const prevT = runningTantos;
           runningTantos = step.tantosAfter;
           runningMulti = step.multiAfter;
@@ -1137,7 +1184,7 @@ export class RoguelikeController {
             const prevC = runningChips;
             runningChips += step.chipsAdded;
             this.spawnFloatingPopup(cardEl, `+${step.chipsAdded} Fichas`, 'chips', -34);
-            this.sound.play('score_tick', 1);
+            this.audio.playGoldSeal();
             await this.animateNumber(
               chipsNumEl,
               prevC,
@@ -1152,6 +1199,7 @@ export class RoguelikeController {
           } else if (step.seal === 'MARKED') {
             cardEl?.classList.add('is-marked-glow');
             this.spawnFloatingPopup(cardEl, 'Marcada ×2', 'marked', -36);
+            this.audio.playMarkedRetrigger();
             await this.waitMs(90, token, true);
           }
           break;
@@ -1183,7 +1231,19 @@ export class RoguelikeController {
           if (captionEl) {
             captionEl.textContent = `${jokerName}: ${label}`;
           }
-          this.sound.play('score_tick', 1);
+          if (step.multiFactor !== 1) {
+            this.audio.playXMultiHit(step.multiFactor, step.multiAfter, comboStep);
+            comboStep += 1;
+          } else if (step.multiDelta !== 0) {
+            this.audio.playAddMultiHit(comboStep, step.multiAfter);
+            comboStep += 1;
+          } else if (step.tantosDelta !== 0) {
+            this.audio.playTantosHit(comboStep);
+            comboStep += 1;
+          }
+          if (step.chipsDelta > 0) {
+            this.audio.playGoldSeal();
+          }
 
           const prevT = runningTantos;
           const prevM = runningMulti;
@@ -1254,7 +1314,13 @@ export class RoguelikeController {
           if (captionEl) {
             captionEl.textContent = `${jokerName}: ${label}`;
           }
-          this.sound.play(step.multiFactor !== 1 ? 'call_accent' : 'score_tick', 1);
+          if (step.multiFactor !== 1) {
+            this.audio.playXMultiHit(step.multiFactor, step.multiAfter, comboStep);
+            comboStep += 1;
+          } else {
+            this.audio.playAddMultiHit(comboStep, step.multiAfter);
+            comboStep += 1;
+          }
 
           const prevM = runningMulti;
           runningTantos = step.tantosAfter;
@@ -1332,13 +1398,13 @@ export class RoguelikeController {
         trucoBannerEl.className = 'rl-truco-banner is-win';
         trucoBannerEl.textContent = `¡Truco ganado! ${evaluation.subtotal.toLocaleString('es-AR')} × 2 = ${evaluation.finalScore.toLocaleString('es-AR')} pts`;
         if (captionEl) captionEl.textContent = '¡Querido y ganado!';
-        if (!this.skipRequested) this.sound.play('call_accept');
+        if (!this.skipRequested) this.audio.playCantarTruco('success');
         this.popElement(panelEl, 1.05, 240);
       } else {
         trucoBannerEl.className = 'rl-truco-banner is-loss';
         trucoBannerEl.textContent = '0 pts — No llegó al 40%';
         if (captionEl) captionEl.textContent = 'No llegó al 40%';
-        if (!this.skipRequested) this.sound.play('call_reject');
+        if (!this.skipRequested) this.audio.playCantarTruco('fail');
         this.runWaapi(
           panelEl,
           [
@@ -1379,6 +1445,12 @@ export class RoguelikeController {
 
     await this.spawnFlyingScore(finalEl, stageScoreWrapEl, evaluation.finalScore, token);
     if (!this.isCurrent(token)) return;
+    if (!this.skipRequested) {
+      this.audio.playScoreImpact(
+        evaluation.finalScore,
+        this.run.stage.definition.targetScore,
+      );
+    }
 
     if (progressFillEl) {
       progressFillEl.style.setProperty('--progress', finalPct.toFixed(4));
@@ -1421,7 +1493,7 @@ export class RoguelikeController {
       this.visualPhase = 'stage_clear';
       const reward = this.run.lastStageReward;
       this.stageClearOverlay = { reward, canProceed: false };
-      this.sound.play('match_win');
+      this.audio.playStageClear();
       this.render();
 
       const rewardTotalEl = this.getEl('reward-total');
@@ -1450,7 +1522,8 @@ export class RoguelikeController {
     if (this.run.phase === 'RUN_WON') {
       await this.waitMs(450, token, false);
       if (!this.isCurrent(token)) return;
-      this.sound.play('match_win');
+      this.audio.setMusicMode('silent');
+      this.audio.playRunVictory();
       await this.transitionToScreen('run_over', 'run_end', async (t) => {
         await Promise.all([
           this.animateNumber(
@@ -1478,6 +1551,7 @@ export class RoguelikeController {
       // Sober 500ms hold so the player sees the shortfall on the table.
       await this.waitMs(500, token, false);
       if (!this.isCurrent(token)) return;
+      this.audio.setMusicMode('silent');
       this.sound.play('match_loss');
       await this.transitionToScreen('run_over', 'run_end');
       return;
@@ -1574,12 +1648,26 @@ export class RoguelikeController {
     const target = event.target as HTMLElement | null;
     const actionEl = target?.closest<HTMLElement>('[data-rl-action]');
     if (!actionEl || actionEl.hasAttribute('disabled')) {
+      this.audio.unlockAndStart(this.resolveMusicMode());
       return;
     }
     const action = actionEl.dataset.rlAction;
     if (!action) {
+      this.audio.unlockAndStart(this.resolveMusicMode());
       return;
     }
+
+    // BGM toggle works anytime without interrupting cascades or animations.
+    if (action === 'toggle-bgm') {
+      const nextMuted = this.audio.toggleBgmMute();
+      if (!nextMuted) {
+        this.audio.unlockAndStart(this.resolveMusicMode());
+      }
+      this.patchBgmToggleInPlace();
+      return;
+    }
+
+    this.audio.unlockAndStart(this.resolveMusicMode());
 
     // Safe skip during scoring: consume event so it never falls through to cards/buttons.
     if (action === 'skip-cascade' && this.visualPhase === 'scoring') {
@@ -1600,7 +1688,8 @@ export class RoguelikeController {
       action === 'new-run-open' ||
       action === 'new-run-confirm' ||
       action === 'open-deck' ||
-      action === 'tut-skip';
+      action === 'tut-skip' ||
+      action === 'toggle-bgm';
     const stageClearAllowed = action === 'go-to-shop' && this.visualPhase === 'stage_clear';
     const idleOrEnd = this.visualPhase === 'idle' || this.visualPhase === 'run_end';
     if (!alwaysAllowed && !stageClearAllowed && !idleOrEnd) {
@@ -1695,7 +1784,7 @@ export class RoguelikeController {
           this.run = drawHand(callTruco(this.run));
           this.selectedCardUids = [];
           this.persistActiveRun();
-          this.sound.play('call_accent');
+          this.audio.playCantarTruco('armed');
           const token = this.animToken;
           void this.playDealChoreography(
             this.run.stage.hand.map((c) => c.uid),
@@ -1807,7 +1896,7 @@ export class RoguelikeController {
           this.run = sellJoker(this.run, jokerUid);
           this.inspectedJokerUid = null;
           this.persistActiveRun();
-          this.sound.play('score_tick', 1);
+          this.audio.playShopBuy();
           this.render();
           this.rollShopChips(prevChips, this.run.chips);
           break;
@@ -1823,7 +1912,7 @@ export class RoguelikeController {
           this.justBoughtJokerUid =
             this.run.jokers[this.run.jokers.length - 1]?.uid ?? null;
           this.persistActiveRun();
-          this.sound.play('score_tick', 2);
+          this.audio.playShopBuy();
           this.render();
           this.rollShopChips(prevChips, this.run.chips);
           break;
@@ -1834,7 +1923,7 @@ export class RoguelikeController {
           this.run = buyHandUpgrade(this.run);
           this.justBoughtJokerUid = null;
           this.persistActiveRun();
-          this.sound.play('call_accent');
+          this.audio.playShopBuy();
           this.render();
           this.rollShopChips(prevChips, this.run.chips);
           break;
@@ -1958,7 +2047,7 @@ export class RoguelikeController {
             this.trickDialog.close();
           }
           this.persistActiveRun();
-          this.sound.play('call_accent');
+          this.audio.playShopBuy();
           this.render();
           this.rollShopChips(prevChips, this.run.chips);
           break;
@@ -1969,7 +2058,7 @@ export class RoguelikeController {
           this.run = rerollShop(this.run);
           this.justBoughtJokerUid = null;
           this.persistActiveRun();
-          this.sound.play('card_deal');
+          this.audio.playShopReroll();
           this.render();
           this.rollShopChips(prevChips, this.run.chips);
           const offersWrap = this.getEl('shop-offers-wrap');

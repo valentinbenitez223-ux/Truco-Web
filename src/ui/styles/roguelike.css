@@ -94,6 +94,18 @@
   color: #d7c39a;
 }
 
+.rl-header-btn.is-icon {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  color: #f6dc8d;
+}
+
+.rl-header-btn.is-muted {
+  color: #a99672;
+  opacity: 0.65;
+}
+
 .rl-header-center {
   flex: 1 1 auto;
   min-width: 0;

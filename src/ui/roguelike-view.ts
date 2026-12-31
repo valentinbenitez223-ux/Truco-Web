@@ -85,6 +85,7 @@ export interface RoguelikeRenderState {
   readonly errorMessage: string | null;
   readonly tutorialStep?: 1 | 2 | 3 | 4 | 5 | null;
   readonly tutorialStep3Completed?: boolean;
+  readonly bgmMuted?: boolean;
 }
 
 const STAGE_KIND_LABELS: Readonly<Record<StageKind, string>> = {
@@ -291,6 +292,22 @@ function renderJokerBar(
   `;
 }
 
+function renderMusicIconSvg(muted: boolean): string {
+  if (muted) {
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M9 18V5l12-2v13"></path>
+      <circle cx="6" cy="18" r="3"></circle>
+      <circle cx="18" cy="16" r="3"></circle>
+      <line x1="3" y1="3" x2="21" y2="21"></line>
+    </svg>`;
+  }
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M9 18V5l12-2v13"></path>
+    <circle cx="6" cy="18" r="3"></circle>
+    <circle cx="18" cy="16" r="3"></circle>
+  </svg>`;
+}
+
 function renderHeader(
   leftBtnHtml: string,
   titleText: string,
@@ -298,6 +315,7 @@ function renderHeader(
   drawCount: number,
   showNewRunBtn: boolean,
   showTutorialBtn = false,
+  bgmMuted = false,
 ): string {
   return `
     <header class="rl-header">
@@ -314,6 +332,15 @@ function renderHeader(
           data-rl-action="open-deck"
           aria-label="Ver mazo (${drawCount} cartas en mazo)"
         >Mazo (${drawCount})</button>
+        <button
+          type="button"
+          class="rl-header-btn is-icon${bgmMuted ? ' is-muted' : ''}"
+          data-testid="rl-bgm-toggle-btn"
+          data-rl-action="toggle-bgm"
+          aria-pressed="${bgmMuted ? 'true' : 'false'}"
+          aria-label="${bgmMuted ? 'Activar música' : 'Silenciar música'}"
+          title="${bgmMuted ? 'Activar música' : 'Silenciar música'}"
+        >${renderMusicIconSvg(bgmMuted)}</button>
         ${
           showTutorialBtn
             ? `<button
@@ -677,6 +704,7 @@ function renderTableScreen(view: RoguelikeRenderState): string {
         stage.drawPile.length,
         !inTutorial,
         !inTutorial,
+        view.bgmMuted ?? false,
       )}
       ${errorMessage ? `<div class="rl-error-bar" role="alert">${escapeHtml(errorMessage)}</div>` : ''}
       ${
@@ -860,6 +888,7 @@ function renderShopScreen(view: RoguelikeRenderState): string {
         run.deck.length,
         true,
         true,
+        view.bgmMuted ?? false,
       )}
       ${errorMessage ? `<div class="rl-error-bar" role="alert">${escapeHtml(errorMessage)}</div>` : ''}
       ${renderJokerBar(run, inspectedJokerUid, justBoughtJokerUid)}

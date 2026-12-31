@@ -13,6 +13,8 @@ export interface AudioParamLike {
   setValueAtTime(value: number, startTime: number): unknown;
   linearRampToValueAtTime(value: number, endTime: number): unknown;
   exponentialRampToValueAtTime(value: number, endTime: number): unknown;
+  cancelScheduledValues?(cancelTime: number): unknown;
+  setTargetAtTime?(target: number, startTime: number, timeConstant: number): unknown;
 }
 
 export interface AudioNodeLike {
@@ -27,6 +29,7 @@ export interface GainNodeLike extends AudioNodeLike {
 export interface OscillatorNodeLike extends AudioNodeLike {
   type: OscillatorType;
   readonly frequency: AudioParamLike;
+  readonly detune?: AudioParamLike;
   onended: (() => void) | null;
   start(when?: number): void;
   stop(when?: number): void;
@@ -62,6 +65,7 @@ export interface AudioContextLike {
   createBuffer(numOfChannels: number, length: number, sampleRate: number): AudioBufferLike;
   createBufferSource(): AudioBufferSourceNodeLike;
   resume(): Promise<void>;
+  suspend?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -199,10 +203,20 @@ export class SoundEngine {
   };
 
   private handleVisibilityChange = (): void => {
-    if (this.disposed || !this.visibilityTarget) {
+    if (this.disposed || !this.visibilityTarget || !this.ctx) {
       return;
     }
-    if (this.visibilityTarget.visibilityState === 'visible' && this.ctx) {
+    if (this.visibilityTarget.visibilityState === 'hidden') {
+      if (this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+        try {
+          void this.ctx.suspend().catch(() => undefined);
+        } catch {
+          // Ignore suspend failure
+        }
+      }
+      return;
+    }
+    if (this.visibilityTarget.visibilityState === 'visible') {
       const state = this.ctx.state;
       if (state === 'suspended' || state === 'interrupted') {
         try {
@@ -214,7 +228,7 @@ export class SoundEngine {
     }
   };
 
-  private ensureContext(): AudioContextLike | null {
+  public ensureContext(): AudioContextLike | null {
     if (this.disposed) {
       return null;
     }
@@ -237,6 +251,14 @@ export class SoundEngine {
     } catch {
       return null;
     }
+  }
+
+  public getMasterGain(): GainNodeLike | null {
+    return this.masterGain;
+  }
+
+  public isMuted(): boolean {
+    return !this.enabled || this.volume <= 0;
   }
 
   private getNoiseBuffer(ctx: AudioContextLike): AudioBufferLike | null {
