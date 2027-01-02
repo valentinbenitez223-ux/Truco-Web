@@ -276,42 +276,48 @@ function renderPintaFrame(suit: Suit, isBravo: boolean): string {
 }
 
 function renderCourtEmblem(rank: 10 | 11 | 12, suit: Suit): string {
+  const isOro = suit === 'oro';
+  const figureFill = isOro ? '#5c3605' : 'currentColor';
+  const figureStroke = isOro ? '#2e1a03' : '#2c1e12';
+  const figureStrokeOpacity = isOro ? '0.92' : '0.45';
+  const foilOutline = isOro ? ' stroke="#4a2b04" stroke-width="0.65" stroke-linejoin="round"' : '';
+
   let figure = '';
   if (rank === 10) {
     // 10 (Sota): Geometric Art Deco heraldic escutcheon & three-plume fan crest
     figure = [
       // Three-plume geometric fan above shield
-      '<polygon points="50,38 52.8,47 50,49.5 47.2,47" fill="url(#truco-gold-foil)" />',
-      '<polygon points="40.5,41.5 46.8,47.5 44.8,50 38.8,46.2" fill="currentColor" fill-opacity="0.82" />',
-      '<polygon points="59.5,41.5 61.2,46.2 55.2,50 53.2,47.5" fill="currentColor" fill-opacity="0.82" />',
+      `<polygon points="50,38 52.8,47 50,49.5 47.2,47" fill="url(#truco-gold-foil)"${foilOutline} />`,
+      `<polygon points="40.5,41.5 46.8,47.5 44.8,50 38.8,46.2" fill="${figureFill}" fill-opacity="0.82"${isOro ? ` stroke="${figureStroke}" stroke-opacity="0.85" stroke-width="0.65"` : ''} />`,
+      `<polygon points="59.5,41.5 61.2,46.2 55.2,50 53.2,47.5" fill="${figureFill}" fill-opacity="0.82"${isOro ? ` stroke="${figureStroke}" stroke-opacity="0.85" stroke-width="0.65"` : ''} />`,
       // Faceted hexagonal heraldic shield
-      '<polygon points="50,48 63,55 60.5,70.5 50,77.5 39.5,70.5 37,55" fill="currentColor" fill-opacity="0.9" stroke="#2c1e12" stroke-opacity="0.45" stroke-width="0.7" />',
+      `<polygon points="50,48 63,55 60.5,70.5 50,77.5 39.5,70.5 37,55" fill="${figureFill}" fill-opacity="${isOro ? '0.96' : '0.9'}" stroke="${figureStroke}" stroke-opacity="${figureStrokeOpacity}" stroke-width="${isOro ? '1.15' : '0.7'}" />`,
       '<polygon points="50,51.5 59.5,56.8 57.6,68.8 50,74 42.4,68.8 40.5,56.8" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.15" />',
       // Internal Art Deco chevron & diamond boss
       '<path d="M41.5 61.5 L50 67.5 L58.5 61.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.5" stroke-linejoin="round" />',
       '<line x1="50" y1="51.5" x2="50" y2="74" stroke="url(#truco-gold-foil)" stroke-opacity="0.65" stroke-width="0.9" />',
-      '<polygon points="50,56.5 53.6,60.5 50,64.5 46.4,60.5" fill="url(#truco-gold-foil)" />',
+      `<polygon points="50,56.5 53.6,60.5 50,64.5 46.4,60.5" fill="url(#truco-gold-foil)"${foilOutline} />`,
     ].join('');
   } else if (rank === 11) {
     // 11 (Caballo): Clean geometric Art Deco faceted heraldic steed emblem
     figure = [
       // Subtle Deco fan arc behind crest
-      '<path d="M35 76 C35 55 42 43 50 40 C58 43 65 55 65 76" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.38" stroke-width="0.9" />',
+      `<path d="M35 76 C35 55 42 43 50 40 C58 43 65 55 65 76" fill="none" stroke="${isOro ? '#6b4006' : 'url(#truco-gold-foil)'}" stroke-opacity="0.38" stroke-width="0.9" />`,
       // Angular faceted knight-steed silhouette
-      '<polygon points="37,76 39.5,59 45,49 43.5,41.5 49,45.5 53.5,40.5 55.5,47.5 63.5,53.5 65,59.5 60,62.5 54.8,59.5 53.5,64.5 59,70.5 61,76" fill="currentColor" fill-opacity="0.92" stroke="#2c1e12" stroke-opacity="0.45" stroke-width="0.75" stroke-linejoin="round" />',
+      `<polygon points="37,76 39.5,59 45,49 43.5,41.5 49,45.5 53.5,40.5 55.5,47.5 63.5,53.5 65,59.5 60,62.5 54.8,59.5 53.5,64.5 59,70.5 61,76" fill="${figureFill}" fill-opacity="${isOro ? '0.96' : '0.92'}" stroke="${figureStroke}" stroke-opacity="${figureStrokeOpacity}" stroke-width="${isOro ? '1.15' : '0.75'}" stroke-linejoin="round" />`,
       // Geometric stepped mane & bridle inlays in gold foil
       '<path d="M40.5 72.5 L43 59.5 L47.5 50.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />',
       '<path d="M44.5 72.5 L46.5 61.5 L50 54.5" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="1.1" stroke-linecap="round" />',
       '<path d="M53.5 51 L62.5 57.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.4" stroke-linecap="round" />',
-      '<polygon points="54.2,49.5 56.8,51.2 54.2,52.9 51.6,51.2" fill="url(#truco-gold-foil)" />',
+      `<polygon points="54.2,49.5 56.8,51.2 54.2,52.9 51.6,51.2" fill="url(#truco-gold-foil)"${foilOutline} />`,
       // Architectural pedestal collar
-      '<rect x="34.5" y="74.5" width="31" height="3.2" rx="1" fill="url(#truco-gold-foil)" />',
+      `<rect x="34.5" y="74.5" width="31" height="3.2" rx="1" fill="url(#truco-gold-foil)"${foilOutline} />`,
     ].join('');
   } else {
     // 12 (Rey): Geometric Art Deco 5-spire imperial crown & sunburst emblem
     figure = [
       // Sunburst crown rays
-      '<g stroke="url(#truco-gold-foil)" stroke-opacity="0.6" stroke-width="0.95" stroke-linecap="round">',
+      `<g stroke="${isOro ? '#6b4006' : 'url(#truco-gold-foil)'}" stroke-opacity="0.6" stroke-width="0.95" stroke-linecap="round">`,
       '<line x1="50" y1="37.5" x2="50" y2="41.5" />',
       '<line x1="40.5" y1="39.5" x2="43" y2="43.5" />',
       '<line x1="59.5" y1="39.5" x2="57" y2="43.5" />',
@@ -319,26 +325,26 @@ function renderCourtEmblem(rank: 10 | 11 | 12, suit: Suit): string {
       '<line x1="66.5" y1="45" x2="63.5" y2="48" />',
       '</g>',
       // 5-spire Art Deco crown body
-      '<polygon points="34,66.5 32,49.5 40.5,56 45,45.5 50,53 55,45.5 59.5,56 68,49.5 66,66.5" fill="url(#truco-gold-foil)" stroke="#7a4c06" stroke-width="0.75" stroke-linejoin="round" />',
-      // Central sovereign spire accent in suit color
-      '<polygon points="50,41 53.2,48.5 50,53.5 46.8,48.5" fill="currentColor" stroke="#fff7d6" stroke-opacity="0.55" stroke-width="0.55" />',
-      // Crown jewel band in suit color with 3 gold lozenges
-      '<rect x="33.5" y="66.5" width="33" height="5.2" rx="1.2" fill="currentColor" fill-opacity="0.94" />',
+      `<polygon points="34,66.5 32,49.5 40.5,56 45,45.5 50,53 55,45.5 59.5,56 68,49.5 66,66.5" fill="url(#truco-gold-foil)" stroke="${isOro ? '#4a2b04' : '#7a4c06'}" stroke-width="${isOro ? '1.1' : '0.75'}" stroke-linejoin="round" />`,
+      // Central sovereign spire accent in dark bronze / suit color
+      `<polygon points="50,41 53.2,48.5 50,53.5 46.8,48.5" fill="${figureFill}" stroke="${isOro ? '#2e1a03' : '#fff7d6'}" stroke-opacity="${isOro ? '0.9' : '0.55'}" stroke-width="${isOro ? '0.85' : '0.55'}" />`,
+      // Crown jewel band in dark bronze / suit color with 3 gold lozenges
+      `<rect x="33.5" y="66.5" width="33" height="5.2" rx="1.2" fill="${figureFill}" fill-opacity="${isOro ? '0.96' : '0.94'}"${isOro ? ' stroke="#2e1a03" stroke-width="0.8"' : ''} />`,
       '<polygon points="50,67.4 52.4,69.1 50,70.8 47.6,69.1" fill="url(#truco-gold-foil)" />',
       '<polygon points="40,67.7 41.8,69.1 40,70.5 38.2,69.1" fill="url(#truco-gold-foil)" />',
       '<polygon points="60,67.7 61.8,69.1 60,70.5 58.2,69.1" fill="url(#truco-gold-foil)" />',
       // Royal geometric chevron base
-      '<path d="M36.5 74.5 L50 78.2 L63.5 74.5" fill="none" stroke="url(#truco-gold-foil)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />',
+      `<path d="M36.5 74.5 L50 78.2 L63.5 74.5" fill="none" stroke="${isOro ? '#6b4006' : 'url(#truco-gold-foil)'}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />`,
     ].join('');
   }
 
   return [
     // Chamfered Art Deco court cartouche
-    '<path d="M29.5 31 H70.5 L75 35.5 V114.5 L70.5 119 H29.5 L25 114.5 V35.5 Z" fill="currentColor" fill-opacity="0.055" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.2" />',
+    `<path d="M29.5 31 H70.5 L75 35.5 V114.5 L70.5 119 H29.5 L25 114.5 V35.5 Z" fill="currentColor" fill-opacity="0.055" stroke="${isOro ? '#6b4006' : 'currentColor'}" stroke-opacity="${isOro ? '0.68' : '0.4'}" stroke-width="1.2" />`,
     '<path d="M31.5 33.5 H68.5 L72.5 37.5 V112.5 L68.5 116.5 H31.5 L27.5 112.5 V37.5 Z" fill="none" stroke="url(#truco-gold-foil)" stroke-opacity="0.58" stroke-width="0.85" />',
     // Geometric horizon bar separating heraldic emblem from suit glyph
     '<line x1="32" y1="81.5" x2="45" y2="81.5" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="0.9" />',
-    '<polygon points="50,79.5 52.2,81.5 50,83.5 47.8,81.5" fill="url(#truco-gold-foil)" />',
+    `<polygon points="50,79.5 52.2,81.5 50,83.5 47.8,81.5" fill="url(#truco-gold-foil)"${foilOutline} />`,
     '<line x1="55" y1="81.5" x2="68" y2="81.5" stroke="url(#truco-gold-foil)" stroke-opacity="0.7" stroke-width="0.9" />',
     figure,
     renderPip(suit, 50, 100, 0.8, false),

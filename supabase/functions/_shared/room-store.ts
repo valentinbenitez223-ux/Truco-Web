@@ -24,6 +24,7 @@ export interface RoomRow {
   readonly full_state: MatchState | null;
   readonly version: number;
   readonly host_user_id: string;
+  readonly abandoned_by_seat_id?: SeatId | null;
   readonly competition_id?: string | null;
   readonly competition_match_id?: string | null;
   readonly allowed_user_ids?: readonly string[] | null;
@@ -137,6 +138,8 @@ export interface CommitRoomInput {
   readonly resetSignals: boolean;
   /** Optional presence update for the acting seat. */
   readonly actor?: { readonly userId: string; readonly connected: boolean };
+  /** Seat that caused transition to `ABANDONED`, if any. */
+  readonly abandonedBySeatId?: SeatId | null;
 }
 
 export type CommitRoomOutcome =

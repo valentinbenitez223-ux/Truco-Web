@@ -199,6 +199,7 @@ export function createSupabaseRoomStore(client: SupabaseClient): RoomStore {
         p_reset_signals: input.resetSignals,
         p_actor_user_id: input.actor?.userId ?? null,
         p_actor_connected: input.actor?.connected ?? true,
+        p_abandoned_by_seat_id: input.abandonedBySeatId ?? null,
       });
       if (error) {
         failStore('truco_commit_room');

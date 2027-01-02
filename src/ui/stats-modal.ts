@@ -50,6 +50,7 @@ export function renderStatsBody(
           .map((item) => {
             const diffName = DIFFICULTY_SPECS[item.difficulty].shortLabel;
             const persName = getPersonalitySpec(item.personality).name;
+            const opponentLabel = item.opponentName?.trim() ? escapeHtml(item.opponentName.trim()) : 'IA';
             const badge =
               item.winner === 0
                 ? '<span class="history-badge is-win">Victoria</span>'
@@ -58,7 +59,7 @@ export function renderStatsBody(
               <li class="stats-history-item">
                 <div class="history-main">
                   ${badge}
-                  <span>Vos ${item.playerScore} – ${item.aiScore} IA</span>
+                  <span>Vos ${item.playerScore} – ${item.aiScore} ${opponentLabel}</span>
                 </div>
                 <div class="history-meta">${formatHistoryDate(item.finishedAt)} · ${diffName} (${persName})</div>
               </li>

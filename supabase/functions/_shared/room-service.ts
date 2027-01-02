@@ -844,6 +844,7 @@ export const leaveRoom: RoomHandler<RoomLeaveResponse> = async (deps, userId, bo
         views: buildSeatViews(state, buildAbandonEvents(seat.seat_id), seats),
         resetSignals: false,
         actor: { userId, connected: false },
+        abandonedBySeatId: seat.seat_id,
       });
       if (commit.ok) {
         if (room.competition_id && room.competition_match_id && deps.onRoomSettled) {

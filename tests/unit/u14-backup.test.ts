@@ -146,4 +146,36 @@ describe('U-14: Backup export/import and strict validation', () => {
 
     expect(validateBackupPayload(null).ok).toBe(false);
   });
+
+  it('preserves optional opponentName across backup export/import while accepting legacy entries without it', async () => {
+    const adapter = createMemoryStorageAdapter();
+    await recordFinishedMatch(adapter, {
+      id: 'named-1',
+      finishedAt: 1700000010000,
+      durationMs: 31000,
+      difficulty: 'leyenda',
+      personality: 'estratega',
+      opponentName: 'Don Jacinto Ortiz',
+      playerScore: 15,
+      aiScore: 12,
+      winner: 0,
+      rules: DEFAULT_PREFERENCES.rules,
+      handsPlayed: 6,
+      pointsByCategory: { envido: 2, flor: 0, truco: 13 },
+    });
+
+    const exported = await exportBackupJson(adapter);
+    expect(exported.payload.matchHistory[0]?.opponentName).toBe('Don Jacinto Ortiz');
+
+    const freshAdapter = createMemoryStorageAdapter();
+    expect((await importBackupJson(freshAdapter, exported.json)).ok).toBe(true);
+    const loaded = await loadMatchHistory(freshAdapter);
+    expect(loaded[0]?.opponentName).toBe('Don Jacinto Ortiz');
+
+    const invalidOpp = JSON.stringify({
+      ...exported.payload,
+      matchHistory: [{ ...exported.payload.matchHistory[0], opponentName: 123 }],
+    });
+    expect(validateBackupPayload(JSON.parse(invalidOpp)).ok).toBe(false);
+  });
 });

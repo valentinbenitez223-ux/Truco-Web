@@ -1,4 +1,4 @@
-import { compareCards, getTrucoStrength } from './cards.js';
+import { getTrucoStrength } from './cards.js';
 import { getSeatById } from './scoring.js';
 import {
   MatchState,
@@ -139,16 +139,7 @@ export function resolveTrickWinner(
   }
 
   // Within a winning team, pick the earliest played strongest card (already ordered in plays).
-  // Use compareCards check to satisfy consistent comparison semantics.
-  let bestPlay = firstWin;
-  for (let i = 1; i < winningPlays.length; i += 1) {
-    const play = winningPlays[i]!;
-    if (compareCards(play.card, bestPlay.card) > 0) {
-      bestPlay = play;
-    }
-  }
-
-  return { winnerTeam: firstTeam, winnerSeatId: bestPlay.seatId };
+  return { winnerTeam: firstTeam, winnerSeatId: firstWin.seatId };
 }
 
 /**

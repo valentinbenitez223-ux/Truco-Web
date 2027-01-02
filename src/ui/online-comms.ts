@@ -31,6 +31,7 @@ import {
   isRealtimeVoiceSupported,
   OnlineVoiceRtcManager,
   type PeerConnectionLike,
+  type VoicePeerIdentity,
   type VoiceRtcSnapshot,
 } from './online-voice-rtc.js';
 
@@ -122,6 +123,29 @@ const IDLE_PLAYBACK_UI: OnlineCommsAudioPlaybackUi = {
   errorId: null,
 };
 
+function areRoomSeatsEqual(a: readonly RoomSeatInfo[], b: readonly RoomSeatInfo[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const sa = a[i]!;
+    const sb = b[i]!;
+    const uidA = (sa as { readonly userId?: unknown }).userId;
+    const uidB = (sb as { readonly userId?: unknown }).userId;
+    if (
+      sa.seatId !== sb.seatId ||
+      sa.teamId !== sb.teamId ||
+      Boolean(sa.isBot) !== Boolean(sb.isBot) ||
+      sa.connected !== sb.connected ||
+      sa.displayName !== sb.displayName ||
+      uidA !== uidB
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function mapRpcErrorToSpanish(rawMessage: string, kind: 'text' | 'audio'): string {
   const upper = rawMessage.toUpperCase();
   if (upper.includes('RATE_LIMITED')) {
@@ -161,6 +185,7 @@ export class OnlineCommsController {
   private unreadCount = 0;
   private messages: RoomChatMessage[] = [];
   private readonly seenMessageIds = new Set<string>();
+  private readonly knownUsersById = new Map<string, { seatId: SeatId; displayName: string }>();
   private sendingText = false;
   private sendingAudio = false;
   private recorder: OnlineAudioRecorder | null = null;
@@ -185,6 +210,7 @@ export class OnlineCommsController {
   private lastVoiceCallId: string | null = null;
   private voiceCallTimerId: ReturnType<typeof setInterval> | null = null;
   private readonly remoteAudioElements = new Map<string, HTMLAudioElement>();
+  private fallbackAudioSink: HTMLElement | null = null;
   private disposed = false;
 
   public constructor(options: OnlineCommsControllerOptions) {
@@ -247,6 +273,8 @@ export class OnlineCommsController {
     this.displayName = sanitizeChatText(params.displayName).slice(0, 24) || 'Jugador';
     this.seats = params.seats;
     this.screen = params.screen;
+    this.rememberKnownUser(normUserId, this.seatId, this.displayName);
+    this.rememberSeatsWithOptionalUserIds(params.seats);
 
     this.voiceManager = new OnlineVoiceRtcManager({
       localUserId: normUserId,
@@ -268,6 +296,7 @@ export class OnlineCommsController {
         this.emitSummary();
       },
       onSystemNotice: (text) => this.appendSystemMessage(text),
+      resolvePeerIdentity: (uid) => this.resolveRemotePeerIdentity(uid),
       attachRemoteStream: (uid, stream) => this.attachRemoteVoiceAudio(uid, stream),
       detachRemoteStream: (uid) => this.detachRemoteVoiceAudio(uid),
       setRemoteMuted: (muted) => this.setRemoteVoiceMuted(muted),
@@ -334,6 +363,7 @@ export class OnlineCommsController {
       return;
     }
     let changed = false;
+    let seatsChanged = false;
     if (patch.roomCode !== undefined && patch.roomCode !== this.roomCode) {
       this.roomCode = patch.roomCode;
       changed = true;
@@ -350,15 +380,24 @@ export class OnlineCommsController {
       }
     }
     if (patch.seats !== undefined) {
+      seatsChanged = !areRoomSeatsEqual(this.seats, patch.seats);
       this.seats = patch.seats;
-      changed = true;
+      if (seatsChanged) {
+        changed = true;
+      }
     }
     if (patch.screen !== undefined && patch.screen !== this.screen) {
       this.screen = patch.screen;
       changed = true;
     }
 
+    if (this.userId) {
+      this.rememberKnownUser(this.userId, this.seatId, this.displayName);
+    }
     this.voiceManager?.updateIdentity(this.seatId, this.displayName);
+    if (patch.seats !== undefined && seatsChanged) {
+      this.syncActiveHumanSeats(patch.seats);
+    }
     if (changed) {
       this.renderOverlay();
     }
@@ -461,6 +500,13 @@ export class OnlineCommsController {
 
       let added = false;
       for (const msg of parsed) {
+        if (
+          msg.kind !== 'system' &&
+          (this.seats.length === 0 ||
+            this.seats.some((s) => s.seatId === msg.seatId && !s.isBot && s.connected))
+        ) {
+          this.rememberKnownUser(msg.userId, msg.seatId, msg.senderName);
+        }
         if (!this.seenMessageIds.has(msg.id)) {
           this.seenMessageIds.add(msg.id);
           this.messages.push(msg);
@@ -484,6 +530,9 @@ export class OnlineCommsController {
       return false;
     }
     this.seenMessageIds.add(msg.id);
+    if (msg.kind !== 'system') {
+      this.rememberKnownUser(msg.userId, msg.seatId, msg.senderName);
+    }
     this.messages = [...this.messages, msg].slice(-CHAT_HISTORY_LIMIT);
     this.remoteActivities.delete(msg.userId);
     this.syncActivityTimer();
@@ -816,6 +865,15 @@ export class OnlineCommsController {
     if (this.disposed) {
       return;
     }
+    if (
+      ev.type === 'chat_activity' ||
+      ev.type === 'voice_request' ||
+      ev.type === 'voice_accept' ||
+      ev.type === 'voice_decline' ||
+      ev.type === 'voice_leave'
+    ) {
+      this.rememberKnownUser(ev.fromUserId, ev.fromSeatId, ev.fromName);
+    }
     if (ev.type === 'chat_activity') {
       if (ev.fromUserId === this.userId) {
         return;
@@ -864,6 +922,14 @@ export class OnlineCommsController {
       }
     }
     this.remoteAudioElements.clear();
+    if (this.fallbackAudioSink) {
+      try {
+        this.fallbackAudioSink.remove();
+      } catch {
+        // Ignore DOM cleanup failure
+      }
+      this.fallbackAudioSink = null;
+    }
 
     for (const url of this.audioUrlCache.values()) {
       if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
@@ -894,6 +960,7 @@ export class OnlineCommsController {
     this.seats = [];
     this.messages = [];
     this.seenMessageIds.clear();
+    this.knownUsersById.clear();
     this.remoteActivities.clear();
     this.chatOpen = false;
     this.unreadCount = 0;
@@ -1126,19 +1193,237 @@ export class OnlineCommsController {
     this.audioPlayback = IDLE_PLAYBACK_UI;
   }
 
+  private rememberKnownUser(userId: string, seatId: SeatId, displayName?: string): void {
+    const uid = userId.trim().toLowerCase();
+    if (!uid) {
+      return;
+    }
+    if (this.userId && uid !== this.userId && seatId === this.seatId) {
+      return;
+    }
+    for (const [otherUid, info] of this.knownUsersById.entries()) {
+      if (otherUid !== uid && info.seatId === seatId) {
+        this.knownUsersById.delete(otherUid);
+      }
+    }
+    const existing = this.knownUsersById.get(uid);
+    const cleanedName = sanitizeChatText(displayName ?? '').slice(0, 24);
+    const resolvedName = cleanedName || existing?.displayName || 'Jugador';
+    this.knownUsersById.set(uid, { seatId, displayName: resolvedName });
+  }
+
+  private rememberSeatsWithOptionalUserIds(seats: readonly RoomSeatInfo[]): void {
+    for (const seat of seats) {
+      if (seat.isBot || !seat.connected) {
+        continue;
+      }
+      const maybeUid = (seat as { readonly userId?: unknown }).userId;
+      if (typeof maybeUid === 'string' && maybeUid.trim()) {
+        this.rememberKnownUser(maybeUid, seat.seatId, seat.displayName);
+      }
+    }
+  }
+
+  private resolveRemotePeerIdentity(userId: string): VoicePeerIdentity | null {
+    const uid = userId.trim().toLowerCase();
+    if (!uid) {
+      return null;
+    }
+
+    const known = this.knownUsersById.get(uid);
+    if (known) {
+      const seat = this.seats.find((s) => s.seatId === known.seatId);
+      const seatName = seat ? sanitizeChatText(seat.displayName).slice(0, 24) : '';
+      return {
+        seatId: known.seatId,
+        displayName: seatName || known.displayName,
+      };
+    }
+
+    const activity = this.remoteActivities.get(uid);
+    if (activity) {
+      return {
+        seatId: activity.seatId,
+        displayName: activity.name,
+      };
+    }
+
+    for (let i = this.messages.length - 1; i >= 0; i -= 1) {
+      const msg = this.messages[i]!;
+      if (msg.kind !== 'system' && msg.userId === uid) {
+        return {
+          seatId: msg.seatId,
+          displayName: msg.senderName,
+        };
+      }
+    }
+
+    const claimedSeatIds = new Set<SeatId>([this.seatId]);
+    for (const [otherUid, info] of this.knownUsersById.entries()) {
+      if (otherUid !== uid) {
+        claimedSeatIds.add(info.seatId);
+      }
+    }
+    const unclaimedRemoteHumans = this.seats.filter(
+      (s) => !s.isBot && s.connected && !claimedSeatIds.has(s.seatId),
+    );
+    if (unclaimedRemoteHumans.length === 1) {
+      const sole = unclaimedRemoteHumans[0]!;
+      const cleaned = sanitizeChatText(sole.displayName).slice(0, 24) || 'Jugador';
+      return {
+        seatId: sole.seatId,
+        displayName: cleaned,
+      };
+    }
+
+    return null;
+  }
+
+  private syncActiveHumanSeats(seats: readonly RoomSeatInfo[]): void {
+    this.rememberSeatsWithOptionalUserIds(seats);
+    const activeHumanSeatIds = new Set<SeatId>();
+    const activeHumanUserIds = new Set<string>();
+    const claimedActiveSeatIds = new Set<SeatId>();
+
+    for (const seat of seats) {
+      if (seat.isBot || !seat.connected) {
+        continue;
+      }
+      activeHumanSeatIds.add(seat.seatId);
+      const maybeUid = (seat as { readonly userId?: unknown }).userId;
+      if (typeof maybeUid === 'string' && maybeUid.trim()) {
+        activeHumanUserIds.add(maybeUid.trim().toLowerCase());
+        claimedActiveSeatIds.add(seat.seatId);
+      }
+    }
+
+    if (this.userId && (activeHumanSeatIds.has(this.seatId) || seats.length === 0)) {
+      activeHumanUserIds.add(this.userId);
+      claimedActiveSeatIds.add(this.seatId);
+    }
+
+    let activitiesChanged = false;
+    for (const [uid, info] of Array.from(this.knownUsersById.entries())) {
+      if (uid === this.userId) {
+        continue;
+      }
+      if (activeHumanSeatIds.has(info.seatId)) {
+        activeHumanUserIds.add(uid);
+        claimedActiveSeatIds.add(info.seatId);
+      } else {
+        this.knownUsersById.delete(uid);
+        if (this.remoteActivities.delete(uid)) {
+          activitiesChanged = true;
+        }
+      }
+    }
+    if (activitiesChanged) {
+      this.syncActivityTimer();
+    }
+
+    const snap = this.voiceManager?.getSnapshot() ?? this.voiceSnapshot;
+    for (const participant of snap.participants) {
+      if (
+        !this.knownUsersById.has(participant.userId) &&
+        !activeHumanUserIds.has(participant.userId) &&
+        participant.seatId !== this.seatId &&
+        activeHumanSeatIds.has(participant.seatId) &&
+        !claimedActiveSeatIds.has(participant.seatId)
+      ) {
+        activeHumanUserIds.add(participant.userId);
+      }
+    }
+    if (
+      snap.incomingRequest &&
+      !this.knownUsersById.has(snap.incomingRequest.fromUserId) &&
+      !activeHumanUserIds.has(snap.incomingRequest.fromUserId) &&
+      snap.incomingRequest.fromSeatId !== this.seatId &&
+      activeHumanSeatIds.has(snap.incomingRequest.fromSeatId) &&
+      !claimedActiveSeatIds.has(snap.incomingRequest.fromSeatId)
+    ) {
+      activeHumanUserIds.add(snap.incomingRequest.fromUserId);
+    }
+
+    this.voiceManager?.handleHumanSeatsChanged(activeHumanUserIds);
+  }
+
+  private ensureRemoteAudioSink(): HTMLElement | null {
+    const layerSink =
+      this.getRoot()?.querySelector<HTMLElement>('[data-comms-remote-audio-sink]') ?? null;
+    if (layerSink) {
+      return layerSink;
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body) {
+      if (!this.fallbackAudioSink) {
+        const sink = document.createElement('div');
+        sink.className = 'online-comms-audio-sink';
+        sink.setAttribute('data-comms-fallback-audio-sink', 'true');
+        sink.setAttribute('aria-hidden', 'true');
+        sink.style.position = 'fixed';
+        sink.style.width = '0';
+        sink.style.height = '0';
+        sink.style.overflow = 'hidden';
+        sink.style.pointerEvents = 'none';
+        this.fallbackAudioSink = sink;
+      }
+      if (!this.fallbackAudioSink.parentNode) {
+        document.body.appendChild(this.fallbackAudioSink);
+      }
+      return this.fallbackAudioSink;
+    }
+    return null;
+  }
+
+  private cleanupFallbackAudioSinkIfEmpty(): void {
+    if (this.fallbackAudioSink && this.fallbackAudioSink.childNodes.length === 0) {
+      try {
+        this.fallbackAudioSink.remove();
+      } catch {
+        // Ignore DOM cleanup error
+      }
+      this.fallbackAudioSink = null;
+    }
+  }
+
+  private syncRemoteAudioElementsInDom(): void {
+    if (this.remoteAudioElements.size === 0) {
+      this.cleanupFallbackAudioSinkIfEmpty();
+      return;
+    }
+    const layerSink =
+      this.getRoot()?.querySelector<HTMLElement>('[data-comms-remote-audio-sink]') ?? null;
+    const targetSink = layerSink ?? this.ensureRemoteAudioSink();
+    if (!targetSink) {
+      return;
+    }
+    for (const audioEl of this.remoteAudioElements.values()) {
+      if (audioEl.parentNode !== targetSink) {
+        targetSink.appendChild(audioEl);
+        if ((audioEl as { srcObject?: unknown }).srcObject && audioEl.paused) {
+          void audioEl.play().catch(() => undefined);
+        }
+      }
+    }
+    if (layerSink) {
+      this.cleanupFallbackAudioSinkIfEmpty();
+    }
+  }
+
   private async attachRemoteVoiceAudio(peerUserId: string, stream: MediaStream): Promise<boolean> {
-    const sink = this.getRoot()?.querySelector('[data-comms-remote-audio-sink]') ?? null;
+    const sink = this.ensureRemoteAudioSink();
     let audioEl = this.remoteAudioElements.get(peerUserId);
-    if (!audioEl && typeof document !== 'undefined') {
+    if (!audioEl && typeof document !== 'undefined' && typeof document.createElement === 'function') {
       audioEl = document.createElement('audio');
       audioEl.autoplay = true;
       audioEl.setAttribute('playsinline', '');
       audioEl.setAttribute('data-voice-peer', peerUserId);
       this.remoteAudioElements.set(peerUserId, audioEl);
-      sink?.appendChild(audioEl);
     }
     if (!audioEl) {
       return true;
+    }
+    if (sink && audioEl.parentNode !== sink) {
+      sink.appendChild(audioEl);
     }
     (audioEl as { srcObject?: unknown }).srcObject = stream;
     audioEl.muted = this.voiceSnapshot.remoteDeafened;
@@ -1162,6 +1447,7 @@ export class OnlineCommsController {
       }
       this.remoteAudioElements.delete(peerUserId);
     }
+    this.cleanupFallbackAudioSinkIfEmpty();
   }
 
   private setRemoteVoiceMuted(muted: boolean): void {
@@ -1282,6 +1568,7 @@ export class OnlineCommsController {
         this.renderOverlay();
       },
     });
+    this.syncRemoteAudioElementsInDom();
   }
 
   private emitSummary(): void {

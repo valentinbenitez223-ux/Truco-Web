@@ -245,6 +245,17 @@ function validateHistoryEntry(raw: unknown): MatchHistoryEntry | null {
   if (!pointsByCategory) {
     return null;
   }
+  let opponentName: string | undefined;
+  if (raw.opponentName !== undefined) {
+    if (typeof raw.opponentName !== 'string') {
+      return null;
+    }
+    const trimmed = raw.opponentName.trim();
+    if (trimmed.length === 0 || trimmed.length > 64) {
+      return null;
+    }
+    opponentName = trimmed;
+  }
 
   return {
     id: raw.id,
@@ -252,6 +263,7 @@ function validateHistoryEntry(raw: unknown): MatchHistoryEntry | null {
     durationMs: raw.durationMs,
     difficulty: raw.difficulty,
     personality: raw.personality,
+    ...(opponentName ? { opponentName } : {}),
     playerScore: raw.playerScore,
     aiScore: raw.aiScore,
     winner: raw.winner,

@@ -25,12 +25,19 @@ export interface VoiceOutgoingRequest {
   readonly expectedTargets: number;
 }
 
+export type VoiceRtcParticipant = Omit<VoiceParticipant, 'speaking'>;
+
+export interface VoicePeerIdentity {
+  readonly seatId: SeatId;
+  readonly displayName: string;
+}
+
 export interface VoiceRtcSnapshot {
   readonly phase: VoiceCallPhase;
   readonly callId: string | null;
   readonly incomingRequest: VoiceIncomingRequest | null;
   readonly outgoingRequest: VoiceOutgoingRequest | null;
-  readonly participants: readonly VoiceParticipant[];
+  readonly participants: readonly VoiceRtcParticipant[];
   readonly localMuted: boolean;
   readonly remoteDeafened: boolean;
   readonly localSpeaking: boolean;
@@ -67,6 +74,7 @@ export interface VoiceRtcManagerOptions {
   readonly sendSignal: (event: CommsBroadcastEvent) => void | Promise<void>;
   readonly onStateChange: (snapshot: VoiceRtcSnapshot) => void;
   readonly onSystemNotice?: (text: string) => void;
+  readonly resolvePeerIdentity?: (userId: string) => VoicePeerIdentity | null | undefined;
   readonly createPeerConnection?: (iceServers: RTCIceServer[]) => PeerConnectionLike;
   readonly getUserMedia?: () => Promise<MediaStream>;
   readonly attachRemoteStream?: (userId: string, stream: MediaStream) => boolean | Promise<boolean>;
@@ -83,7 +91,6 @@ interface InternalPeerState {
   seatId: SeatId;
   displayName: string;
   muted: boolean;
-  speaking: boolean;
   connectionState: VoicePeerConnectionStatus;
   pc: PeerConnectionLike;
   makingOffer: boolean;
@@ -151,6 +158,9 @@ export class OnlineVoiceRtcManager {
   private readonly sendSignal: (event: CommsBroadcastEvent) => void | Promise<void>;
   private readonly onStateChange: (snapshot: VoiceRtcSnapshot) => void;
   private readonly onSystemNotice?: (text: string) => void;
+  private readonly resolvePeerIdentityFn?: (
+    userId: string,
+  ) => VoicePeerIdentity | null | undefined;
   private readonly createPeerConnectionFn: (iceServers: RTCIceServer[]) => PeerConnectionLike;
   private readonly getUserMediaFn: () => Promise<MediaStream>;
   private readonly attachRemoteStreamFn?: (
@@ -191,6 +201,7 @@ export class OnlineVoiceRtcManager {
     this.sendSignal = options.sendSignal;
     this.onStateChange = options.onStateChange;
     this.onSystemNotice = options.onSystemNotice;
+    this.resolvePeerIdentityFn = options.resolvePeerIdentity;
     this.createPeerConnectionFn =
       options.createPeerConnection ??
       ((iceServers) => new RTCPeerConnection({ iceServers }) as unknown as PeerConnectionLike);
@@ -222,12 +233,11 @@ export class OnlineVoiceRtcManager {
   }
 
   public getSnapshot(): VoiceRtcSnapshot {
-    const participants: VoiceParticipant[] = Array.from(this.peers.values()).map((p) => ({
+    const participants: VoiceRtcParticipant[] = Array.from(this.peers.values()).map((p) => ({
       userId: p.userId,
       seatId: p.seatId,
       displayName: p.displayName,
       muted: p.muted,
-      speaking: p.speaking,
       connectionState: p.connectionState,
     }));
 
@@ -669,9 +679,13 @@ export class OnlineVoiceRtcManager {
           this.outgoingRequest = null;
           this.phase = 'connecting';
         }
-        const peer =
-          this.peers.get(event.fromUserId) ??
-          this.ensurePeer(event.fromUserId, 0, 'Contrincante', false);
+        let peer = this.peers.get(event.fromUserId);
+        if (!peer) {
+          const resolved = this.resolvePeerIdentityFn?.(event.fromUserId) ?? null;
+          const fallbackSeatId = resolved?.seatId ?? ((this.localSeatId === 0 ? 1 : 0) as SeatId);
+          const fallbackName = resolved?.displayName ?? 'Contrincante';
+          peer = this.ensurePeer(event.fromUserId, fallbackSeatId, fallbackName, false);
+        }
         const polite = !isInitiatorPeer(this.localUserId, peer.userId);
         const offerCollision = peer.makingOffer || peer.pc.signalingState !== 'stable';
         peer.ignoreOffer = !polite && offerCollision;
@@ -869,7 +883,6 @@ export class OnlineVoiceRtcManager {
       seatId,
       displayName: sanitizeChatText(displayName).slice(0, 24) || 'Jugador',
       muted: false,
-      speaking: false,
       connectionState: 'connecting',
       pc,
       makingOffer: false,

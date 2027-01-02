@@ -272,6 +272,7 @@ class InMemoryRoomStore implements RoomStore {
       return { status: room.status, version: room.version, removed: false };
     }
     const seats = this.seatsByRoom.get(roomId) ?? [];
+    const removedSeat = seats.find((s) => s.user_id === userId && !s.is_bot);
     const beforeLen = seats.length;
     const remaining = seats
       .filter((s) => !(s.user_id === userId && !s.is_bot))
@@ -284,6 +285,7 @@ class InMemoryRoomStore implements RoomStore {
       const updated: RoomRow = {
         ...room,
         status: 'ABANDONED',
+        abandoned_by_seat_id: removedSeat?.seat_id ?? room.abandoned_by_seat_id ?? null,
         version: room.version + 1,
         updated_at: ts,
       };
@@ -324,11 +326,17 @@ class InMemoryRoomStore implements RoomStore {
       }
     }
 
+    const actorSeat = input.actor ? seats.find((s) => s.user_id === input.actor!.userId) : undefined;
+    const abandonedBySeatId =
+      input.status === 'ABANDONED'
+        ? (input.abandonedBySeatId ?? actorSeat?.seat_id ?? room.abandoned_by_seat_id ?? null)
+        : room.abandoned_by_seat_id;
     const nextVersion = room.version + 1;
     const ts = this.nextIso();
     this.rooms.set(input.roomId, {
       ...room,
       status: input.status,
+      ...(abandonedBySeatId !== undefined ? { abandoned_by_seat_id: abandonedBySeatId } : {}),
       full_state: cloneJson(input.fullState),
       version: nextVersion,
       updated_at: ts,
@@ -341,12 +349,13 @@ class InMemoryRoomStore implements RoomStore {
     }
     for (const view of input.views) {
       const prev = viewMap.get(view.seat_id);
-      const nextSignals =
-        view.team_signals !== undefined && (input.resetSignals || view.team_signals.length > 0)
-          ? cloneJson(view.team_signals)
-          : input.resetSignals || !prev
-            ? []
-            : cloneJson(prev.team_signals);
+      const incomingSignals = view.team_signals ? cloneJson(view.team_signals) : [];
+      const prevSignals = prev ? cloneJson(prev.team_signals) : [];
+      const nextSignals = input.resetSignals
+        ? incomingSignals.slice(-24)
+        : incomingSignals.length > 0
+          ? [...prevSignals, ...incomingSignals].slice(-24)
+          : prevSignals;
       viewMap.set(view.seat_id, {
         room_id: input.roomId,
         seat_id: view.seat_id,

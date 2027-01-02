@@ -103,7 +103,7 @@ export function resolveFlorShowdown(
         winnerTeam = seat.teamId;
         updated[cursor] = { ...seat, declaredFlor: score };
         events.push({ type: 'FLOR_SCORE_DECLARED', seatId: cursor, score });
-      } else {
+      } else if (seatCount <= 2 || seat.teamId !== winnerTeam) {
         updated[cursor] = { ...seat, saidSonBuenas: true };
         events.push({ type: 'FLOR_SON_BUENAS', seatId: cursor });
       }

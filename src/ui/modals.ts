@@ -812,11 +812,11 @@ function renderQuickMatchModalBody(
       </fieldset>
 
       <fieldset class="setup-field quick-section">
-        <legend>Estilo del rival</legend>
+        <legend>Personalidad del rival</legend>
         <div
           class="quick-personality-chips"
           role="group"
-          aria-label="Estilo del rival"
+          aria-label="Personalidad del rival"
           data-testid="quick-personality-grid"
         >
           ${personalityChipsHtml}
